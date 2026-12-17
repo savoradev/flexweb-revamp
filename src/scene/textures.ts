@@ -1,0 +1,1135 @@
+import * as THREE from 'three';
+
+export interface ProceduralTextureSet {
+  bmwRoundel: THREE.CanvasTexture;
+  paintFlakeBump: THREE.CanvasTexture;
+  carbonColor: THREE.CanvasTexture;
+  carbonBump: THREE.CanvasTexture;
+  brakeRotorColor: THREE.CanvasTexture;
+  brakeRotorBump: THREE.CanvasTexture;
+  tireTreadColor: THREE.CanvasTexture;
+  tireTreadBump: THREE.CanvasTexture;
+  tireSidewallColor: THREE.CanvasTexture;
+  tireSidewallBump: THREE.CanvasTexture;
+  caliperLogo: THREE.CanvasTexture;
+  licensePlate: THREE.CanvasTexture;
+  m4Badge: THREE.CanvasTexture;
+  darkRadiatorMesh: THREE.CanvasTexture;
+  contactShadow: THREE.CanvasTexture;
+  wheelShadow: THREE.CanvasTexture;
+  floorGrainBump: THREE.CanvasTexture;
+  gridMapLight: THREE.CanvasTexture;
+  gridMapDark: THREE.CanvasTexture;
+  wallFrontFace: THREE.CanvasTexture;
+  wallConcrete: THREE.CanvasTexture;
+  crackedWindshield: THREE.CanvasTexture;
+  steamPuff: THREE.CanvasTexture;
+  dispose: () => void;
+}
+
+function makeCanvas(width: number, height: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+  return [canvas, ctx];
+}
+
+function configureTexture(
+  canvas: HTMLCanvasElement,
+  anisotropy: number,
+  isColor: boolean,
+  repeat?: [number, number]
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.anisotropy = Math.min(16, Math.max(1, anisotropy));
+  if (isColor) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+  }
+  if (repeat) {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeat[0], repeat[1]);
+  }
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildBmwRoundel(anisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const cx = size / 2;
+  const cy = size / 2;
+  const [canvas, ctx] = makeCanvas(size, size);
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Outer fine brushed chrome bezel
+  const outerGrad = ctx.createLinearGradient(0, 0, size, size);
+  outerGrad.addColorStop(0, '#e8eef5');
+  outerGrad.addColorStop(0.5, '#8c96a4');
+  outerGrad.addColorStop(1, '#f4f7fb');
+  ctx.beginPath();
+  ctx.arc(cx, cy, 248, 0, Math.PI * 2);
+  ctx.fillStyle = outerGrad;
+  ctx.fill();
+
+  // Deep gloss-black ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, 232, 0, Math.PI * 2);
+  ctx.fillStyle = '#090b0e';
+  ctx.fill();
+
+  // Inner metallic ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, 152, 0, Math.PI * 2);
+  ctx.fillStyle = '#d5dde7';
+  ctx.fill();
+
+  const innerR = 142;
+  const drawQuad = (start: number, end: number, color: string) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, innerR, start, end);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  };
+
+  drawQuad(Math.PI, Math.PI * 1.5, '#0066b1');
+  drawQuad(Math.PI * 1.5, Math.PI * 2, '#f5f8fc');
+  drawQuad(0, Math.PI * 0.5, '#0066b1');
+  drawQuad(Math.PI * 0.5, Math.PI, '#f5f8fc');
+
+  ctx.strokeStyle = '#c8d2de';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.moveTo(cx - innerR, cy);
+  ctx.lineTo(cx + innerR, cy);
+  ctx.moveTo(cx, cy - innerR);
+  ctx.lineTo(cx, cy + innerR);
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '700 54px "Outfit", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const letters = [
+    { ch: 'B', angle: -Math.PI * 0.77 },
+    { ch: 'M', angle: -Math.PI * 0.5 },
+    { ch: 'W', angle: -Math.PI * 0.23 },
+  ];
+  const textRadius = 192;
+  for (const item of letters) {
+    ctx.save();
+    ctx.translate(cx + Math.cos(item.angle) * textRadius, cy + Math.sin(item.angle) * textRadius);
+    ctx.rotate(item.angle + Math.PI / 2);
+    ctx.fillText(item.ch, 0, 0);
+    ctx.restore();
+  }
+
+  return configureTexture(canvas, anisotropy, true);
+}
+
+/**
+ * Fine metallic automotive paint flake micro-texture so clearcoated paint shows subtle
+ * real-world metallic depth without looking like flat clay.
+ */
+function buildPaintFlakeBump(anisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const [canvas, ctx] = makeCanvas(size, size);
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, size, size);
+
+  let seed = 9137;
+  const next = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < 14000; i++) {
+    const x = Math.floor(next() * size);
+    const y = Math.floor(next() * size);
+    const v = Math.floor(92 + next() * 76);
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(x, y, 1.5, 1.5);
+  }
+
+  return configureTexture(canvas, anisotropy, false, [16, 16]);
+}
+
+/**
+ * High-resolution 512x512 2x2 diagonal twill woven carbon fiber with crisp filament sheen
+ * so the weave reads cleanly up close on roof, mirrors, splitter & diffuser while staying dark near-black!
+ */
+function buildCarbonFiber(anisotropy: number): {
+  color: THREE.CanvasTexture;
+  bump: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const [cCanvas, cCtx] = makeCanvas(size, size);
+  const [bCanvas, bCtx] = makeCanvas(size, size);
+
+  cCtx.fillStyle = '#040507';
+  cCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#181818';
+  bCtx.fillRect(0, 0, size, size);
+
+  const cell = 32;
+  const count = size / cell;
+  for (let y = 0; y < count; y++) {
+    for (let x = 0; x < count; x++) {
+      const phase = (x + y) % 4;
+      const isWarp = phase < 2;
+      const px = x * cell;
+      const py = y * cell;
+
+      const grad = isWarp
+        ? cCtx.createLinearGradient(px, py, px + cell, py)
+        : cCtx.createLinearGradient(px, py, px, py + cell);
+
+      if (isWarp) {
+        grad.addColorStop(0, '#040507');
+        grad.addColorStop(0.20, '#2a3340');
+        grad.addColorStop(0.5, '#586678');
+        grad.addColorStop(0.80, '#2a3340');
+        grad.addColorStop(1, '#040507');
+      } else {
+        grad.addColorStop(0, '#040507');
+        grad.addColorStop(0.24, '#181e27');
+        grad.addColorStop(0.5, '#2d3644');
+        grad.addColorStop(0.76, '#181e27');
+        grad.addColorStop(1, '#040507');
+      }
+      cCtx.fillStyle = grad;
+      cCtx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
+
+      // Fine individual carbon filament lines inside each tow for photorealistic close-zoom readability
+      cCtx.strokeStyle = isWarp ? 'rgba(155, 172, 195, 0.24)' : 'rgba(105, 120, 140, 0.16)';
+      cCtx.lineWidth = 1;
+      for (let f = 4; f < cell - 2; f += 5) {
+        cCtx.beginPath();
+        if (isWarp) {
+          cCtx.moveTo(px + 2, py + f);
+          cCtx.lineTo(px + cell - 2, py + f);
+        } else {
+          cCtx.moveTo(px + f, py + 2);
+          cCtx.lineTo(px + f, py + cell - 2);
+        }
+        cCtx.stroke();
+      }
+
+      const bGrad = isWarp
+        ? bCtx.createLinearGradient(px, py, px + cell, py)
+        : bCtx.createLinearGradient(px, py, px, py + cell);
+      bGrad.addColorStop(0, '#101010');
+      bGrad.addColorStop(0.5, isWarp ? '#fafafa' : '#b2b2b2');
+      bGrad.addColorStop(1, '#101010');
+      bCtx.fillStyle = bGrad;
+      bCtx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
+    }
+  }
+
+  return {
+    color: configureTexture(cCanvas, anisotropy, true, [5, 5]),
+    bump: configureTexture(bCanvas, anisotropy, false, [5, 5]),
+  };
+}
+
+function buildBrakeRotor(anisotropy: number): {
+  color: THREE.CanvasTexture;
+  bump: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const cx = size / 2;
+  const cy = size / 2;
+  const [cCanvas, cCtx] = makeCanvas(size, size);
+  const [bCanvas, bCtx] = makeCanvas(size, size);
+
+  cCtx.fillStyle = '#8b939d';
+  cCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#909090';
+  bCtx.fillRect(0, 0, size, size);
+
+  for (let r = 102; r < 248; r += 2) {
+    const shade = 134 + Math.round(Math.sin(r * 0.65) * 14 + Math.cos(r * 0.25) * 10);
+    cCtx.strokeStyle = `rgb(${shade}, ${shade + 3}, ${shade + 7})`;
+    cCtx.lineWidth = 1.6;
+    cCtx.beginPath();
+    cCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    cCtx.stroke();
+
+    const bShade = 138 + Math.round(Math.sin(r * 0.85) * 26);
+    bCtx.strokeStyle = `rgb(${bShade},${bShade},${bShade})`;
+    bCtx.lineWidth = 1.5;
+    bCtx.beginPath();
+    bCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    bCtx.stroke();
+  }
+
+  // Dark anodized aluminum rotor bell hat
+  cCtx.beginPath();
+  cCtx.arc(cx, cy, 102, 0, Math.PI * 2);
+  cCtx.fillStyle = '#1b1f26';
+  cCtx.fill();
+
+  // Authentic curved cross-drilled M-Compound rotor holes
+  const holeRows = 18;
+  for (let i = 0; i < holeRows; i++) {
+    const baseAngle = (i / holeRows) * Math.PI * 2;
+    for (let h = 0; h < 4; h++) {
+      const r = 126 + h * 30;
+      const a = baseAngle + h * 0.08;
+      const hx = cx + Math.cos(a) * r;
+      const hy = cy + Math.sin(a) * r;
+
+      cCtx.beginPath();
+      cCtx.arc(hx, hy, 4.8, 0, Math.PI * 2);
+      cCtx.fillStyle = '#101216';
+      cCtx.fill();
+
+      bCtx.beginPath();
+      bCtx.arc(hx, hy, 5.4, 0, Math.PI * 2);
+      bCtx.fillStyle = '#0e0e0e';
+      bCtx.fill();
+    }
+  }
+
+  return {
+    color: configureTexture(cCanvas, anisotropy, true),
+    bump: configureTexture(bCanvas, anisotropy, false),
+  };
+}
+
+function buildTireTread(anisotropy: number): {
+  color: THREE.CanvasTexture;
+  bump: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const [cCanvas, cCtx] = makeCanvas(size, size);
+  const [bCanvas, bCtx] = makeCanvas(size, size);
+
+  cCtx.fillStyle = '#262a31';
+  cCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#c8c8c8';
+  bCtx.fillRect(0, 0, size, size);
+
+  // 4 deep longitudinal Michelin Pilot Sport 4S rain channels
+  const grooves = [110, 198, 314, 402];
+  cCtx.fillStyle = '#090a0d';
+  bCtx.fillStyle = '#101010';
+  for (const x of grooves) {
+    cCtx.fillRect(x - 13, 0, 26, size);
+    bCtx.fillRect(x - 13, 0, 26, size);
+  }
+
+  // Asymmetric high-contrast diagonal shoulder blocks & center rib sipes
+  for (let y = -64; y < size + 64; y += 26) {
+    for (const [ctx, col, w] of [
+      [cCtx, '#0b0d10', 8] as const,
+      [bCtx, '#161616', 9] as const,
+    ]) {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(100, y + 20);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(size, y + 10);
+      ctx.lineTo(size - 100, y + 28);
+      ctx.stroke();
+
+      ctx.lineWidth = w - 2;
+      ctx.beginPath();
+      ctx.moveTo(124, y + 6);
+      ctx.lineTo(186, y + 18);
+      ctx.moveTo(212, y);
+      ctx.lineTo(300, y + 14);
+      ctx.moveTo(328, y + 12);
+      ctx.lineTo(390, y + 2);
+      ctx.stroke();
+    }
+  }
+
+  return {
+    color: configureTexture(cCanvas, anisotropy, true, [1, 10]),
+    bump: configureTexture(bCanvas, anisotropy, false, [1, 10]),
+  };
+}
+
+/**
+ * Molded Michelin Pilot Sport 4S tire sidewall ribs, velvet finish band, and crisp subtle markings.
+ */
+function buildTireSidewall(anisotropy: number): {
+  color: THREE.CanvasTexture;
+  bump: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const cx = size / 2;
+  const cy = size / 2;
+  const [cCanvas, cCtx] = makeCanvas(size, size);
+  const [bCanvas, bCtx] = makeCanvas(size, size);
+
+  cCtx.fillStyle = '#181b20';
+  cCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#787878';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Subtle dark velvet outer band & molded concentric bead rings
+  cCtx.strokeStyle = '#111317';
+  cCtx.lineWidth = 26;
+  cCtx.beginPath();
+  cCtx.arc(cx, cy, 218, 0, Math.PI * 2);
+  cCtx.stroke();
+
+  for (const r of [190, 200, 234, 244]) {
+    cCtx.strokeStyle = '#2b3038';
+    cCtx.lineWidth = 2.5;
+    cCtx.beginPath();
+    cCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    cCtx.stroke();
+
+    bCtx.strokeStyle = '#b8b8b8';
+    bCtx.lineWidth = 3;
+    bCtx.beginPath();
+    bCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    bCtx.stroke();
+  }
+
+  // Subtle shoulder tread notches wrapping onto outer sidewall perimeter
+  for (let i = 0; i < 64; i++) {
+    const a = (i / 64) * Math.PI * 2;
+    for (const [ctx, col] of [
+      [cCtx, '#2d323b'] as const,
+      [bCtx, '#d0d0d0'] as const,
+    ]) {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * 242, cy + Math.sin(a) * 242);
+      ctx.lineTo(cx + Math.cos(a + 0.025) * 255, cy + Math.sin(a + 0.025) * 255);
+      ctx.stroke();
+    }
+  }
+
+  // Subtle embossed radial sidewall markings ("MICHELIN PILOT SPORT 4S · 275/35 ZR19")
+  const stamps = ['MICHELIN', 'PILOT SPORT 4S', '275/35 ZR19', 'PILOT SPORT 4S'];
+  for (const [ctx, col] of [
+    [cCtx, '#424954'] as const,
+    [bCtx, '#dcdcdc'] as const,
+  ]) {
+    ctx.fillStyle = col;
+    ctx.font = '700 13px "Outfit", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let s = 0; s < stamps.length; s++) {
+      const str = stamps[s];
+      const startAngle = s * (Math.PI / 2) - str.length * 0.024;
+      for (let i = 0; i < str.length; i++) {
+        const a = startAngle + i * 0.050;
+        ctx.save();
+        ctx.translate(cx + Math.cos(a) * 218, cy + Math.sin(a) * 218);
+        ctx.rotate(a + Math.PI / 2);
+        ctx.fillText(str[i], 0, 0);
+        ctx.restore();
+      }
+    }
+  }
+
+  return {
+    color: configureTexture(cCanvas, anisotropy, true),
+    bump: configureTexture(bCanvas, anisotropy, false),
+  };
+}
+
+/**
+ * Crisp BMW ///M logo decal for the outer face of the M Compound 6-piston monobloc brake calipers.
+ */
+function buildCaliperLogo(anisotropy: number): THREE.CanvasTexture {
+  const w = 256;
+  const h = 96;
+  const [canvas, ctx] = makeCanvas(w, h);
+  ctx.clearRect(0, 0, w, h);
+
+  const drawSlant = (x: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x + 18, 18);
+    ctx.lineTo(x + 38, 18);
+    ctx.lineTo(x + 20, 78);
+    ctx.lineTo(x, 78);
+    ctx.closePath();
+    ctx.fill();
+  };
+  drawSlant(26, '#00a8e8');
+  drawSlant(52, '#003d99');
+  drawSlant(78, '#ff2a2a');
+
+  ctx.fillStyle = '#f1f5f9';
+  ctx.font = '800 62px "Outfit", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('M', 124, 52);
+
+  return configureTexture(canvas, anisotropy, true);
+}
+
+function buildLicensePlate(anisotropy: number): THREE.CanvasTexture {
+  const w = 512;
+  const h = 112;
+  const [canvas, ctx] = makeCanvas(w, h);
+
+  ctx.fillStyle = '#eef1f5';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = '#14171c';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, w - 8, h - 8);
+
+  // EU blue strip
+  ctx.fillStyle = '#003399';
+  ctx.fillRect(7, 7, 54, h - 14);
+
+  ctx.fillStyle = '#ffcc00';
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(34 + Math.cos(a) * 14, 34 + Math.sin(a) * 14, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 28px "Outfit", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('D', 34, 82);
+
+  ctx.fillStyle = '#0d1014';
+  ctx.font = '700 66px "Outfit", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('M', 110, 59);
+
+  // Bavarian registration seals
+  ctx.beginPath();
+  ctx.arc(164, 35, 10, 0, Math.PI * 2);
+  ctx.fillStyle = '#d94d36';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(164, 73, 12, 0, Math.PI * 2);
+  ctx.fillStyle = '#0066b1';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(164, 73, 5.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+
+  ctx.fillStyle = '#0d1014';
+  ctx.font = '700 62px "Outfit", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('BM 4024', 194, 59);
+
+  return configureTexture(canvas, anisotropy, true);
+}
+
+function buildM4Badge(anisotropy: number): THREE.CanvasTexture {
+  const w = 256;
+  const h = 96;
+  const [canvas, ctx] = makeCanvas(w, h);
+
+  ctx.fillStyle = '#090b0f';
+  ctx.fillRect(0, 0, w, h);
+
+  const drawSlant = (x: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x + 14, 16);
+    ctx.lineTo(x + 32, 16);
+    ctx.lineTo(x + 16, 80);
+    ctx.lineTo(x - 2, 80);
+    ctx.closePath();
+    ctx.fill();
+  };
+  drawSlant(18, '#009ada');
+  drawSlant(40, '#003b8e');
+  drawSlant(62, '#e2231a');
+
+  // Black-chrome Competition M4 lettering
+  ctx.fillStyle = '#cfd6e0';
+  ctx.font = '700 58px "Outfit", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('M4', 108, 52);
+
+  return configureTexture(canvas, anisotropy, true);
+}
+
+/**
+ * Deep, dark air-duct radiator mesh (very dark obsidian, NO bright gray honeycomb walls!).
+ */
+function buildDarkRadiatorMesh(anisotropy: number): THREE.CanvasTexture {
+  const size = 128;
+  const [canvas, ctx] = makeCanvas(size, size);
+
+  ctx.fillStyle = '#040507';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle dark finned intercooler depth
+  ctx.strokeStyle = '#12151b';
+  ctx.lineWidth = 2;
+  for (let y = 0; y < size; y += 8) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(size, y);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#0c0e13';
+  for (let x = 0; x < size; x += 16) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, size);
+    ctx.stroke();
+  }
+
+  return configureTexture(canvas, anisotropy, true, [4, 4]);
+}
+
+function buildContactShadow(innerOpacity: number): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+  ctx.clearRect(0, 0, size, size);
+
+  const grad = ctx.createRadialGradient(size / 2, size / 2, size * 0.08, size / 2, size / 2, size * 0.49);
+  grad.addColorStop(0, `rgba(0, 0, 0, ${innerOpacity})`);
+  grad.addColorStop(0.55, `rgba(0, 0, 0, ${innerOpacity * 0.78})`);
+  grad.addColorStop(0.80, `rgba(0, 0, 0, ${innerOpacity * 0.24})`);
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildFloorGrain(anisotropy: number): THREE.CanvasTexture {
+  const size = 256;
+  const [canvas, ctx] = makeCanvas(size, size);
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, size, size);
+
+  let seed = 4219;
+  const next = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < 4200; i++) {
+    const x = next() * size;
+    const y = next() * size;
+    const v = Math.floor(110 + next() * 40);
+    const r = 1 + next() * 2.2;
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(x, y, r, r);
+  }
+
+  return configureTexture(canvas, anisotropy, false, [16, 16]);
+}
+
+function buildGridTile(
+  anisotropy: number,
+  isLight: boolean
+): THREE.CanvasTexture {
+  const size = 1024;
+  const [canvas, ctx] = makeCanvas(size, size);
+
+  // Base architectural proving-ground grid pad color
+  ctx.fillStyle = isLight ? '#d8dee6' : '#151b24';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle checkerboard quadrant tint (5m x 5m alternating subtle tone like BeamNG GridMap v2!)
+  ctx.fillStyle = isLight ? '#cfd7e0' : '#121821';
+  ctx.fillRect(0, 0, size / 2, size / 2);
+  ctx.fillRect(size / 2, size / 2, size / 2, size / 2);
+
+  // Subtle micro-concrete surface texture so the floor feels physical rather than flat plastic
+  let seed = isLight ? 7331 : 2197;
+  const next = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let i = 0; i < 6000; i++) {
+    const x = next() * size;
+    const y = next() * size;
+    const alpha = 0.025 + next() * 0.03;
+    ctx.fillStyle = isLight
+      ? next() > 0.5
+        ? `rgba(255,255,255,${alpha})`
+        : `rgba(50,65,85,${alpha})`
+      : next() > 0.5
+        ? `rgba(180,205,235,${alpha})`
+        : `rgba(0,0,0,${alpha * 1.4})`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // 1m minor grid lines (10 cells across 1024px = 102.4px per meter)
+  const step1m = size / 10;
+  ctx.strokeStyle = isLight ? 'rgba(71, 85, 105, 0.24)' : 'rgba(148, 163, 184, 0.14)';
+  ctx.lineWidth = 2;
+  for (let i = 1; i < 10; i++) {
+    if (i === 5) continue;
+    const pos = Math.round(i * step1m) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(pos, 0);
+    ctx.lineTo(pos, size);
+    ctx.moveTo(0, pos);
+    ctx.lineTo(size, pos);
+    ctx.stroke();
+  }
+
+  // 5m mid grid lines
+  ctx.strokeStyle = isLight ? 'rgba(51, 65, 85, 0.44)' : 'rgba(148, 163, 184, 0.28)';
+  ctx.lineWidth = 3;
+  const mid = size / 2;
+  ctx.beginPath();
+  ctx.moveTo(mid, 0);
+  ctx.lineTo(mid, size);
+  ctx.moveTo(0, mid);
+  ctx.lineTo(size, mid);
+  ctx.stroke();
+
+  // 10m major tile boundary lines (crisp dark border)
+  ctx.strokeStyle = isLight ? 'rgba(30, 41, 59, 0.72)' : 'rgba(203, 213, 225, 0.45)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(0, 0, size, size);
+
+  // Subtle orange proving-ground calibration corner cross-marks at every 10m intersection
+  ctx.fillStyle = isLight ? '#ea580c' : '#f97316';
+  const tickLen = 28;
+  const tickW = 6;
+  ctx.fillRect(0, 0, tickLen, tickW);
+  ctx.fillRect(0, 0, tickW, tickLen);
+  ctx.fillRect(size - tickLen, 0, tickLen, tickW);
+  ctx.fillRect(size - tickW, 0, tickW, tickLen);
+  ctx.fillRect(0, size - tickW, tickLen, tickW);
+  ctx.fillRect(0, size - tickLen, tickW, tickLen);
+  ctx.fillRect(size - tickLen, size - tickW, tickLen, tickW);
+  ctx.fillRect(size - tickW, size - tickLen, tickW, tickLen);
+
+  // 60 x 60 repeats over 600m x 600m floor = exact 10m per tile, 1m per minor grid square!
+  return configureTexture(canvas, anisotropy, true, [60, 60]);
+}
+
+function buildWallConcrete(anisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+
+  ctx.fillStyle = '#aeb6bf';
+  ctx.fillRect(0, 0, size, size);
+
+  // Architectural poured concrete tonal bands
+  let seed = 5501;
+  const next = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let i = 0; i < 4500; i++) {
+    const x = next() * size;
+    const y = next() * size;
+    const v = Math.floor(150 + next() * 48);
+    ctx.fillStyle = `rgba(${v},${v + 2},${v + 5},0.35)`;
+    ctx.fillRect(x, y, 2 + next() * 5, 2 + next() * 3);
+  }
+
+  // Subtle horizontal & vertical formwork seams
+  ctx.strokeStyle = 'rgba(55, 65, 78, 0.32)';
+  ctx.lineWidth = 2;
+  for (let y = 128; y < size; y += 128) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(size, y);
+    ctx.stroke();
+  }
+  for (let x = 256; x < size; x += 256) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, size);
+    ctx.stroke();
+  }
+
+  // Formwork tie-rod holes
+  ctx.fillStyle = 'rgba(45, 52, 62, 0.55)';
+  for (let y = 64; y < size; y += 128) {
+    for (let x = 64; x < size; x += 128) {
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  return configureTexture(canvas, anisotropy, true, [4, 2]);
+}
+
+function buildWallFrontFace(anisotropy: number): THREE.CanvasTexture {
+  const w = 1024;
+  const h = 512;
+  const [canvas, ctx] = makeCanvas(w, h);
+
+  // Clean architectural concrete backing
+  ctx.fillStyle = '#c2c9d2';
+  ctx.fillRect(0, 0, w, h);
+
+  let seed = 8821;
+  const next = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let i = 0; i < 6500; i++) {
+    const x = next() * w;
+    const y = next() * h;
+    const v = Math.floor(165 + next() * 45);
+    ctx.fillStyle = `rgba(${v},${v + 2},${v + 4},0.28)`;
+    ctx.fillRect(x, y, 3, 3);
+  }
+
+  // Architectural vertical precast panel seams
+  ctx.strokeStyle = 'rgba(51, 65, 85, 0.35)';
+  ctx.lineWidth = 2;
+  for (let x = 128; x < w; x += 128) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(0, 170);
+  ctx.lineTo(w, 170);
+  ctx.moveTo(0, 340);
+  ctx.lineTo(w, 340);
+  ctx.stroke();
+
+  // Top dark technical header band with crisp "100 M" calibration telemetry header
+  ctx.fillStyle = '#141922';
+  ctx.fillRect(0, 0, w, 74);
+  ctx.fillStyle = '#f97316';
+  ctx.fillRect(0, 74, w, 10);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 40px "Outfit", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('100 M  ·  IMPACT & CALIBRATION BARRIER', w / 2, 38);
+
+  // Lower yellow & black high-contrast safety chevron stripe band
+  const bandTop = h - 108;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, bandTop, w, 108);
+  ctx.clip();
+  ctx.fillStyle = '#f5b800';
+  ctx.fillRect(0, bandTop, w, 108);
+  ctx.fillStyle = '#12151a';
+  const stripeW = 46;
+  for (let x = -140; x < w + 140; x += stripeW * 2) {
+    ctx.beginPath();
+    ctx.moveTo(x, h);
+    ctx.lineTo(x + stripeW, h);
+    ctx.lineTo(x + stripeW + 92, bandTop);
+    ctx.lineTo(x + 92, bandTop);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Thin crisp dark divider above chevron band
+  ctx.fillStyle = '#12151a';
+  ctx.fillRect(0, bandTop - 6, w, 6);
+
+  // Center automotive crash/photogrammetry calibration bullseye target (black & yellow quadrants)
+  const cx = w / 2;
+  const cy = 242;
+  const targetR = 92;
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, targetR + 12, 0, Math.PI * 2);
+  ctx.fillStyle = '#141922';
+  ctx.fill();
+
+  const drawQ = (start: number, end: number, col: string) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, targetR, start, end);
+    ctx.closePath();
+    ctx.fillStyle = col;
+    ctx.fill();
+  };
+  drawQ(0, Math.PI * 0.5, '#f5b800');
+  drawQ(Math.PI * 0.5, Math.PI, '#12151a');
+  drawQ(Math.PI, Math.PI * 1.5, '#f5b800');
+  drawQ(Math.PI * 1.5, Math.PI * 2, '#12151a');
+
+  // Center crosshair lines spanning horizontally across wall center
+  ctx.strokeStyle = '#141922';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(cx - 260, cy);
+  ctx.lineTo(cx - targetR - 20, cy);
+  ctx.moveTo(cx + targetR + 20, cy);
+  ctx.lineTo(cx + 260, cy);
+  ctx.stroke();
+
+  // Bold flanking "100m" distance numerals on left & right concrete panels so it reads clearly from 100m away!
+  ctx.fillStyle = '#141922';
+  ctx.font = '800 72px "Outfit", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('100m', 190, cy);
+  ctx.fillText('100m', w - 190, cy);
+
+  return configureTexture(canvas, anisotropy, true);
+}
+
+export function createLaneMarkerTexture(
+  label: string,
+  anisotropy: number,
+  isLight: boolean
+): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const [canvas, ctx] = makeCanvas(w, h);
+  ctx.clearRect(0, 0, w, h);
+
+  // Horizontal crisp distance bar + high-contrast text painted directly onto grid lane
+  const fg = isLight ? 'rgba(15, 23, 42, 0.82)' : 'rgba(241, 245, 249, 0.85)';
+  const accent = '#f97316';
+
+  ctx.fillStyle = accent;
+  ctx.fillRect(24, 24, w - 48, 14);
+  ctx.fillRect(24, h - 38, w - 48, 14);
+
+  ctx.fillStyle = fg;
+  ctx.font = '800 116px "Outfit", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, w / 2, h / 2 + 4);
+
+  return configureTexture(canvas, anisotropy, true);
+}
+
+export function createDistanceBoardTexture(
+  label: string,
+  anisotropy: number
+): THREE.CanvasTexture {
+  const w = 256;
+  const h = 128;
+  const [canvas, ctx] = makeCanvas(w, h);
+
+  ctx.fillStyle = '#11161f';
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = '#f97316';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, w - 8, h - 8);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 66px "Outfit", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, w / 2, h / 2 + 3);
+
+  return configureTexture(canvas, anisotropy, true);
+}
+
+function buildCrackedWindshield(anisotropy: number): THREE.CanvasTexture {
+  const size = 1024;
+  const [canvas, ctx] = makeCanvas(size, size);
+
+  // Subtle translucent automotive safety glass tint so undamaged areas stay crystal-clear & see-through!
+  ctx.clearRect(0, 0, size, size);
+  ctx.fillStyle = 'rgba(20, 34, 42, 0.34)';
+  ctx.fillRect(0, 0, size, size);
+
+  let seed = 6193;
+  const next = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // Two realistic Euro NCAP laminated spiderweb fracture hubs (lower driver & cowl stress zones)
+  const hubs = [
+    { x: size * 0.34, y: size * 0.68, maxR: size * 0.48, rays: 34 },
+    { x: size * 0.66, y: size * 0.72, maxR: size * 0.38, rays: 26 },
+  ];
+
+  for (const hub of hubs) {
+    // Translucent frosted PVB delamination haze around impact core
+    const coreGrad = ctx.createRadialGradient(hub.x, hub.y, 4, hub.x, hub.y, hub.maxR * 0.34);
+    coreGrad.addColorStop(0, 'rgba(242, 248, 255, 0.82)');
+    coreGrad.addColorStop(0.28, 'rgba(222, 236, 248, 0.44)');
+    coreGrad.addColorStop(0.68, 'rgba(205, 224, 240, 0.14)');
+    coreGrad.addColorStop(1, 'rgba(195, 218, 240, 0)');
+    ctx.fillStyle = coreGrad;
+    ctx.beginPath();
+    ctx.arc(hub.x, hub.y, hub.maxR * 0.34, 0, Math.PI * 2);
+    ctx.fill();
+
+    const angles: number[] = [];
+    for (let i = 0; i < hub.rays; i++) {
+      const a = (i / hub.rays) * Math.PI * 2 + (next() - 0.5) * 0.12;
+      angles.push(a);
+      const len = hub.maxR * (0.48 + next() * 0.62);
+      ctx.strokeStyle = `rgba(245, 250, 255, ${0.55 + next() * 0.38})`;
+      ctx.lineWidth = 1.0 + next() * 1.6;
+      ctx.beginPath();
+      ctx.moveTo(hub.x, hub.y);
+      let cx = hub.x;
+      let cy = hub.y;
+      const segs = 10;
+      for (let s = 1; s <= segs; s++) {
+        const r = (len * s) / segs;
+        const jitter = (next() - 0.5) * 0.085;
+        cx = hub.x + Math.cos(a + jitter) * r;
+        cy = hub.y + Math.sin(a + jitter) * r;
+        ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+    }
+
+    // Fine concentric laminated glass stress rings
+    for (let ring = 1; ring <= 14; ring++) {
+      const baseR = hub.maxR * (0.04 + ring * 0.064);
+      ctx.strokeStyle = `rgba(236, 246, 255, ${Math.max(0.18, 0.82 - ring * 0.048)})`;
+      ctx.lineWidth = ring <= 4 ? 1.5 : 0.9;
+      ctx.beginPath();
+      for (let i = 0; i <= angles.length; i++) {
+        const a = angles[i % angles.length];
+        const r = baseR * (0.88 + next() * 0.24);
+        const px = hub.x + Math.cos(a) * r;
+        const py = hub.y + Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+  }
+
+  return configureTexture(canvas, anisotropy, true);
+}
+
+function buildSteamPuff(): THREE.CanvasTexture {
+  const size = 256;
+  const [canvas, ctx] = makeCanvas(size, size);
+  ctx.clearRect(0, 0, size, size);
+
+  // Wispy multi-octave turbulent vapor/smoke cloud with ultra-soft feathered perimeter (zero hard circle edges!)
+  const lobes = [
+    { x: 0.50, y: 0.50, r: 0.34, a: 0.30 },
+    { x: 0.36, y: 0.44, r: 0.25, a: 0.24 },
+    { x: 0.64, y: 0.45, r: 0.24, a: 0.22 },
+    { x: 0.45, y: 0.34, r: 0.22, a: 0.20 },
+    { x: 0.56, y: 0.63, r: 0.22, a: 0.20 },
+    { x: 0.33, y: 0.58, r: 0.18, a: 0.16 },
+    { x: 0.67, y: 0.58, r: 0.18, a: 0.15 },
+    { x: 0.48, y: 0.48, r: 0.16, a: 0.22 },
+    { x: 0.41, y: 0.53, r: 0.15, a: 0.17 },
+    { x: 0.59, y: 0.49, r: 0.14, a: 0.16 },
+    { x: 0.52, y: 0.38, r: 0.14, a: 0.15 },
+  ];
+
+  for (const l of lobes) {
+    const cx = l.x * size;
+    const cy = l.y * size;
+    const rad = l.r * size;
+    const grad = ctx.createRadialGradient(cx, cy, rad * 0.04, cx, cy, rad);
+    grad.addColorStop(0, `rgba(255, 255, 255, ${l.a})`);
+    grad.addColorStop(0.35, `rgba(245, 248, 252, ${l.a * 0.58})`);
+    grad.addColorStop(0.68, `rgba(232, 238, 246, ${l.a * 0.18})`);
+    grad.addColorStop(1, 'rgba(225, 234, 244, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {
+  const bmwRoundel = buildBmwRoundel(maxAnisotropy);
+  const paintFlakeBump = buildPaintFlakeBump(maxAnisotropy);
+  const carbon = buildCarbonFiber(maxAnisotropy);
+  const rotor = buildBrakeRotor(maxAnisotropy);
+  const tireTread = buildTireTread(maxAnisotropy);
+  const tireSidewall = buildTireSidewall(maxAnisotropy);
+  const caliperLogo = buildCaliperLogo(maxAnisotropy);
+  const licensePlate = buildLicensePlate(maxAnisotropy);
+  const m4Badge = buildM4Badge(maxAnisotropy);
+  const darkRadiatorMesh = buildDarkRadiatorMesh(maxAnisotropy);
+  const contactShadow = buildContactShadow(0.92);
+  const wheelShadow = buildContactShadow(0.96);
+  const floorGrainBump = buildFloorGrain(maxAnisotropy);
+  const gridMapLight = buildGridTile(maxAnisotropy, true);
+  const gridMapDark = buildGridTile(maxAnisotropy, false);
+  const wallFrontFace = buildWallFrontFace(maxAnisotropy);
+  const wallConcrete = buildWallConcrete(maxAnisotropy);
+  const crackedWindshield = buildCrackedWindshield(maxAnisotropy);
+  const steamPuff = buildSteamPuff();
+
+  const all = [
+    bmwRoundel,
+    paintFlakeBump,
+    carbon.color,
+    carbon.bump,
+    rotor.color,
+    rotor.bump,
+    tireTread.color,
+    tireTread.bump,
+    tireSidewall.color,
+    tireSidewall.bump,
+    caliperLogo,
+    licensePlate,
+    m4Badge,
+    darkRadiatorMesh,
+    contactShadow,
+    wheelShadow,
+    floorGrainBump,
+    gridMapLight,
+    gridMapDark,
+    wallFrontFace,
+    wallConcrete,
+    crackedWindshield,
+    steamPuff,
+  ];
+
+  return {
+    bmwRoundel,
+    paintFlakeBump,
+    carbonColor: carbon.color,
+    carbonBump: carbon.bump,
+    brakeRotorColor: rotor.color,
+    brakeRotorBump: rotor.bump,
+    tireTreadColor: tireTread.color,
+    tireTreadBump: tireTread.bump,
+    tireSidewallColor: tireSidewall.color,
+    tireSidewallBump: tireSidewall.bump,
+    caliperLogo,
+    licensePlate,
+    m4Badge,
+    darkRadiatorMesh,
+    contactShadow,
+    wheelShadow,
+    floorGrainBump,
+    gridMapLight,
+    gridMapDark,
+    wallFrontFace,
+    wallConcrete,
+    crackedWindshield,
+    steamPuff,
+    dispose: () => {
+      for (const t of all) t.dispose();
+    },
+  };
+}

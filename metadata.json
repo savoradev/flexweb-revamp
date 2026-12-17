@@ -1,0 +1,6 @@
+{
+  "name": "BMW M4 Competition 3D Studio",
+  "description": "High-detail interactive 3D BMW M4 Competition showcase built in Three.js with studio PBR materials, articulated doors, lighting controls, and factory finishes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

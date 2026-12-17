@@ -1,0 +1,433 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  CameraPresetId,
+  CaliperId,
+  CarModelId,
+  DEFAULT_SHOWROOM_STATE,
+  GRID_MAP_SPEC,
+  ImpactType,
+  LightMode,
+  PaintId,
+  ShowroomState,
+  StudioId,
+} from './scene/carConfig';
+import { BMWSceneController } from './scene/BMWSceneController';
+import { CrashTelemetry } from './scene/softBodyPhysics';
+import { ShowroomHUD } from './components/ShowroomHUD';
+
+const INITIAL_TELEMETRY: CrashTelemetry = {
+  phase: 'idle',
+  impactType: 'full',
+  speedKmh: 0,
+  targetSpeedKmh: 64,
+  distanceToWallM: GRID_MAP_SPEC.wallClearDistanceM,
+  frontalCrushCm: 0,
+  sideCrushCm: 0,
+  hoodPeakLiftCm: 0,
+  fenderFlareCm: 0,
+  cabinIntrusionCm: 0,
+  rearLiftCm: 0,
+  yawDeg: 0,
+  rollDeg: 0,
+  maxRollDeg: 0,
+  rollFlips: 0,
+  roofCrushCm: 0,
+  peakG: 0,
+  currentG: 0,
+  impactDurationMs: 0,
+  reboundM: 0,
+  windshieldDamage: 0,
+  headlightDamage: 0,
+  leftHeadlightDamage: 0,
+  rightHeadlightDamage: 0,
+  airbagFront: 0,
+  airbagSide: 0,
+  brokenBeams: 0,
+  deformedBeams: 0,
+  maxBeamStressMPa: 0,
+  avgFrontStressMPa: 0,
+  bentHinges: 0,
+  maxNodeBendDeg: 0,
+  engineBayCrushCm: 0,
+  chassisBendDeg: 0,
+  detachedParts: 0,
+  brokenSuspensions: 0,
+  shatteredWindows: 0,
+  engineSmoke: 0,
+  engineFire: 0,
+  fireActive: false,
+  rpm: 820,
+  gear: 0,
+  throttle: 0,
+  brake: 0,
+  steerRad: 0,
+  isReversing: false,
+  isBraking: false,
+};
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const controllerRef = useRef<BMWSceneController | null>(null);
+
+  const [state, setState] = useState<ShowroomState>(DEFAULT_SHOWROOM_STATE);
+  const [dockOpen, setDockOpen] = useState(true);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [modelLoading, setModelLoading] = useState<boolean>(
+    DEFAULT_SHOWROOM_STATE.carModel === 'bmw-m4-gltf'
+  );
+
+  const [crashSpeedKmh, setCrashSpeedKmh] = useState<number>(64);
+  const [impactType, setImpactType] = useState<ImpactType>('full');
+  const [slowMo, setSlowMo] = useState<number>(1);
+  const [showJBeam, setShowJBeam] = useState<boolean>(false);
+  const [telemetry, setTelemetry] = useState<CrashTelemetry>(INITIAL_TELEMETRY);
+
+  // Mount Three.js WebGLRenderer & BMW scene exactly once
+  useEffect(() => {
+    const mount = canvasMountRef.current;
+    if (!mount) return;
+
+    try {
+      const controller = new BMWSceneController(
+        mount,
+        DEFAULT_SHOWROOM_STATE,
+        (msg) => setWebglError(msg),
+        (t) => setTelemetry(t),
+        (loading) => setModelLoading(loading)
+      );
+      controllerRef.current = controller;
+    } catch (err) {
+      setWebglError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to initialize 3D WebGL viewport on this device.'
+      );
+    }
+
+    return () => {
+      controllerRef.current?.dispose();
+      controllerRef.current = null;
+    };
+  }, []);
+
+  const handleLaunchCrash = useCallback(
+    (speedOverride?: number) => {
+      const speed = speedOverride ?? crashSpeedKmh;
+      const isDynamicObstacle =
+        impactType === 'ramp' ||
+        impactType === 'pillars' ||
+        impactType === 'blocks' ||
+        impactType === 'wedge' ||
+        impactType === 'bumps' ||
+        impactType === 'side-mdb' ||
+        impactType === 'side-pole' ||
+        impactType === 'c2c-headon' ||
+        impactType === 'c2c-tbone';
+      setState((prev) => {
+        const isOnboard = prev.camera === 'cockpit' || prev.camera === 'hood';
+        const keepWallCam =
+          isOnboard ||
+          (!isDynamicObstacle && (prev.camera === 'wall-side' || prev.camera === 'wall-34'));
+        return {
+          ...prev,
+          doorsOpen: false,
+          steerDeg: 0,
+          wheelSpin: false,
+          camera: keepWallCam ? prev.camera : 'chase',
+        };
+      });
+      controllerRef.current?.launchCrash(speed, undefined, impactType);
+    },
+    [crashSpeedKmh, impactType]
+  );
+
+  const handleImpactType = useCallback((nextType: ImpactType) => {
+    setImpactType(nextType);
+    controllerRef.current?.setImpactType(nextType);
+  }, []);
+
+  const handleResetCrash = useCallback(() => {
+    controllerRef.current?.resetCrash();
+    setState((prev) => ({
+      ...prev,
+      camera:
+        prev.camera === 'chase' || prev.camera === 'wall-side' || prev.camera === 'wall-34'
+          ? 'grid100'
+          : prev.camera,
+    }));
+  }, []);
+
+  const handleSlowMo = useCallback((scale: number) => {
+    setSlowMo(scale);
+    controllerRef.current?.setSlowMo(scale);
+  }, []);
+
+  const handleStartFreeDrive = useCallback(() => {
+    setState((prev) => {
+      const isOnboard = prev.camera === 'cockpit' || prev.camera === 'hood';
+      return {
+        ...prev,
+        doorsOpen: false,
+        steerDeg: 0,
+        wheelSpin: false,
+        camera: isOnboard ? prev.camera : 'chase',
+      };
+    });
+    controllerRef.current?.startFreeDrive();
+  }, []);
+
+  const handleToggleJBeam = useCallback(() => {
+    setShowJBeam((prev) => {
+      const next = !prev;
+      controllerRef.current?.setShowJBeam(next);
+      return next;
+    });
+  }, []);
+
+  // BeamNG Keyboard Controls: WASD/ZQSD/Arrows + Space (Drive & Handbrake), O (Doors), C (Camera), T (Slow-Mo), F (Hazards), L (Lights), R (Reset), B (JBeam), H (HUD)
+  const pressedKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const syncDrivingInputs = () => {
+      const keys = pressedKeysRef.current;
+      const throttle = keys.has('w') || keys.has('z') || keys.has('arrowup') ? 1 : 0;
+      const brake = keys.has('s') || keys.has('arrowdown') ? 1 : 0;
+      const left = keys.has('a') || keys.has('q') || keys.has('arrowleft') ? 1 : 0;
+      const right = keys.has('d') || keys.has('arrowright') ? 1 : 0;
+      const handbrake = keys.has(' ');
+      controllerRef.current?.setDrivingControls({
+        throttle,
+        brake,
+        steer: left - right,
+        handbrake,
+      });
+    };
+
+    const driveKeys = new Set([
+      'w',
+      'z',
+      's',
+      'a',
+      'q',
+      'd',
+      'arrowup',
+      'arrowdown',
+      'arrowleft',
+      'arrowright',
+      ' ',
+    ]);
+    const camCycle: CameraPresetId[] = ['chase', 'cockpit', 'hood', 'hero', 'grid100'];
+    const slowMoCycle = [1, 0.5, 0.25, 0.1];
+    const lightCycle: LightMode[] = ['off', 'drl', 'full'];
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (driveKeys.has(k)) {
+        if (k.startsWith('arrow') || k === ' ') {
+          e.preventDefault();
+        }
+        if (!pressedKeysRef.current.has(k)) {
+          pressedKeysRef.current.add(k);
+          syncDrivingInputs();
+        }
+        return;
+      }
+      if (e.repeat) return;
+
+      if (k === 'h') {
+        setDockOpen((prev) => !prev);
+      } else if (k === 'o') {
+        setState((prev) => {
+          const next = { ...prev, doorsOpen: !prev.doorsOpen };
+          controllerRef.current?.updateState(next);
+          return next;
+        });
+      } else if (k === 'r') {
+        pressedKeysRef.current.clear();
+        handleResetCrash();
+      } else if (k === 'b') {
+        handleToggleJBeam();
+      } else if (k === 'c') {
+        setState((prev) => {
+          const idx = camCycle.indexOf(prev.camera);
+          const nextCam = camCycle[(idx + 1) % camCycle.length];
+          const next = { ...prev, camera: nextCam };
+          controllerRef.current?.updateState(next, nextCam);
+          return next;
+        });
+      } else if (k === 't') {
+        setSlowMo((prev) => {
+          const idx = slowMoCycle.indexOf(prev);
+          const nextScale = slowMoCycle[(idx + 1) % slowMoCycle.length];
+          controllerRef.current?.setSlowMo(nextScale);
+          return nextScale;
+        });
+      } else if (k === 'f') {
+        setState((prev) => {
+          const next = { ...prev, hazardsOn: !prev.hazardsOn };
+          controllerRef.current?.updateState(next);
+          return next;
+        });
+      } else if (k === 'l') {
+        setState((prev) => {
+          const idx = lightCycle.indexOf(prev.lightMode);
+          const nextMode = lightCycle[(idx + 1) % lightCycle.length];
+          const next = { ...prev, lightMode: nextMode };
+          controllerRef.current?.updateState(next);
+          return next;
+        });
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (pressedKeysRef.current.delete(k)) {
+        syncDrivingInputs();
+      }
+    };
+
+    const onBlur = () => {
+      if (pressedKeysRef.current.size > 0) {
+        pressedKeysRef.current.clear();
+        syncDrivingInputs();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [handleResetCrash, handleToggleJBeam]);
+
+  const applyUpdate = useCallback(
+    (updater: (prev: ShowroomState) => ShowroomState, cameraTrigger?: CameraPresetId) => {
+      setState((prev) => {
+        const next = updater(prev);
+        controllerRef.current?.updateState(next, cameraTrigger);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleCarModel = useCallback(
+    (carModel: CarModelId) => applyUpdate((p) => ({ ...p, carModel })),
+    [applyUpdate]
+  );
+
+  const handlePaint = useCallback(
+    (paint: PaintId) => applyUpdate((p) => ({ ...p, paint })),
+    [applyUpdate]
+  );
+
+  const handleCaliper = useCallback(
+    (caliper: CaliperId) => applyUpdate((p) => ({ ...p, caliper })),
+    [applyUpdate]
+  );
+
+  const handleStudio = useCallback(
+    (studio: StudioId) => applyUpdate((p) => ({ ...p, studio })),
+    [applyUpdate]
+  );
+
+  const handleCamera = useCallback(
+    (camera: CameraPresetId) => applyUpdate((p) => ({ ...p, camera }), camera),
+    [applyUpdate]
+  );
+
+  const handleToggleDoors = useCallback(
+    () => applyUpdate((p) => ({ ...p, doorsOpen: !p.doorsOpen })),
+    [applyUpdate]
+  );
+
+  const handleLightMode = useCallback(
+    (lightMode: LightMode) => applyUpdate((p) => ({ ...p, lightMode })),
+    [applyUpdate]
+  );
+
+  const handleToggleHazards = useCallback(
+    () => applyUpdate((p) => ({ ...p, hazardsOn: !p.hazardsOn })),
+    [applyUpdate]
+  );
+
+  const handleToggleWheelSpin = useCallback(
+    () => applyUpdate((p) => ({ ...p, wheelSpin: !p.wheelSpin })),
+    [applyUpdate]
+  );
+
+  const handleSteer = useCallback(
+    (steerDeg: number) => applyUpdate((p) => ({ ...p, steerDeg })),
+    [applyUpdate]
+  );
+
+  return (
+    <main
+      className="relative h-full w-full overflow-hidden bg-[#0b0d12]"
+      data-car-model={state.carModel}
+      data-impact-type={impactType}
+      data-paint={state.paint}
+      data-caliper={state.caliper}
+      data-studio={state.studio}
+      data-camera={state.camera}
+      data-doors={state.doorsOpen ? 'open' : 'closed'}
+      data-lights={state.lightMode}
+      data-crash-phase={telemetry.phase}
+      data-jbeam={showJBeam ? 'on' : 'off'}
+      data-controls-open={dockOpen ? 'true' : 'false'}
+    >
+      {/* Dedicated empty mount div strictly separated from sibling React HUD overlays */}
+      <div
+        ref={canvasMountRef}
+        className="h-full w-full cursor-grab active:cursor-grabbing"
+        aria-label="Interactive 3D BMW M4 Competition Crash Test Viewport"
+      />
+
+      {webglError && (
+        <div
+          role="alert"
+          className="fixed inset-0 z-20 flex items-center justify-center bg-[#0b0d12] p-6 text-center text-slate-200"
+        >
+          <div className="max-w-md rounded-2xl border border-white/10 bg-[#141821] p-6">
+            <h2 className="font-display text-lg font-semibold">3D Viewport Unavailable</h2>
+            <p className="mt-2 text-sm text-slate-400">{webglError}</p>
+          </div>
+        </div>
+      )}
+
+      <ShowroomHUD
+        state={state}
+        dockOpen={dockOpen}
+        modelLoading={modelLoading}
+        crashSpeedKmh={crashSpeedKmh}
+        impactType={impactType}
+        slowMo={slowMo}
+        showJBeam={showJBeam}
+        telemetry={telemetry}
+        onToggleDock={() => setDockOpen((v) => !v)}
+        onChangeCarModel={handleCarModel}
+        onChangePaint={handlePaint}
+        onChangeCaliper={handleCaliper}
+        onChangeStudio={handleStudio}
+        onSelectCamera={handleCamera}
+        onToggleDoors={handleToggleDoors}
+        onChangeLightMode={handleLightMode}
+        onToggleHazards={handleToggleHazards}
+        onToggleWheelSpin={handleToggleWheelSpin}
+        onChangeSteer={handleSteer}
+        onChangeCrashSpeed={setCrashSpeedKmh}
+        onChangeImpactType={handleImpactType}
+        onLaunchCrash={() => handleLaunchCrash()}
+        onStartFreeDrive={handleStartFreeDrive}
+        onResetCrash={handleResetCrash}
+        onChangeSlowMo={handleSlowMo}
+        onToggleJBeam={handleToggleJBeam}
+      />
+    </main>
+  );
+}
