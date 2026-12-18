@@ -1,4 +1,12 @@
-import { BMW_DIMS, GRID_MAP_SPEC, ImpactType } from './carConfig';
+import {
+  BMW_DIMS,
+  DEFAULT_SUSPENSION_TUNING,
+  GRID_MAP_SPEC,
+  ImpactType,
+  PERMANENT_OBSTACLE_LANES,
+  SUSPENSION_COURSE_SPEC,
+  SuspensionTuning,
+} from './carConfig';
 
 export type NodeZone =
   | 'bumper'
@@ -480,6 +488,45 @@ export function sampleRampHeight(x: number, z: number, wallZ: number): number {
   return curve * (r.maxHeight + xFrac * r.outerTwist) * lateralTwist;
 }
 
+/**
+ * Samples permanent proving-ground road elevation (m) under any individual tire (wx, wz).
+ * Covers the permanent BeamNG Suspension Articulation & Speed Bump Course at x = -13m (z = 22..75.2m)
+ * plus low-speed traversal over the concrete ridges at z ≈ 99..108m.
+ */
+export function sampleWorldGroundHeight(wx: number, wz: number): number {
+  const suspLaneX = SUSPENSION_COURSE_SPEC.laneX;
+  const lx = wx - suspLaneX;
+  if (Math.abs(lx) <= 3.6) {
+    let maxH = 0;
+    if (wz >= 18 && wz <= 80) {
+      for (let i = 0; i < SUSPENSION_COURSE_SPEC.bumps.length; i++) {
+        const b = SUSPENSION_COURSE_SPEC.bumps[i];
+        if (wx >= b.xMin && wx <= b.xMax) {
+          const dz = wz - b.z;
+          if (Math.abs(dz) < b.halfD) {
+            const h = b.height * 0.5 * (1 + Math.cos((Math.PI * dz) / b.halfD));
+            if (h > maxH) maxH = h;
+          }
+        }
+      }
+    }
+    if (wz >= GRID_MAP_SPEC.wallFrontZ - 5 && wz <= GRID_MAP_SPEC.wallFrontZ + 8) {
+      for (const ridge of OBSTACLE_SPEC.bumps.ridges) {
+        if (lx >= ridge.xMin && lx <= ridge.xMax) {
+          const dz = wz - (GRID_MAP_SPEC.wallFrontZ + ridge.zOff);
+          if (Math.abs(dz) < ridge.halfD) {
+            const u = dz / ridge.halfD;
+            const h = ridge.height * Math.max(0, 1 - u * u);
+            if (h > maxH) maxH = h;
+          }
+        }
+      }
+    }
+    return maxH;
+  }
+  return 0;
+}
+
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
@@ -618,6 +665,15 @@ export class SoftBodyCarPhysics {
   private driveBackfireTimer = 0;
   private driveBackfireRemaining = 0;
   private pendingDriveAudioEvents: DriveAudioEvent[] = [];
+
+  // Permanent Proving Ground lane offset + Live BeamNG 4-Corner Suspension Tuning!
+  public laneOffsetX = 0;
+  public enableWorldObstacles = false;
+  public suspensionTuning: SuspensionTuning = { ...DEFAULT_SUSPENSION_TUNING };
+  public wheelGroundY: [number, number, number, number] = [0, 0, 0, 0];
+  public wheelCompression: [number, number, number, number] = [0, 0, 0, 0];
+  private prevWheelGroundY: [number, number, number, number] = [0, 0, 0, 0];
+  private pendingSuspensionThump = 0;
 
   private static readonly WHEEL_GROUPS: readonly BreakGroupId[] = [
     'wheel_FL',
@@ -1163,7 +1219,7 @@ export class SoftBodyCarPhysics {
             bStrength = 62_000;
           } else if (iz === 0 && iy === 1 && ix === 2) {
             bGroup = 'hood_latch';
-            bStrength = 34_000;
+            bStrength = 120_000;
           }
           this.addBeam(
             this.gridIndex[iy][iz][ix],
@@ -1998,6 +2054,19 @@ export class SoftBodyCarPhysics {
     this.driveHeaveVel = 0;
     this.drivePrevFwdSpeed = 0;
     this.driveSteerSmoothed = 0;
+    this.laneOffsetX = 0;
+    this.wheelGroundY = [0, 0, 0, 0];
+    this.prevWheelGroundY = [0, 0, 0, 0];
+    this.wheelCompression = [0, 0, 0, 0];
+    this.pendingSuspensionThump = 0;
+    this.driveHeave = this.suspensionTuning.rideHeightCm / 100;
+    if (Math.abs(this.driveHeave) > 1e-4) {
+      for (const n of this.nodes) {
+        if (n.zone !== 'wheelHub') {
+          n.y = Math.max(0.08, n.ry + this.driveHeave);
+        }
+      }
+    }
     this.driveShiftCutTimer = 0;
     this.driveShiftCooldown = 0;
     this.drivePrevThrottle = 0;
@@ -2130,16 +2199,79 @@ export class SoftBodyCarPhysics {
     this.updateCabinReference();
   }
 
+  public setSuspensionTuning(tuning: Partial<SuspensionTuning>): void {
+    this.suspensionTuning = {
+      ...this.suspensionTuning,
+      ...tuning,
+      rideHeightCm: clamp(tuning.rideHeightCm ?? this.suspensionTuning.rideHeightCm, -5, 18),
+      springStiffness: clamp(tuning.springStiffness ?? this.suspensionTuning.springStiffness, 0.35, 2.4),
+      bumpDamping: clamp(tuning.bumpDamping ?? this.suspensionTuning.bumpDamping, 0.2, 2.2),
+      reboundDamping: clamp(tuning.reboundDamping ?? this.suspensionTuning.reboundDamping, 0.2, 2.2),
+      swayBarStiffness: clamp(tuning.swayBarStiffness ?? this.suspensionTuning.swayBarStiffness, 0, 2.2),
+      camberDeg: clamp(tuning.camberDeg ?? this.suspensionTuning.camberDeg, -10, 3),
+      trackWidthCm: clamp(tuning.trackWidthCm ?? this.suspensionTuning.trackWidthCm, -3, 10),
+    };
+
+    const rideHeightM = this.suspensionTuning.rideHeightCm / 100;
+    if (this.phase === 'idle') {
+      const cosY = Math.cos(this.driveYaw);
+      const sinY = Math.sin(this.driveYaw);
+      this.driveHeave = rideHeightM;
+      for (const n of this.nodes) {
+        const rotX = n.rx * cosY + n.rz * sinY;
+        const rotZ = -n.rx * sinY + n.rz * cosY;
+        n.x = rotX + this.driveX;
+        n.z = rotZ + this.driveZ;
+        n.prevX = n.x;
+        n.prevZ = n.z;
+        n.y = n.zone === 'wheelHub' ? n.ry : Math.max(0.08, n.ry + rideHeightM);
+      }
+      this.updateCabinReference();
+    }
+  }
+
+  public drainSuspensionThump(): number {
+    const v = this.pendingSuspensionThump;
+    this.pendingSuspensionThump = 0;
+    return v;
+  }
+
+  /** Spawns / parks this vehicle cleanly at any world position & heading while preserving its live suspension stance. */
+  public spawnAt(worldX: number, worldZ: number, yawRad = 0): void {
+    this.reset();
+    this.driveX = worldX;
+    this.driveZ = worldZ;
+    this.driveYaw = yawRad;
+    this.rigidTravelZ = worldZ;
+    const rideHeightM = this.suspensionTuning.rideHeightCm / 100;
+    this.driveHeave = rideHeightM;
+    const cosY = Math.cos(yawRad);
+    const sinY = Math.sin(yawRad);
+    for (const n of this.nodes) {
+      const rotX = n.rx * cosY + n.rz * sinY;
+      const rotZ = -n.rx * sinY + n.rz * cosY;
+      n.x = rotX + worldX;
+      n.z = rotZ + worldZ;
+      n.prevX = n.x;
+      n.prevZ = n.z;
+      n.y = n.zone === 'wheelHub' ? n.ry : Math.max(0.08, n.ry + rideHeightM);
+    }
+    this.updateCabinReference();
+  }
+
   public launchCrash(
     speedKmh: number,
     instantDropDistanceM?: number,
     impactType?: ImpactType,
-    variationSeed?: number
+    variationSeed?: number,
+    laneOffsetX = 0
   ): void {
     if (impactType) {
       this.impactType = impactType;
     }
     this.reset();
+    this.laneOffsetX = laneOffsetX;
+    this.driveX = laneOffsetX;
     this.targetSpeedKmh = clamp(speedKmh, 10, 300);
     const targetMs = this.targetSpeedKmh / 3.6;
 
@@ -2183,13 +2315,13 @@ export class SoftBodyCarPhysics {
       return;
     }
 
-    // 2. Euro NCAP 75° Oblique Rigid Side Pole (BMW slides sideways along +Z into the rigid 40cm steel pole!)
+    // 2. Euro NCAP 75° Oblique Rigid Side Pole (slides sideways along +Z into the rigid 40cm steel pole!)
     if (this.impactType === 'side-pole') {
       const obliqueYaw = -Math.PI * (75 / 180) + this.launchYawRad;
       const cosY = Math.cos(obliqueYaw);
       const sinY = Math.sin(obliqueYaw);
-      // Align driver-side door/B-pillar (rx=+0.94, rz=+0.15) dead-center with pole x = 0!
-      const alignX = -(0.94 * cosY + 0.15 * sinY) + this.launchOffsetX;
+      // Align driver-side door/B-pillar (rx=+0.94, rz=+0.15) dead-center with pole x = laneOffsetX!
+      const alignX = this.laneOffsetX - (0.94 * cosY + 0.15 * sinY) + this.launchOffsetX;
       let maxRotZ = -Infinity;
       for (const n of this.nodes) {
         const rzRot = -n.rx * sinY + n.rz * cosY;
@@ -2246,7 +2378,7 @@ export class SoftBodyCarPhysics {
       for (const n of this.nodes) {
         const rotX = n.rx * cosY + n.rz * sinY;
         const rotZ = -n.rx * sinY + n.rz * cosY;
-        n.x = rotX + this.launchOffsetX;
+        n.x = rotX + this.laneOffsetX + this.launchOffsetX;
         n.z = rotZ + startZOffset;
         n.prevX = n.x;
         n.prevZ = n.z;
@@ -2261,7 +2393,7 @@ export class SoftBodyCarPhysics {
       for (const n of this.nodes) {
         const rotX = n.rx * cosY + n.rz * sinY;
         const rotZ = -n.rx * sinY + n.rz * cosY;
-        n.x = rotX + this.launchOffsetX;
+        n.x = rotX + this.laneOffsetX + this.launchOffsetX;
         n.z = rotZ;
         n.prevX = n.x;
         n.prevZ = n.z;
@@ -2444,48 +2576,54 @@ export class SoftBodyCarPhysics {
     this.drivePrevThrottle = throttle;
   }
 
-  private wouldNodeHitActiveObstacle(n: PhysicsNode, wallZ: number): boolean {
-    if (this.impactType === 'full') {
+  private wouldNodeHitTypeInLane(
+    n: PhysicsNode,
+    wallZ: number,
+    type: ImpactType,
+    laneX: number
+  ): boolean {
+    const lx = n.x - laneX;
+    if (type === 'full') {
       return (
         n.z >= wallZ - 0.006 &&
         n.z <= wallZ + GRID_MAP_SPEC.wallDepth + 0.35 &&
-        Math.abs(n.x) <= GRID_MAP_SPEC.wallWidth * 0.5 + 0.04
+        Math.abs(lx) <= GRID_MAP_SPEC.wallWidth * 0.5 + 0.04
       );
     }
-    if (this.impactType === 'offset40' || this.impactType === 'small25') {
+    if (type === 'offset40' || type === 'small25') {
       const edgeX =
-        this.impactType === 'offset40' ? BARRIER_SPEC.offset40EdgeX : BARRIER_SPEC.small25EdgeX;
-      return n.z >= wallZ - 0.006 && n.z <= wallZ + 4.4 && n.x >= edgeX - 0.01 && n.x <= 6.2;
+        type === 'offset40' ? BARRIER_SPEC.offset40EdgeX : BARRIER_SPEC.small25EdgeX;
+      return n.z >= wallZ - 0.006 && n.z <= wallZ + 4.4 && lx >= edgeX - 0.01 && lx <= 4.6;
     }
-    if (this.impactType === 'pole' || this.impactType === 'side-pole') {
+    if (type === 'pole' || type === 'side-pole') {
       const pcz = wallZ + BARRIER_SPEC.poleRadius;
-      return Math.hypot(n.x, n.z - pcz) <= BARRIER_SPEC.poleRadius + 0.045;
+      return Math.hypot(lx, n.z - pcz) <= BARRIER_SPEC.poleRadius + 0.045;
     }
-    if (this.impactType === 'ramp') {
+    if (type === 'ramp') {
       const spec = OBSTACLE_SPEC.ramp;
       const z0 = wallZ + spec.zStartOffset;
-      return n.z >= z0 - 0.008 && n.z <= z0 + spec.length + 0.12 && n.x >= spec.xMin && n.x <= spec.xMax;
+      return n.z >= z0 - 0.008 && n.z <= z0 + spec.length + 0.12 && lx >= spec.xMin && lx <= spec.xMax;
     }
-    if (this.impactType === 'pillars') {
+    if (type === 'pillars') {
       for (const cyl of OBSTACLE_SPEC.pillars.cylinders) {
-        if (Math.hypot(n.x - cyl.x, n.z - (wallZ + cyl.zOff)) <= cyl.r + 0.02) return true;
+        if (Math.hypot(lx - cyl.x, n.z - (wallZ + cyl.zOff)) <= cyl.r + 0.02) return true;
       }
       return false;
     }
-    if (this.impactType === 'wedge') {
+    if (type === 'wedge') {
       const spec = OBSTACLE_SPEC.wedge;
       const z0 = wallZ + spec.zStartOffset;
       if (n.z >= z0 - 0.01 && n.z <= z0 + spec.length + 0.06) {
         const u = clamp((n.z - z0) / spec.length, 0, 1);
-        return Math.abs(n.x - spec.tipX) <= 0.08 + u * spec.halfW;
+        return Math.abs(lx - spec.tipX) <= 0.08 + u * spec.halfW;
       }
       return false;
     }
-    if (this.impactType === 'bumps') {
+    if (type === 'bumps') {
       for (const ridge of OBSTACLE_SPEC.bumps.ridges) {
         if (
-          n.x >= ridge.xMin &&
-          n.x <= ridge.xMax &&
+          lx >= ridge.xMin &&
+          lx <= ridge.xMax &&
           Math.abs(n.z - (wallZ + ridge.zOff)) <= ridge.halfD + 0.01
         ) {
           return true;
@@ -2493,25 +2631,54 @@ export class SoftBodyCarPhysics {
       }
       return false;
     }
-    if (this.impactType === 'side-mdb' || this.impactType === 'c2c-headon' || this.impactType === 'c2c-tbone') {
-      // Fall back to main concrete wall collision when free-driving in side/c2c modes
+    if (type === 'side-mdb' || type === 'c2c-headon' || type === 'c2c-tbone') {
       return (
         n.z >= wallZ - 0.006 &&
         n.z <= wallZ + GRID_MAP_SPEC.wallDepth + 0.35 &&
-        Math.abs(n.x) <= GRID_MAP_SPEC.wallWidth * 0.5 + 0.04
+        Math.abs(lx) <= GRID_MAP_SPEC.wallWidth * 0.5 + 0.04
       );
     }
     // 'blocks'
     for (const blk of OBSTACLE_SPEC.blocks.items) {
       if (
-        n.x >= blk.x - blk.halfW &&
-        n.x <= blk.x + blk.halfW &&
+        lx >= blk.x - blk.halfW &&
+        lx <= blk.x + blk.halfW &&
         Math.abs(n.z - (wallZ + blk.zOff)) <= blk.halfD + 0.012
       ) {
         return true;
       }
     }
     return false;
+  }
+
+  private detectWorldObstacleHit(n: PhysicsNode, wallZ: number, speedMs: number): ImpactType | null {
+    if (!this.enableWorldObstacles) {
+      return this.wouldNodeHitTypeInLane(n, wallZ, this.impactType, this.laneOffsetX)
+        ? this.impactType
+        : null;
+    }
+    const candidates: readonly ImpactType[] = [
+      'full',
+      'pole',
+      'offset40',
+      'small25',
+      'ramp',
+      'pillars',
+      'blocks',
+      'wedge',
+    ];
+    for (let i = 0; i < candidates.length; i++) {
+      const t = candidates[i];
+      if (this.wouldNodeHitTypeInLane(n, wallZ, t, PERMANENT_OBSTACLE_LANES[t])) {
+        return t;
+      }
+    }
+    // High-speed blast over the axle-breaker ridges at x=-13m hands off to destructive soft-body suspension failure!
+    // Low-speed driving (<55 km/h) rolls smoothly over them with active 4-corner suspension articulation.
+    if (speedMs > 15.3 && this.wouldNodeHitTypeInLane(n, wallZ, 'bumps', PERMANENT_OBSTACLE_LANES.bumps)) {
+      return 'bumps';
+    }
+    return null;
   }
 
   private stepFreeDrive(dt: number, wallZ: number): boolean {
@@ -2550,36 +2717,33 @@ export class SoftBodyCarPhysics {
     for (let s = 0; s < substeps; s++) {
       const speedAbs = Math.abs(vFwd);
 
-      // 1. Progressive speed-sensitive BMW M Servotronic steering + pneumatic trail counter-steer feel
-      const steerHoldRate = Math.abs(ctrl.steer) > 0.05 ? 4.8 : 7.2;
+      // 1. Crisp speed-sensitive sport steering + natural return-to-center stability
+      const steerHoldRate = Math.abs(ctrl.steer) > 0.05 ? 6.5 : 10.5;
       this.driveSteerSmoothed += (ctrl.steer - this.driveSteerSmoothed) * (1 - Math.exp(-steerHoldRate * h));
-      // Progressive curve: quick taps make crisp small lane adjustments, holding smoothly reaches full lock
       const shapedSteer =
         Math.sign(this.driveSteerSmoothed) *
-        (0.45 * Math.abs(this.driveSteerSmoothed) + 0.55 * this.driveSteerSmoothed * this.driveSteerSmoothed);
+        (0.55 * Math.abs(this.driveSteerSmoothed) + 0.45 * this.driveSteerSmoothed * this.driveSteerSmoothed);
 
-      // Speed-sensitive max steering angle: 31 deg parking -> 13.5 deg at 80 km/h -> 6.8 deg at 180 km/h -> 4.2 deg at 300 km/h
-      const maxSteer = clamp(0.54 / (1 + 0.0029 * speedAbs * speedAbs + 0.022 * speedAbs), 0.072, 0.54);
-      // Subtle pneumatic-trail self-aligning counter-steer assist while drifting so keyboard drifts feel natural & controllable!
+      // Speed-sensitive max steering angle: crisp parking turn-in -> rock-solid highway precision
+      const maxSteer = clamp(0.50 / (1 + 0.0022 * speedAbs * speedAbs + 0.020 * speedAbs), 0.055, 0.50);
       const slipAngleBody = speedAbs > 3.5 ? Math.atan2(vLat, Math.max(3.5, vFwd)) : 0;
       const counterAssist =
-        vFwd > 4.0 && Math.abs(slipAngleBody) > 0.07
-          ? clamp(-slipAngleBody * 0.42, -0.22, 0.22) * (1 - 0.55 * Math.abs(ctrl.steer))
+        vFwd > 5.0 && Math.abs(slipAngleBody) > 0.14
+          ? clamp(-slipAngleBody * 0.48, -0.24, 0.24) * (1 - 0.55 * Math.abs(ctrl.steer))
           : 0;
-      const targetSteerRad = clamp(shapedSteer * maxSteer + counterAssist, -0.56, 0.56);
-      const rackRate = Math.abs(ctrl.steer) > 0.05 ? 6.8 : 9.4;
+      const targetSteerRad = clamp(shapedSteer * maxSteer + counterAssist, -0.52, 0.52);
+      const rackRate = Math.abs(ctrl.steer) > 0.05 ? 8.2 : 11.5;
       this.driveSteerRad += clamp(targetSteerRad - this.driveSteerRad, -rackRate * h, rackRate * h);
 
       // 2. Dynamic Longitudinal Weight Transfer (squat on launch, dive on braking)
       const FzFront = clamp(mass * g * (Lr / L) - mass * lastLongAccel * (hCg / L), 2400, 14800);
       const FzRear = clamp(mass * g * (Lf / L) + mass * lastLongAccel * (hCg / L), 2400, 14800);
 
-      // 3. Real S58 Twin-Turbo Engine Force through active ZF 8-speed gear ratio
+      // 3. Responsive Twin-Turbo Engine Force through ZF 8-speed gear ratios with active Sport Traction Control
       const activeGear = clamp(this.driveGear <= 0 ? 1 : this.driveGear, 1, 8);
       const engineTorque = this.sampleS58TorqueNm(this.driveRpm);
-      // Boost surge factor (spooling up adds real mid-range punch)
-      const boostFactor = clamp(0.82 + Math.max(0, this.driveBoostBar) * 0.16, 0.80, 1.12);
-      const shiftCutMult = this.driveShiftCutTimer > 0 ? 0.18 : 1.0;
+      const boostFactor = clamp(0.84 + Math.max(0, this.driveBoostBar) * 0.16, 0.82, 1.12);
+      const shiftCutMult = this.driveShiftCutTimer > 0 ? 0.22 : 1.0;
       const rawDriveForce =
         ((engineTorque * boostFactor * gearRatios[activeGear - 1] * finalDrive * 0.90) / wheelR) *
         ctrl.throttle *
@@ -2590,10 +2754,8 @@ export class SoftBodyCarPhysics {
       this.driveIsBraking = false;
       this.driveIsReversing = false;
 
-      // M xDrive / Rear-biased traction limit: high launch bite in straight line, playful rear wheelspin under steering or low-gear WOT
-      const straightTraction = Math.max(0, 1 - Math.abs(this.driveSteerRad) * 2.4);
-      const rearLongGripCap = FzRear * (1.16 + 0.28 * straightTraction);
-      const totalLaunchGripCap = mass * g * (1.06 + 0.08 * straightTraction);
+      // High-traction AWD/Sport-Diff launch grip: crisp, planted acceleration with ZERO unintended burnout or tire marks!
+      const totalLaunchGripCap = mass * g * 1.14;
 
       let rearSpinNow = 0;
       if (ctrl.throttle > 0.02) {
@@ -2602,28 +2764,25 @@ export class SoftBodyCarPhysics {
           FxBrake = 22_000 * ctrl.throttle;
           this.driveIsBraking = true;
         } else if (ctrl.handbrake && speedAbs < 1.5) {
-          // Stationary burnout / launch control rev!
+          // Intentional stationary burnout when holding Handbrake + Gas
           rearSpinNow = clamp(ctrl.throttle * 0.95, 0, 1);
           FxDrive = 0;
         } else {
-          const cappedDrive = Math.min(rawDriveForce, totalLaunchGripCap);
-          if (rawDriveForce > rearLongGripCap * 0.96) {
-            rearSpinNow = clamp((rawDriveForce - rearLongGripCap * 0.92) / (rearLongGripCap * 0.85), 0, 1);
-            // Gentle MDM traction modulation only at higher speeds so 1st/2nd drifts stay lively
-            if (speedAbs > 24 && Math.abs(slipAngleBody) < 0.12) {
-              tcsFlag = true;
-            }
+          // Active traction control modulates torque cleanly to max road grip -> crisp acceleration, zero wheelspin skid!
+          if (rawDriveForce > totalLaunchGripCap * 1.02) {
+            tcsFlag = true;
           }
-          FxDrive = cappedDrive;
+          FxDrive = Math.min(rawDriveForce, totalLaunchGripCap);
+          rearSpinNow = 0;
         }
       }
 
       if (ctrl.brake > 0.02) {
         if (vFwd > 0.35) {
-          // Carbon-ceramic M brakes (~1.22 G peak deceleration with ABS modulation)
-          const brakeDemand = 21_600 * ctrl.brake;
-          const absCap = mass * g * 1.22;
-          if (brakeDemand > absCap * 0.92 && speedAbs > 6) {
+          // Carbon-ceramic brakes (~1.25 G peak deceleration with smooth ABS modulation)
+          const brakeDemand = 21_800 * ctrl.brake;
+          const absCap = mass * g * 1.25;
+          if (brakeDemand > absCap * 0.95 && speedAbs > 18) {
             absFlag = true;
           }
           FxBrake -= Math.min(brakeDemand, absCap);
@@ -2631,7 +2790,7 @@ export class SoftBodyCarPhysics {
         } else {
           this.driveIsReversing = true;
           const revFrac = clamp(-vFwd / -maxRevSpeed, 0, 1);
-          FxDrive -= 9_800 * (1 - revFrac * 0.82) * ctrl.brake;
+          FxDrive -= 10_200 * (1 - revFrac * 0.82) * ctrl.brake;
         }
       }
 
@@ -2642,22 +2801,26 @@ export class SoftBodyCarPhysics {
         }
       }
 
-      // Aerodynamic drag (Cd=0.33, A=2.24m^2, rho=1.225 -> 0.452) + downforce + tire rolling resistance
-      const FxAero = -0.44 * vFwd * Math.abs(vFwd);
-      const FxRoll = Math.abs(vFwd) > 0.04 ? -Math.sign(vFwd) * (240 + 16 * Math.abs(vFwd)) : 0;
+      // Aerodynamic drag + smooth rolling resistance
+      const FxAero = -0.42 * vFwd * Math.abs(vFwd);
+      const FxRoll = Math.abs(vFwd) > 0.04 ? -Math.sign(vFwd) * (220 + 14 * Math.abs(vFwd)) : 0;
 
-      // 4. Pacejka Front & Rear Lateral Tire Forces (Real Understeer, Power-Oversteer & Drift Physics!)
+      // 4. Planted Pacejka Front & Rear Lateral Tire Forces (Crisp grip in normal turns, clean handbrake drifts on demand!)
       let FyFront = 0;
       let FyRear = 0;
       let slipIntensity = rearSpinNow * 0.85;
 
-      if (speedAbs < 2.2 && !ctrl.handbrake) {
-        // Ultra-clean kinematic low-speed Ackermann maneuverability (zero low-speed tire solver jitter!)
-        const kinYaw = Math.abs(vFwd) > 0.06 ? (vFwd / L) * Math.tan(this.driveSteerRad) : 0;
-        this.driveYawRate += (kinYaw - this.driveYawRate) * (1 - Math.exp(-16 * h));
-        vLat *= Math.exp(-14 * h);
+      if (speedAbs < 2.5 && !ctrl.handbrake) {
+        // Ultra-clean kinematic low-speed Ackermann maneuverability + direct longitudinal acceleration
+        const FxNet = FxDrive + FxBrake + FxAero + FxRoll;
+        lastLongAccel = FxNet / mass;
+        vFwd += lastLongAccel * h;
+        const kinYaw = Math.abs(vFwd) > 0.05 ? (vFwd / L) * Math.tan(this.driveSteerRad) : 0;
+        this.driveYawRate += (kinYaw - this.driveYawRate) * (1 - Math.exp(-18 * h));
+        lastLatAccel = vFwd * this.driveYawRate;
+        vLat *= Math.exp(-18 * h);
       } else {
-        const vLongEff = Math.max(2.6, speedAbs);
+        const vLongEff = Math.max(3.0, speedAbs);
         const dirSign = vFwd >= 0 ? 1 : -1;
         const vLatF = vLat + this.driveYawRate * Lf;
         const vLatR = vLat - this.driveYawRate * Lr;
@@ -2665,31 +2828,27 @@ export class SoftBodyCarPhysics {
         const alphaF = Math.atan2(vLatF, vLongEff) - dirSign * this.driveSteerRad;
         const alphaR = Math.atan2(vLatR, vLongEff);
 
-        // Front Michelin Pilot Sport 4S lateral grip
-        const muFront = 1.24;
-        FyFront = -FzFront * pacejkaLat(alphaF, 8.8, 1.45, muFront);
+        // High-grip sport-street tires: planted front bite + stable rear axle (zero snap-oversteer under normal gas/turns!)
+        const muFront = 1.42;
+        FyFront = -FzFront * pacejkaLat(alphaF, 10.2, 1.38, muFront);
 
-        // Rear lateral grip with traction circle (throttle wheelspin & handbrake kick tail out!)
-        const throttleSlipCut =
-          ctrl.throttle > 0.35 && vFwd > 2.5
-            ? clamp(rearSpinNow * 0.48 + (Math.abs(this.driveSteerRad) > 0.09 ? ctrl.throttle * 0.18 : 0), 0, 0.56)
-            : 0;
-        const handbrakeCut = ctrl.handbrake ? 0.72 : 0;
-        const rearGripScale = clamp(1 - Math.max(throttleSlipCut, handbrakeCut), 0.24, 1.0);
-        const muRear = 1.20 * rearGripScale;
-        FyRear = -FzRear * pacejkaLat(alphaR, 9.2, 1.48, muRear);
+        // Rear lateral grip stays 100% planted during normal acceleration & turning; handbrake releases rear for drifts!
+        const handbrakeCut = ctrl.handbrake ? 0.74 : 0;
+        const rearGripScale = clamp(1 - handbrakeCut, 0.24, 1.0);
+        const muRear = 1.50 * rearGripScale;
+        FyRear = -FzRear * pacejkaLat(alphaR, 10.6, 1.40, muRear);
 
-        // Tire screech / smoke metric from combined front/rear slip angles + rear wheelspin + handbrake lock
-        const slipF = clamp((Math.abs(alphaF) - 0.11) / 0.26, 0, 1);
-        const slipR = clamp((Math.abs(alphaR) - 0.095) / 0.24, 0, 1);
-        const hbSlip = ctrl.handbrake && speedAbs > 3 ? clamp(speedAbs / 14, 0.35, 1) : 0;
-        const absSlip = absFlag && speedAbs > 8 ? 0.35 : 0;
-        slipIntensity = clamp(Math.max(slipF * 0.72, slipR, rearSpinNow * 0.92, hbSlip, absSlip), 0, 1);
+        // Tire screech / skid metric ONLY triggers on genuine heavy sliding (>14 deg slip) or active handbrake drift!
+        const slipF = clamp((Math.abs(alphaF) - 0.26) / 0.28, 0, 1);
+        const slipR = clamp((Math.abs(alphaR) - 0.24) / 0.26, 0, 1);
+        const hbSlip = ctrl.handbrake && speedAbs > 3.5 ? clamp(speedAbs / 12, 0.45, 1) : 0;
+        const absSlip = absFlag && speedAbs > 20 ? 0.35 : 0;
+        slipIntensity = clamp(Math.max(slipF * 0.70, slipR, rearSpinNow * 0.90, hbSlip, absSlip), 0, 1);
 
-        // Total forces in rotating car body frame (including subtle front-wheel steering drag component)
+        // Total forces in rotating car body frame
         const sinSteer = Math.sin(this.driveSteerRad);
         const cosSteer = Math.cos(this.driveSteerRad);
-        const FxNet = FxDrive + FxBrake + FxAero + FxRoll - FyFront * sinSteer * 0.35;
+        const FxNet = FxDrive + FxBrake + FxAero + FxRoll - FyFront * sinSteer * 0.22;
         const FyNet = FyFront * cosSteer + FyRear;
 
         const dvFwd = FxNet / mass + this.driveYawRate * vLat;
@@ -2698,27 +2857,24 @@ export class SoftBodyCarPhysics {
         vFwd += dvFwd * h;
         vLat += dvLat * h;
 
-        // Yaw dynamics with subtle BMW M Dynamic Mode (MDM) anti-spinout damping at extreme drift angles (>42 deg)
+        // Crisp natural yaw stability & ESC damping -> car goes exactly where you steer with zero floaty drift!
         const driftRad = Math.atan2(vLat, Math.max(2.5, Math.abs(vFwd)));
         let yawTorque = Lf * FyFront * cosSteer - Lr * FyRear;
-        // Natural tire caster / self-aligning yaw damping
-        yawTorque -= this.driveYawRate * (380 + 18 * speedAbs);
-        if (Math.abs(driftRad) > 0.62 && vFwd > 5) {
-          // Progressive MDM catch prevents uncontrolled 360 snap-spin on keyboard while preserving big smoky drifts!
-          yawTorque -= Math.sign(this.driveYawRate) * (Math.abs(driftRad) - 0.62) * 8500;
+        // Strong natural tire caster / self-aligning yaw damping
+        yawTorque -= this.driveYawRate * (620 + 26 * speedAbs);
+        if (!ctrl.handbrake && Math.abs(driftRad) > 0.14 && vFwd > 4) {
+          // Electronic Stability Control keeps normal high-speed turns razor-sharp and planted
+          yawTorque -= Math.sign(this.driveYawRate) * (Math.abs(driftRad) - 0.14) * 5200;
+          vLat *= Math.exp(-3.2 * h);
+        } else if (Math.abs(driftRad) > 0.65 && vFwd > 5) {
+          // Catch extreme 360 spinouts during handbrake drifts
+          yawTorque -= Math.sign(this.driveYawRate) * (Math.abs(driftRad) - 0.65) * 8500;
         }
         this.driveYawRate += (yawTorque / Iz) * h;
-        this.driveYawRate = clamp(this.driveYawRate, -3.2, 3.2);
+        this.driveYawRate = clamp(this.driveYawRate, -3.0, 3.0);
 
         lastLongAccel = FxNet / mass;
         lastLatAccel = FyNet / mass;
-      }
-
-      if (speedAbs < 2.2 && !ctrl.handbrake) {
-        const FxNet = FxDrive + FxBrake + FxAero + FxRoll;
-        lastLongAccel = FxNet / mass;
-        lastLatAccel = vFwd * this.driveYawRate;
-        vFwd += lastLongAccel * h;
       }
 
       // Smooth dead-stop stiction when pedals released at crawl speed
@@ -2762,21 +2918,95 @@ export class SoftBodyCarPhysics {
         this.driveZ = nextZ;
       }
 
-      // 5. True 2nd-Order Spring-Damper Chassis Suspension (Squat, Dive, Cornering Roll & Shift Kick)
-      const shiftKickPitch = this.driveShiftCutTimer > 0 ? 0.008 : 0;
-      const targetPitch = clamp(-lastLongAccel * 0.0036 + shiftKickPitch, -0.044, 0.052);
-      const targetRoll = clamp(-lastLatAccel * 0.0044, -0.068, 0.068);
-      const targetHeave = clamp(-Math.abs(lastLongAccel) * 0.0014, -0.018, 0.012);
+      // 5. True 4-Corner BeamNG Spring-Damper Chassis Suspension (Ride Height, Springs, Bump/Rebound, Sway Bar + Live Road Articulation!)
+      const susp = this.suspensionTuning;
+      const rideHeightM = susp.rideHeightCm / 100;
+      const trackAddM = susp.trackWidthCm / 100;
+      const fTrack = BMW_DIMS.frontTrackHalf + trackAddM;
+      const rTrack = BMW_DIMS.rearTrackHalf + trackAddM;
 
-      // Tuned M Adaptive coilover frequency (~2.4 Hz, zeta ~0.68)
-      const kSus = 185;
-      const cSus = 18.5;
-      this.drivePitchVel += (kSus * (targetPitch - this.drivePitch) - cSus * this.drivePitchVel) * h;
-      this.drivePitch += this.drivePitchVel * h;
-      this.driveRollVel += (kSus * 1.15 * (targetRoll - this.driveRoll) - cSus * 1.05 * this.driveRollVel) * h;
-      this.driveRoll += this.driveRollVel * h;
-      this.driveHeaveVel += (kSus * (targetHeave - this.driveHeave) - cSus * this.driveHeaveVel) * h;
-      this.driveHeave += this.driveHeaveVel * h;
+      // Sample live world elevation under all 4 tires (FL=0, FR=1, RL=2, RR=3)
+      const gFL = this.enableWorldObstacles
+        ? sampleWorldGroundHeight(this.driveX + nlx * fTrack + nfx * BMW_DIMS.frontAxleZ, this.driveZ + nlz * fTrack + nfz * BMW_DIMS.frontAxleZ)
+        : 0;
+      const gFR = this.enableWorldObstacles
+        ? sampleWorldGroundHeight(this.driveX - nlx * fTrack + nfx * BMW_DIMS.frontAxleZ, this.driveZ - nlz * fTrack + nfz * BMW_DIMS.frontAxleZ)
+        : 0;
+      const gRL = this.enableWorldObstacles
+        ? sampleWorldGroundHeight(this.driveX + nlx * rTrack + nfx * BMW_DIMS.rearAxleZ, this.driveZ + nlz * rTrack + nfz * BMW_DIMS.rearAxleZ)
+        : 0;
+      const gRR = this.enableWorldObstacles
+        ? sampleWorldGroundHeight(this.driveX - nlx * rTrack + nfx * BMW_DIMS.rearAxleZ, this.driveZ - nlz * rTrack + nfz * BMW_DIMS.rearAxleZ)
+        : 0;
+
+      const curG: [number, number, number, number] = [gFL, gFR, gRL, gRR];
+      const riseRates: [number, number, number, number] = [0, 0, 0, 0];
+      for (let c = 0; c < 4; c++) {
+        const riseRate = (curG[c] - this.prevWheelGroundY[c]) / Math.max(1e-4, h);
+        riseRates[c] = clamp(riseRate, -4.5, 5.5);
+        if (riseRate > 0.55) {
+          const thump = clamp((riseRate - 0.4) * 0.28, 0.12, 1.0);
+          if (thump > this.pendingSuspensionThump) {
+            this.pendingSuspensionThump = thump;
+          }
+        }
+        this.prevWheelGroundY[c] = curG[c];
+        this.wheelGroundY[c] = curG[c];
+      }
+
+      const avgGroundY = 0.25 * (gFL + gFR + gRL + gRR);
+      const frontGroundY = 0.5 * (gFL + gFR);
+      const rearGroundY = 0.5 * (gRL + gRR);
+      const leftGroundY = 0.5 * (gFL + gRL);
+      const rightGroundY = 0.5 * (gFR + gRR);
+
+      const avgRoadVel = 0.25 * (riseRates[0] + riseRates[1] + riseRates[2] + riseRates[3]);
+      const pitchRoadVel = clamp((0.5 * (riseRates[2] + riseRates[3]) - 0.5 * (riseRates[0] + riseRates[1])) / L, -3.5, 3.5);
+      const rollRoadVel = clamp((0.5 * (riseRates[0] + riseRates[2]) - 0.5 * (riseRates[1] + riseRates[3])) / Math.max(1.2, fTrack + rTrack), -4.0, 4.0);
+
+      const roadPitch = clamp(Math.atan2(rearGroundY - frontGroundY, L), -0.24, 0.24);
+      const roadRoll = clamp(Math.atan2(leftGroundY - rightGroundY, Math.max(1.2, fTrack + rTrack)), -0.26, 0.26);
+
+      const springScale = clamp(susp.springStiffness, 0.35, 2.4);
+      const swayScale = clamp(susp.swayBarStiffness, 0, 2.2);
+      const swayRollFactor = 1 / (0.42 + 0.58 * swayScale);
+      const pitchStiffFactor = 1 / (0.48 + 0.52 * springScale);
+
+      const shiftKickPitch = this.driveShiftCutTimer > 0 ? 0.008 : 0;
+      const accelPitch = clamp(-lastLongAccel * 0.0036 * pitchStiffFactor + shiftKickPitch, -0.075, 0.085);
+      const cornerRoll = clamp(-lastLatAccel * 0.0044 * swayRollFactor, -0.14, 0.14);
+      const accelHeave = clamp(-Math.abs(lastLongAccel) * 0.0014 * pitchStiffFactor, -0.032, 0.02);
+
+      const targetPitch = clamp(roadPitch + accelPitch, -0.26, 0.26);
+      const targetRoll = clamp(roadRoll * (0.68 + 0.26 * swayScale) + cornerRoll, -0.28, 0.28);
+      const targetHeave = clamp(avgGroundY + rideHeightM + accelHeave, -0.09, 0.65);
+
+      // Independent Bump vs Rebound damping (authentic BeamNG coilover compression/extension asymmetry + road bump impulse!)
+      const kSus = 185 * springScale;
+      const kRoll = kSus * (0.82 + 0.42 * swayScale);
+      const cBump = 18.5 * clamp(susp.bumpDamping, 0.2, 2.2);
+      const cRebound = 17.0 * clamp(susp.reboundDamping, 0.2, 2.2);
+
+      const cHeave = (this.driveHeaveVel - avgRoadVel) < 0 ? cBump : cRebound;
+      const cPitch = (targetPitch - this.drivePitch) * (this.drivePitchVel - pitchRoadVel) < 0 ? cBump : cRebound;
+      const cRoll = (targetRoll - this.driveRoll) * (this.driveRollVel - rollRoadVel) < 0 ? cBump * 1.05 : cRebound * 1.05;
+
+      // Positive road rise transfers real upward wheel-hop energy (even more pronounced on low-damped bouncy coilovers!)
+      const bumpKickScale = 0.55 + 0.35 / Math.max(0.35, susp.bumpDamping);
+      const heaveKick = Math.max(0, avgRoadVel) * 4.2 * bumpKickScale;
+
+      this.drivePitchVel += (kSus * (targetPitch - this.drivePitch) - cPitch * (this.drivePitchVel - pitchRoadVel * 0.55)) * h;
+      this.drivePitch = clamp(this.drivePitch + this.drivePitchVel * h, -0.28, 0.28);
+      this.driveRollVel += (kRoll * (targetRoll - this.driveRoll) - cRoll * (this.driveRollVel - rollRoadVel * 0.55)) * h;
+      this.driveRoll = clamp(this.driveRoll + this.driveRollVel * h, -0.32, 0.32);
+      this.driveHeaveVel += (kSus * (targetHeave - this.driveHeave) + heaveKick - cHeave * (this.driveHeaveVel - avgRoadVel * 0.45)) * h;
+      this.driveHeave = clamp(this.driveHeave + this.driveHeaveVel * h, -0.12, 0.72);
+
+      // Live per-corner suspension compression (meters) for wheel arch clearance & bump-stop feel
+      this.wheelCompression[0] = gFL - (this.driveHeave - rideHeightM - this.drivePitch * Lf + this.driveRoll * fTrack);
+      this.wheelCompression[1] = gFR - (this.driveHeave - rideHeightM - this.drivePitch * Lf - this.driveRoll * fTrack);
+      this.wheelCompression[2] = gRL - (this.driveHeave - rideHeightM + this.drivePitch * Lr + this.driveRoll * rTrack);
+      this.wheelCompression[3] = gRR - (this.driveHeave - rideHeightM + this.drivePitch * Lr - this.driveRoll * rTrack);
 
       if (slipIntensity > peakTireSlip) peakTireSlip = slipIntensity;
       if (rearSpinNow > peakRearSpin) peakRearSpin = rearSpinNow;
@@ -2833,7 +3063,7 @@ export class SoftBodyCarPhysics {
     bUz /= uLen;
 
     // Sync all 118 JBeam nodes cleanly to live driving pose + exact 3D linear & yaw velocities
-    let hitObstacle = false;
+    let hitType: ImpactType | null = null;
     for (let i = 0; i < this.nodes.length; i++) {
       const n = this.nodes[i];
       const ox = n.rx;
@@ -2850,11 +3080,11 @@ export class SoftBodyCarPhysics {
       const relX = n.x - this.driveX;
       const relZ = n.z - this.driveZ;
       n.vx = this.driveVx + this.driveYawRate * relZ;
-      n.vy = 0;
+      n.vy = this.driveHeaveVel;
       n.vz = this.driveVz - this.driveYawRate * relX;
 
-      if (!hitObstacle && totalSpeed > 1.2 && this.wouldNodeHitActiveObstacle(n, wallZ)) {
-        hitObstacle = true;
+      if (!hitType && totalSpeed > 1.2) {
+        hitType = this.detectWorldObstacleHit(n, wallZ, totalSpeed);
       }
     }
 
@@ -2865,8 +3095,12 @@ export class SoftBodyCarPhysics {
     this.computeDrivetrainFromSpeed(vFwd, ctrl.throttle, dt, peakRearSpin * 1650);
     this.updateCabinReference();
 
-    if (hitObstacle) {
-      // Seamless BeamNG handoff into LIVE 1000-1800 Hz soft-body JBeam impact solver!
+    if (hitType) {
+      // Seamless BeamNG handoff into LIVE 1000-1800 Hz soft-body JBeam impact solver in that permanent obstacle's lane!
+      this.impactType = hitType;
+      if (this.enableWorldObstacles) {
+        this.laneOffsetX = PERMANENT_OBSTACLE_LANES[hitType];
+      }
       this.targetSpeedKmh = clamp(Math.max(10, totalSpeed * 3.6), 10, 300);
       this.phase = 'impact';
       this.settledCalmTime = 0;
@@ -3218,7 +3452,19 @@ export class SoftBodyCarPhysics {
     ) {
       return false;
     }
+    const offX = this.laneOffsetX;
+    if (offX !== 0) {
+      n.x -= offX;
+      n.prevX -= offX;
+      const hit = this.collideNodeWithBarrierLocal(n, wallZ);
+      n.x += offX;
+      n.prevX += offX;
+      return hit;
+    }
+    return this.collideNodeWithBarrierLocal(n, wallZ);
+  }
 
+  private collideNodeWithBarrierLocal(n: PhysicsNode, wallZ: number): boolean {
     if (this.impactType === 'full') {
       const wallHalfW = GRID_MAP_SPEC.wallWidth * 0.5 + 0.15;
       if (
@@ -3310,13 +3556,15 @@ export class SoftBodyCarPhysics {
         }
       }
 
-      // Rear backstop wall 4.5 m behind the offset block so car never flies past the arena
-      const backstopZ = wallZ + 4.5;
-      if (n.z >= backstopZ) {
-        n.z = backstopZ;
-        if (n.vz > 0) {
-          n.vz = -n.vz * 0.08;
-          return true;
+      // Rear backstop wall only in isolated single-lane unit tests (open proving ground stays open behind barriers!)
+      if (!this.enableWorldObstacles) {
+        const backstopZ = wallZ + 4.5;
+        if (n.z >= backstopZ) {
+          n.z = backstopZ;
+          if (n.vz > 0) {
+            n.vz = -n.vz * 0.08;
+            return true;
+          }
         }
       }
       return false;
@@ -3398,12 +3646,14 @@ export class SoftBodyCarPhysics {
         }
         return true;
       }
-      const backstopZ = wallZ + 5.0;
-      if (n.z >= backstopZ) {
-        n.z = backstopZ;
-        if (n.vz > 0) {
-          n.vz = -n.vz * 0.14;
-          return true;
+      if (!this.enableWorldObstacles) {
+        const backstopZ = wallZ + 5.0;
+        if (n.z >= backstopZ) {
+          n.z = backstopZ;
+          if (n.vz > 0) {
+            n.vz = -n.vz * 0.14;
+            return true;
+          }
         }
       }
       return false;
@@ -3454,15 +3704,17 @@ export class SoftBodyCarPhysics {
         }
       }
 
-      // Far backstop wall 38m beyond wallZ so the tumbling car has a huge open landing strip
-      const backstopZ = wallZ + spec.backstopOffset;
-      if (n.z >= backstopZ) {
-        n.z = backstopZ;
-        if (n.vz > 0) {
-          n.vz = -n.vz * 0.14;
-          n.vx *= 0.72;
-          n.abrasion = Math.min(1, n.abrasion + 0.22);
-          hit = true;
+      // Far backstop wall only in isolated tests (open proving ground has huge landing zone!)
+      if (!this.enableWorldObstacles) {
+        const backstopZ = wallZ + spec.backstopOffset;
+        if (n.z >= backstopZ) {
+          n.z = backstopZ;
+          if (n.vz > 0) {
+            n.vz = -n.vz * 0.14;
+            n.vx *= 0.72;
+            n.abrasion = Math.min(1, n.abrasion + 0.22);
+            hit = true;
+          }
         }
       }
       return hit;
@@ -4336,7 +4588,9 @@ export class SoftBodyCarPhysics {
           const currSpan = Math.hypot(nb.x - na.x, nb.y - na.y, nb.z - na.z);
           const spanComp = Math.max(0, restSpan - currSpan);
 
-          if (spanComp > 0.018) {
+          const isUpwardHoodV = j.role === 'hoodCrease' && j.biasY > 0;
+          const minSpanComp = isUpwardHoodV ? 0.046 : 0.018;
+          if (spanComp > minSpanComp) {
             // Rotate car-local stamped crease bias through full 3D livePose frame (works upright, yawed, or upside down!)
             let bx = j.biasX * pose.rx + j.biasY * pose.ux + j.biasZ * pose.fx;
             let by = j.biasX * pose.ry + j.biasY * pose.uy + j.biasZ * pose.fy;
@@ -4348,10 +4602,18 @@ export class SoftBodyCarPhysics {
               bz = -bz * 0.45;
             }
 
-            // Geometric fold height from triangular buckling kinematics (chord shortening -> perpendicular deflection)
+            // Geometric fold height from triangular buckling kinematics:
+            // For upward mid-hood V-crease, gate smoothly behind real bumper/bay compression (zero premature V-pop on light taps!)
             const restChordDir = Math.max(0.2, restSpan);
             const compRatio = clamp(spanComp / restChordDir, 0, 0.72);
-            const targetDeflect = Math.sqrt(Math.max(0, compRatio * (2 - compRatio))) * restChordDir * 0.36 * j.bucklingGain;
+            let targetDeflect = Math.sqrt(Math.max(0, compRatio * (2 - compRatio))) * restChordDir * 0.36 * j.bucklingGain;
+            if (isUpwardHoodV) {
+              const excess = Math.max(0, compRatio - 0.036);
+              const ramp = clamp(excess / 0.11, 0, 1);
+              const smoothRamp = ramp * ramp * (3 - 2 * ramp);
+              targetDeflect =
+                smoothRamp * Math.sqrt(Math.max(0, compRatio * (2 - compRatio))) * restChordDir * 0.36 * j.bucklingGain;
+            }
 
             const midX = 0.5 * (na.x + nb.x);
             const midY = 0.5 * (na.y + nb.y);
@@ -4854,7 +5116,7 @@ export class SoftBodyCarPhysics {
       // 2E-iii-b. Continuous Span vs. Rigid Pole Solver (prevents frontal OR side-oblique chassis from EVER passing through the pole!)
       if (this.impactType === 'pole' || this.impactType === 'side-pole') {
         const poleR = BARRIER_SPEC.poleRadius + 0.045;
-        const pcx = 0;
+        const pcx = this.laneOffsetX;
         const pcz = wallZ + BARRIER_SPEC.poleRadius;
         const activePairs = this.impactType === 'side-pole' ? this.poleSidePairs : this.poleCrossPairs;
         for (let iter = 0; iter < 2; iter++) {
@@ -5032,8 +5294,8 @@ export class SoftBodyCarPhysics {
           });
         }
 
-        // Front grille snaps off after absorbing nose crush (never in mid-air on ramp!)
-        if (!isAirborneRamp && !this.brokenGroups.has('grille_F') && impactAge > 0.045 && (noseCrush > 0.34 || this.peakG > 28 || (rolledOver && nNoseC.damage > 0.24))) {
+        // Front grille snaps off after absorbing nose crush (stays attached & crumples on mild <45 km/h bumper taps; never in mid-air on ramp!)
+        if (!isAirborneRamp && !this.brokenGroups.has('grille_F') && impactAge > 0.045 && ((noseCrush > 0.34 && this.targetSpeedKmh >= 45) || this.peakG > 32 || (rolledOver && nNoseC.damage > 0.24))) {
           this.triggerBreakGroup(
             'grille_F',
             nNoseC.x,
@@ -5096,8 +5358,9 @@ export class SoftBodyCarPhysics {
         }
 
         // Independent Hood Latch -> Dynamic Flapping -> Hood Hinge Tear-Off!
+        // Latch holds firm during mild bumper taps and releases once real nose crush reaches the hood bay!
         const hoodNode = this.getNode(1, 2, 2);
-        if (!isAirborneRamp && !this.brokenGroups.has('hood_latch') && impactAge > 0.04 && (noseCrush > 0.32 || hoodNode.damage > 0.30 || rolledOver)) {
+        if (!isAirborneRamp && !this.brokenGroups.has('hood_latch') && impactAge > 0.04 && (noseCrush > 0.32 || (noseCrush > 0.24 && hoodNode.damage > 0.45) || rolledOver)) {
           this.triggerBreakGroup('hood_latch', hoodNode.x, hoodNode.y, hoodNode.z, 0, 0, 0, 0, 0, 0, intensity);
           this.hingedPanels.hood.angVel = 2.4 * intensity;
         }
@@ -5506,12 +5769,13 @@ export class SoftBodyCarPhysics {
       const gapZ = Math.max(0, Math.max(aMinZ - bMaxZ, bMinZ - aMaxZ));
       const gap = Math.hypot(gapX, gapZ);
 
-      if (gap > 0.03) {
+      // Transition seamlessly right as bumper/door skins meet (gap <= 0.05m) with ZERO phantom overlap jump!
+      if (gap > 0.05) {
         const relSpd = Math.max(
           1,
           Math.hypot(carA.approachVx - carB.approachVx, carA.approachVz - carB.approachVz)
         );
-        const dtUse = Math.min(clampedDt, Math.max(0.0002, (gap - 0.006) / relSpd));
+        const dtUse = Math.min(clampedDt, Math.max(0.0002, (gap - 0.025) / relSpd));
         const advanceCar = (car: SoftBodyCarPhysics) => {
           const dx = car.approachVx * dtUse;
           const dz = car.approachVz * dtUse;
@@ -5560,7 +5824,7 @@ export class SoftBodyCarPhysics {
       enterImpact(carB);
     }
 
-    // 2. Coupled 1000–1800 Hz Elasto-Plastic Substep Loop + Mutual Vehicle-to-Vehicle Contact
+    // 2. Coupled 1000–1800 Hz Elasto-Plastic Substep Loop + Progressive Mutual Vehicle-to-Vehicle Contact
     const maxSpdKmh = Math.max(carA.targetSpeedKmh, carB.targetSpeedKmh);
     const fixedH = maxSpdKmh > 160 ? 1 / 1800 : 1 / 1000;
     const maxSubsteps = maxSpdKmh > 160 ? 96 : 54;
@@ -5600,8 +5864,7 @@ export class SoftBodyCarPhysics {
       if (n.z < bMinZ) bMinZ = n.z;
       if (n.z > bMaxZ) bMaxZ = n.z;
     }
-    const alreadyTouching = carA.impactStartTime >= 0 || carB.impactStartTime >= 0;
-    const pad = alreadyTouching ? 0.38 : 0.02;
+    const pad = 0.22;
     if (
       aMaxX + pad < bMinX ||
       bMaxX + pad < aMinX ||
@@ -5617,8 +5880,186 @@ export class SoftBodyCarPhysics {
     let hitSumZ = 0;
     let hitCount = 0;
 
-    // Layer 1: Pairwise 3D Node-to-Node Sphere Contact (gated on physical touch above -> zero premature air crumple, full T-bone door intrusion!)
-    const rSphere = 0.36;
+    // Layer 1: Progressive Physical Outer-Hull Surface Contact (zero phantom air-gap jump at t=0!)
+    // Any node penetrating the other car's live deformed outer skin receives a continuous spring-damper
+    // contact force + equal-and-opposite reaction distributed into the nearest touched skin nodes of the other car!
+    const resolveHullSurface = (src: SoftBodyCarPhysics, dst: SoftBodyCarPhysics) => {
+      const p = dst.livePose;
+      let minLx = Infinity, maxLx = -Infinity;
+      let minLy = Infinity, maxLy = -Infinity;
+      let minLz = Infinity, maxLz = -Infinity;
+      const dNodes = dst.nodes;
+      for (let i = 0; i < dNodes.length; i++) {
+        const dn = dNodes[i];
+        if (dn.zone === 'wheelHub') continue;
+        const rx = dn.x - p.x;
+        const ry = dn.y - p.y;
+        const rz = dn.z - p.z;
+        const lx = rx * p.rx + ry * p.ry + rz * p.rz;
+        const ly = rx * p.ux + ry * p.uy + rz * p.uz;
+        const lz = rx * p.fx + ry * p.fy + rz * p.fz;
+        if (lx < minLx) minLx = lx;
+        if (lx > maxLx) maxLx = lx;
+        if (ly < minLy) minLy = ly;
+        if (ly > maxLy) maxLy = ly;
+        if (lz < minLz) minLz = lz;
+        if (lz > maxLz) maxLz = lz;
+      }
+      // Match real outer skin with tiny 0.015 m inset so contact starts smoothly at pen = 0.000 m!
+      minLx += 0.015;
+      maxLx -= 0.015;
+      minLy += 0.02;
+      maxLy -= 0.02;
+      minLz += 0.015;
+      maxLz -= 0.015;
+      if (minLx >= maxLx || minLy >= maxLy || minLz >= maxLz) return;
+
+      const sNodes = src.nodes;
+      for (let i = 0; i < sNodes.length; i++) {
+        const sn = sNodes[i];
+        if (sn.zone === 'wheelHub') continue;
+        const rx = sn.x - p.x;
+        const ry = sn.y - p.y;
+        const rz = sn.z - p.z;
+        const lx = rx * p.rx + ry * p.ry + rz * p.rz;
+        if (lx <= minLx || lx >= maxLx) continue;
+        const ly = rx * p.ux + ry * p.uy + rz * p.uz;
+        if (ly <= minLy || ly >= maxLy) continue;
+        const lz = rx * p.fx + ry * p.fy + rz * p.fz;
+        if (lz <= minLz || lz >= maxLz) continue;
+
+        const dNegX = lx - minLx;
+        const dPosX = maxLx - lx;
+        const dPosY = maxLy - ly;
+        const dNegZ = lz - minLz;
+        const dPosZ = maxLz - lz;
+        let minPen = dNegX;
+        let wnx = -p.rx, wny = -p.ry, wnz = -p.rz;
+        if (dPosX < minPen) { minPen = dPosX; wnx = p.rx; wny = p.ry; wnz = p.rz; }
+        if (dNegZ < minPen) { minPen = dNegZ; wnx = -p.fx; wny = -p.fy; wnz = -p.fz; }
+        if (dPosZ < minPen) { minPen = dPosZ; wnx = p.fx; wny = p.fy; wnz = p.fz; }
+        if (dPosY < minPen) { minPen = dPosY; wnx = p.ux; wny = p.uy; wnz = p.uz; }
+
+        // Find the 2 closest nodes on dst right at the impact point for local Newton's-3rd-law panel indentation
+        let bestIdx = -1;
+        let bestDistSq = Infinity;
+        let secondIdx = -1;
+        let secondDistSq = Infinity;
+        for (let j = 0; j < dNodes.length; j++) {
+          const dn = dNodes[j];
+          if (dn.zone === 'wheelHub') continue;
+          const ddx = sn.x - dn.x;
+          const ddy = sn.y - dn.y;
+          const ddz = sn.z - dn.z;
+          const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+          if (d2 < bestDistSq) {
+            secondDistSq = bestDistSq;
+            secondIdx = bestIdx;
+            bestDistSq = d2;
+            bestIdx = j;
+          } else if (d2 < secondDistSq) {
+            secondDistSq = d2;
+            secondIdx = j;
+          }
+        }
+        if (bestIdx < 0) continue;
+        const dn0 = dNodes[bestIdx];
+        const dn1 = secondIdx >= 0 ? dNodes[secondIdx] : dn0;
+
+        // Relative velocity along outward contact normal against local touched patch of dst
+        const dstVx = 0.65 * dn0.vx + 0.35 * dn1.vx;
+        const dstVy = 0.65 * dn0.vy + 0.35 * dn1.vy;
+        const dstVz = 0.65 * dn0.vz + 0.35 * dn1.vz;
+        const rvx = sn.vx - dstVx;
+        const rvy = sn.vy - dstVy;
+        const rvz = sn.vz - dstVz;
+        const vn = rvx * wnx + rvy * wny + rvz * wnz;
+
+        // Strictly inelastic progressive contact force (builds smoothly while closing vn < 0, ZERO artificial trampoline bounce when vn >= 0!)
+        const effInvMass = sn.invMass + 0.65 * dn0.invMass + 0.35 * dn1.invMass;
+        let jNormal = 0;
+        if (vn < 0) {
+          const fSpring = minPen * 165_000;
+          const fDamp = -vn * 1_950;
+          const maxImp = (-0.52 * vn) / Math.max(1e-6, effInvMass);
+          jNormal = Math.min((fSpring + fDamp) * h, maxImp);
+        }
+
+        if (jNormal > 0) {
+          sn.vx += wnx * jNormal * sn.invMass;
+          sn.vy += wny * jNormal * sn.invMass;
+          sn.vz += wnz * jNormal * sn.invMass;
+          dn0.vx -= wnx * jNormal * 0.65 * dn0.invMass;
+          dn0.vy -= wny * jNormal * 0.65 * dn0.invMass;
+          dn0.vz -= wnz * jNormal * 0.65 * dn0.invMass;
+          dn1.vx -= wnx * jNormal * 0.35 * dn1.invMass;
+          dn1.vy -= wny * jNormal * 0.35 * dn1.invMass;
+          dn1.vz -= wnz * jNormal * 0.35 * dn1.invMass;
+
+          // Tangential steel-on-steel friction
+          const tx = rvx - vn * wnx;
+          const ty = rvy - vn * wny;
+          const tz = rvz - vn * wnz;
+          const tMag = Math.hypot(tx, ty, tz);
+          if (tMag > 1e-4) {
+            const jFric = Math.min(tMag / Math.max(1e-6, effInvMass), jNormal * 0.36);
+            const fx = (tx / tMag) * jFric;
+            const fy = (ty / tMag) * jFric;
+            const fz = (tz / tMag) * jFric;
+            sn.vx -= fx * sn.invMass;
+            sn.vy -= fy * sn.invMass;
+            sn.vz -= fz * sn.invMass;
+            dn0.vx += fx * 0.65 * dn0.invMass;
+            dn0.vy += fy * 0.65 * dn0.invMass;
+            dn0.vz += fz * 0.65 * dn0.invMass;
+            dn1.vx += fx * 0.35 * dn1.invMass;
+            dn1.vy += fy * 0.35 * dn1.invMass;
+            dn1.vz += fz * 0.35 * dn1.invMass;
+          }
+        }
+
+        // Gentle rate-limited overlap compliance (max 3.5mm/ms -> silky progressive panel cave-in, zero pop!)
+        const corr = Math.min(minPen * 0.11, 0.0035);
+        const wSrc = sn.invMass / Math.max(1e-6, effInvMass);
+        const wDst = 1 - wSrc;
+        sn.x += wnx * corr * wSrc;
+        sn.y += wny * corr * wSrc;
+        sn.z += wnz * corr * wSrc;
+        dn0.x -= wnx * corr * wDst * 0.65;
+        dn0.y -= wny * corr * wDst * 0.65;
+        dn0.z -= wnz * corr * wDst * 0.65;
+        dn1.x -= wnx * corr * wDst * 0.35;
+        dn1.y -= wny * corr * wDst * 0.35;
+        dn1.z -= wnz * corr * wDst * 0.35;
+
+        // Gradual stress/damage accumulation proportional to dt (never pops 0->100% on Frame 1!)
+        if (vn < -0.6) {
+          const dmgAdd = Math.min(0.020, Math.abs(vn) * h * 2.4);
+          sn.damage = Math.min(1, sn.damage + dmgAdd);
+          dn0.damage = Math.min(1, dn0.damage + dmgAdd * 0.85);
+          dn1.damage = Math.min(1, dn1.damage + dmgAdd * 0.50);
+          sn.abrasion = Math.min(1, sn.abrasion + dmgAdd * 0.85);
+          dn0.abrasion = Math.min(1, dn0.abrasion + dmgAdd * 0.75);
+
+          if (Math.abs(vn) > 5.0 && Math.random() < 0.25) {
+            const sparkI = clamp(Math.abs(vn) / 22, 0.35, 1.45);
+            carA.emitScrapeSpark(sn.x, sn.y, sn.z, wnx * 2.8, 2.1, wnz * 2.8, sparkI);
+          }
+        }
+
+        anyContact = true;
+        hitSumX += sn.x;
+        hitSumY += sn.y;
+        hitSumZ += sn.z;
+        hitCount++;
+      }
+    };
+
+    resolveHullSurface(carA, carB);
+    resolveHullSurface(carB, carA);
+
+    // Layer 2: Localized Node-to-Node Metal Contact (tight 0.16 m radius -> prevents node-pair interpenetration smoothly!)
+    const rSphere = 0.16;
     const rSq = rSphere * rSphere;
     for (let i = 0; i < nodesA.length; i++) {
       const na = nodesA[i];
@@ -5643,7 +6084,7 @@ export class SoftBodyCarPhysics {
 
         const wA = na.invMass / invSum;
         const wB = nb.invMass / invSum;
-        const corr = pen * 0.72;
+        const corr = Math.min(pen * 0.15, 0.003);
         na.x += nx * corr * wA;
         na.y += ny * corr * wA;
         na.z += nz * corr * wA;
@@ -5656,7 +6097,7 @@ export class SoftBodyCarPhysics {
         const rvz = na.vz - nb.vz;
         const vn = rvx * nx + rvy * ny + rvz * nz;
         if (vn < 0) {
-          const imp = (-1.05 * vn) / invSum;
+          const imp = (-0.42 * vn) / invSum;
           na.vx += imp * na.invMass * nx;
           na.vy += imp * na.invMass * ny;
           na.vz += imp * na.invMass * nz;
@@ -5664,48 +6105,23 @@ export class SoftBodyCarPhysics {
           nb.vy -= imp * nb.invMass * ny;
           nb.vz -= imp * nb.invMass * nz;
 
-          // Tangential steel-on-steel friction prevents slippery overlap!
-          const tx = rvx - vn * nx;
-          const ty = rvy - vn * ny;
-          const tz = rvz - vn * nz;
-          const tMag = Math.hypot(tx, ty, tz);
-          if (tMag > 1e-4) {
-            const fImp = Math.min(tMag / invSum, Math.abs(imp) * 0.36);
-            const fx = (tx / tMag) * fImp;
-            const fy = (ty / tMag) * fImp;
-            const fz = (tz / tMag) * fImp;
-            na.vx -= fx * na.invMass;
-            na.vy -= fy * na.invMass;
-            na.vz -= fz * na.invMass;
-            nb.vx += fx * nb.invMass;
-            nb.vy += fy * nb.invMass;
-            nb.vz += fz * nb.invMass;
-          }
-
-          const dmgAdd = Math.min(0.16, Math.abs(vn) * 0.012);
+          const dmgAdd = Math.min(0.016, Math.abs(vn) * h * 2.0);
           na.damage = Math.min(1, na.damage + dmgAdd);
           nb.damage = Math.min(1, nb.damage + dmgAdd);
           na.abrasion = Math.min(1, na.abrasion + dmgAdd * 0.85);
           nb.abrasion = Math.min(1, nb.abrasion + dmgAdd * 0.85);
 
-          const mx = 0.5 * (na.x + nb.x);
-          const my = 0.5 * (na.y + nb.y);
-          const mz = 0.5 * (na.z + nb.z);
-          if (Math.abs(vn) > 4.5) {
-            const sparkI = clamp(Math.abs(vn) / 20, 0.4, 1.5);
-            carA.emitScrapeSpark(mx, my, mz, nx * 3.0, 2.2, nz * 3.0, sparkI);
-          }
           anyContact = true;
-          hitSumX += mx;
-          hitSumY += my;
-          hitSumZ += mz;
+          hitSumX += 0.5 * (na.x + nb.x);
+          hitSumY += 0.5 * (na.y + nb.y);
+          hitSumZ += 0.5 * (na.z + nb.z);
           hitCount++;
         }
       }
     }
 
-    // Layer 2: Mutual Deformed Local-OBB Containment (guarantees ZERO car-through-car tunneling at any speed!)
-    const containOBB = (src: SoftBodyCarPhysics, dst: SoftBodyCarPhysics) => {
+    // Layer 3: Inner Survival-Cell Anti-Tunneling Guard (guarantees ZERO car-through-car pass-through at 64-300 km/h!)
+    const containCoreOBB = (src: SoftBodyCarPhysics, dst: SoftBodyCarPhysics) => {
       const p = dst.livePose;
       let minLx = Infinity, maxLx = -Infinity;
       let minLy = Infinity, maxLy = -Infinity;
@@ -5736,13 +6152,13 @@ export class SoftBodyCarPhysics {
       avgVy *= invN;
       avgVz *= invN;
 
-      // Shrink core OBB inward so outer doors/fenders crumple deeply (~24 cm) around the striking nose while inner survival cell never tunnels
-      minLx += 0.24;
-      maxLx -= 0.24;
-      minLy += 0.04;
+      // Shrink core OBB inward so outer bumpers/doors/fenders crumple deeply (~26 cm) while inner survival cell never tunnels
+      minLx += 0.26;
+      maxLx -= 0.26;
+      minLy += 0.06;
       maxLy -= 0.06;
-      minLz += 0.14;
-      maxLz -= 0.14;
+      minLz += 0.20;
+      maxLz -= 0.20;
       if (minLx >= maxLx || minLy >= maxLy || minLz >= maxLz) return;
 
       const sNodes = src.nodes;
@@ -5772,24 +6188,23 @@ export class SoftBodyCarPhysics {
         if (dPosZ < minPen) { minPen = dPosZ; wnx = p.fx; wny = p.fy; wnz = p.fz; }
         if (dPosY < minPen) { minPen = dPosY; wnx = p.ux; wny = p.uy; wnz = p.uz; }
 
-        const push = minPen * 0.65;
+        const push = Math.min(minPen * 0.24, 0.008);
         sn.x += wnx * push;
         sn.y += wny * push;
         sn.z += wnz * push;
 
         const vn = (sn.vx - avgVx) * wnx + (sn.vy - avgVy) * wny + (sn.vz - avgVz) * wnz;
         if (vn < 0) {
-          const dv = -0.85 * vn;
+          const dv = -0.46 * vn;
           sn.vx += wnx * dv;
           sn.vy += wny * dv;
           sn.vz += wnz * dv;
-          // Symmetrically transfer reaction momentum into destination chassis
           const react = dv * (sn.mass / 1725) * 0.55;
           dstCabA.vx -= wnx * react;
           dstCabA.vz -= wnz * react;
           dstCabB.vx -= wnx * react;
           dstCabB.vz -= wnz * react;
-          sn.damage = Math.min(1, sn.damage + Math.min(0.12, Math.abs(vn) * 0.008));
+          sn.damage = Math.min(1, sn.damage + Math.min(0.018, Math.abs(vn) * h * 2.0));
         }
         anyContact = true;
         hitSumX += sn.x;
@@ -5799,9 +6214,8 @@ export class SoftBodyCarPhysics {
       }
     };
 
-    containOBB(carA, carB);
-    containOBB(carB, carA);
-    void h;
+    containCoreOBB(carA, carB);
+    containCoreOBB(carB, carA);
 
     if (anyContact && hitCount > 0) {
       const hx = hitSumX / hitCount;
@@ -6177,11 +6591,12 @@ export class SoftBodyCarPhysics {
       isFront && (this.phase === 'driving' || (this.phase === 'impact' && brokenArms === 0))
         ? this.driveSteerRad
         : 0;
+    const tuningCamberRad = -side * ((this.suspensionTuning.camberDeg * Math.PI) / 180);
     const camberRad =
       this.phase === 'driving'
-        ? side * (-0.028 - this.driveRoll * 0.45) // Authentic BMW M slight negative camber + roll compensation
+        ? tuningCamberRad - side * this.driveRoll * 0.45
         : this.impactStartTime < 0
-          ? 0
+          ? tuningCamberRad
           : side * clamp((nUp.x - nUp.rx - (nLow.x - nLow.rx)) * 0.55 + extraCamber, -0.78, 0.78);
     const toeRad =
       this.phase === 'driving'
@@ -6192,7 +6607,8 @@ export class SoftBodyCarPhysics {
             ? clamp(side * clamp(dmg * 0.34 + extraToe, -0.78, 0.78) + activeSteer, -0.85, 0.85)
             : side * clamp(suspCollapseExtra * 0.7 + dmg * 0.16, -0.52, 0.52);
 
-    const bx = baseX ?? side * (isFront ? BMW_DIMS.frontTrackHalf : BMW_DIMS.rearTrackHalf);
+    const trackAddM = this.suspensionTuning.trackWidthCm / 100;
+    const bx = (baseX ?? side * (isFront ? BMW_DIMS.frontTrackHalf : BMW_DIMS.rearTrackHalf)) + side * trackAddM;
     const by = baseY ?? (isFront ? BMW_DIMS.frontWheelRadius : BMW_DIMS.rearWheelRadius);
     const bz = baseZ ?? (isFront ? BMW_DIMS.frontAxleZ : BMW_DIMS.rearAxleZ);
 
@@ -6200,16 +6616,16 @@ export class SoftBodyCarPhysics {
     let worldY: number;
     let worldZ: number;
     if (this.phase === 'driving') {
-      // Keep tires planted squarely on the asphalt while the sprung body pitches & rolls independently above them!
+      // Keep tires planted squarely on the road/bump surface while the sprung body articulates independently above them!
       const nfx = Math.sin(this.driveYaw);
       const nfz = Math.cos(this.driveYaw);
       const nlx = Math.cos(this.driveYaw);
       const nlz = -Math.sin(this.driveYaw);
       worldX = this.driveX + nlx * bx + nfx * bz;
-      worldY = by;
+      worldY = by + this.wheelGroundY[cornerIdx];
       worldZ = this.driveZ + nlz * bx + nfz * bz;
     } else if (this.impactStartTime < 0) {
-      // Exact rigid pose before physical impact contact (ZERO pre-impact wheel hub jump!)
+      // Exact rigid pose before physical impact contact (ZERO pre-impact wheel hub jump, tires stay grounded even when lifted/lowered!)
       const p = this.livePose;
       const oy = by - 0.65;
       worldX = p.x + p.rx * bx + p.ux * oy + p.fx * bz;

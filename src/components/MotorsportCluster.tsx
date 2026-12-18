@@ -1,19 +1,22 @@
-import React from 'react';
-import { Volume2, VolumeX } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { LightMode } from '../scene/carConfig';
 import { CrashTelemetry } from '../scene/softBodyPhysics';
 
 interface MotorsportClusterProps {
   telemetry: CrashTelemetry;
-  audioMuted: boolean;
-  onToggleAudioMuted: () => void;
+  lightMode: LightMode;
+  hazardsOn: boolean;
+  dockOpen: boolean;
 }
 
-const CX = 110;
-const CY = 104;
-const R_RPM = 74;
-const R_SPEED = 86;
-const START_DEG = -130;
-const SWEEP_DEG = 260;
+const CX = 100;
+const CY = 100;
+const R_OUTER = 88;
+const R_ARC = 79;
+const START_DEG = -132;
+const SWEEP_DEG = 264;
+const MAX_RPM = 8000;
+const REDLINE_RPM = 6800;
 
 function polarToXY(cx: number, cy: number, r: number, angleDeg: number): [number, number] {
   const rad = ((angleDeg - 90) * Math.PI) / 180;
@@ -31,223 +34,124 @@ function describeArc(cx: number, cy: number, r: number, startDeg: number, endDeg
 // Precompute static tick geometry once (zero per-frame allocations)
 const RPM_TICKS = Array.from({ length: 33 }, (_, i) => {
   const rpmVal = i * 250; // 0..8000
-  const frac = rpmVal / 8000;
+  const frac = rpmVal / MAX_RPM;
   const deg = START_DEG + frac * SWEEP_DEG;
   const isMajor = i % 4 === 0;
   const isMid = i % 2 === 0 && !isMajor;
-  const rOuter = R_RPM - 2;
-  const rInner = isMajor ? R_RPM - 13 : isMid ? R_RPM - 9 : R_RPM - 6;
+  const rOuter = R_OUTER - 2;
+  const rInner = isMajor ? R_OUTER - 14 : isMid ? R_OUTER - 9.5 : R_OUTER - 6;
   const [x1, y1] = polarToXY(CX, CY, rOuter, deg);
   const [x2, y2] = polarToXY(CX, CY, rInner, deg);
-  const [lx, ly] = polarToXY(CX, CY, R_RPM - 22, deg);
-  const isRed = rpmVal >= 6800;
-  const isWarn = rpmVal >= 6000 && rpmVal < 6800;
-  return { i, rpmVal, isMajor, x1, y1, x2, y2, lx, ly, isRed, isWarn };
+  const [lx, ly] = polarToXY(CX, CY, R_OUTER - 25, deg);
+  const isRed = rpmVal >= REDLINE_RPM;
+  return { i, rpmVal, isMajor, x1, y1, x2, y2, lx, ly, isRed };
 });
 
-const TRACK_RPM_PATH = describeArc(CX, CY, R_RPM, START_DEG, START_DEG + SWEEP_DEG);
-const WARN_RPM_PATH = describeArc(
+const TRACK_ARC_PATH = describeArc(CX, CY, R_ARC, START_DEG, START_DEG + SWEEP_DEG);
+const REDLINE_ARC_PATH = describeArc(
   CX,
   CY,
-  R_RPM,
-  START_DEG + (6000 / 8000) * SWEEP_DEG,
-  START_DEG + (6800 / 8000) * SWEEP_DEG
-);
-const RED_RPM_PATH = describeArc(
-  CX,
-  CY,
-  R_RPM,
-  START_DEG + (6800 / 8000) * SWEEP_DEG,
+  R_ARC,
+  START_DEG + (REDLINE_RPM / MAX_RPM) * SWEEP_DEG,
   START_DEG + SWEEP_DEG
 );
-const TRACK_SPEED_PATH = describeArc(CX, CY, R_SPEED, START_DEG, START_DEG + SWEEP_DEG);
 
-const SHIFT_LEDS = [
-  { threshold: 5200, color: '#38bdf8' },
-  { threshold: 5600, color: '#38bdf8' },
-  { threshold: 5950, color: '#22c55e' },
-  { threshold: 6250, color: '#eab308' },
-  { threshold: 6500, color: '#f97316' },
-  { threshold: 6750, color: '#ef4444' },
-  { threshold: 6950, color: '#ef4444' },
-];
-
-export const MotorsportCluster: React.FC<MotorsportClusterProps> = ({
+export const MotorsportCluster: React.FC<MotorsportClusterProps> = React.memo(({
   telemetry,
-  audioMuted,
-  onToggleAudioMuted,
+  lightMode,
+  hazardsOn,
+  dockOpen,
 }) => {
-  const rpm = Math.max(0, Math.min(8000, telemetry.rpm));
-  const rpmFrac = rpm / 8000;
+  // Sync dashboard hazard turn arrows with the vehicle's ~1.3 Hz flasher
+  const [blinkOn, setBlinkOn] = useState(true);
+  useEffect(() => {
+    if (!hazardsOn) {
+      setBlinkOn(false);
+      return;
+    }
+    setBlinkOn(true);
+    const id = window.setInterval(() => {
+      setBlinkOn((v) => !v);
+    }, 385);
+    return () => window.clearInterval(id);
+  }, [hazardsOn]);
+
+  const rpm = Math.max(0, Math.min(MAX_RPM, telemetry.rpm));
+  const rpmFrac = rpm / MAX_RPM;
   const rpmAngle = START_DEG + rpmFrac * SWEEP_DEG;
-  const speedKmh = Math.max(0, Math.min(320, telemetry.speedKmh));
-  const speedFrac = Math.min(1, speedKmh / 300);
-  const speedAngle = START_DEG + speedFrac * SWEEP_DEG;
+  const isRedline = rpm >= REDLINE_RPM;
 
-  const isRedline = rpm >= 6750;
-  const isWarnZone = rpm >= 6000 && !isRedline;
-  const rpmColor = isRedline ? '#ef4444' : isWarnZone ? '#f59e0b' : '#38bdf8';
-
+  const speedKmh = Math.max(0, Math.min(350, telemetry.speedKmh));
   const gearLabel =
     telemetry.gear === -1 ? 'R' : telemetry.gear === 0 ? 'N' : String(telemetry.gear);
 
-  // Boost bar (-0.6..1.85 bar -> 0..100%)
-  const boostBar = telemetry.boostBar ?? -0.55;
-  const posBoostFrac = Math.max(0, Math.min(1, boostBar / 1.8));
-  const vacFrac = Math.max(0, Math.min(1, -boostBar / 0.65));
-
-  // G-force friction circle coordinates (clamped to +/- 1.6 G inside r=16px)
-  const gDotX = Math.max(-16, Math.min(16, (telemetry.latG / 1.5) * 16));
-  const gDotY = Math.max(-16, Math.min(16, (telemetry.longG / 1.5) * 16));
-  const totalG = Math.hypot(telemetry.latG, telemetry.longG);
-
-  const absDrift = Math.abs(telemetry.driftAngleDeg);
-  const isDrifting = telemetry.phase === 'driving' && absDrift > 6.5 && speedKmh > 14;
-  const brakeBarPct = Math.round(
-    (telemetry.isBraking ? Math.max(0.7, telemetry.brake) : telemetry.brake) * 100
+  const throttlePct = Math.round(Math.max(0, Math.min(1, telemetry.throttle)) * 100);
+  const brakePct = Math.round(
+    Math.max(0, Math.min(1, telemetry.isBraking ? Math.max(0.65, telemetry.brake) : telemetry.brake)) *
+      100
   );
 
-  const rpmActivePath = rpmFrac > 0.005 ? describeArc(CX, CY, R_RPM, START_DEG, rpmAngle) : '';
-  const speedActivePath = speedFrac > 0.004 ? describeArc(CX, CY, R_SPEED, START_DEG, speedAngle) : '';
+  const activeArcPath =
+    rpmFrac > 0.008 ? describeArc(CX, CY, R_ARC, START_DEG, rpmAngle) : '';
+
+  const hazardsLit = hazardsOn && blinkOn;
+  const headlightsFull = lightMode === 'full';
+  const headlightsDrl = lightMode === 'drl';
 
   return (
     <aside
       data-testid="beamng-tacho"
-      aria-label="Combiné sport BMW M4 : compteur de vitesse, compte-tours, turbo et G-mètre"
-      className="pointer-events-auto fixed right-4 top-[72px] sm:right-6 z-10 flex w-[236px] flex-col rounded-2xl border border-white/14 bg-[#0a0e16]/94 px-3 pt-2.5 pb-3 text-[#f1f5f9] shadow-2xl select-none"
+      aria-label="Vehicle speedometer and tachometer"
+      className={`pointer-events-none fixed right-4 sm:right-5 z-10 flex flex-col items-center select-none transition-[bottom] duration-200 ${
+        dockOpen ? 'bottom-[260px] lg:bottom-[132px]' : 'bottom-[132px]'
+      }`}
     >
-      {/* Top Bar: BMW M Badge + Progressive Shift-Light LEDs + Sound Toggle */}
-      <div className="mb-1 flex items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1.5">
-          <div className="flex h-3 items-stretch gap-[1.5px]" aria-hidden="true">
-            <span className="w-[2.5px] -skew-x-12 bg-[#009ada]" />
-            <span className="w-[2.5px] -skew-x-12 bg-[#003b8e]" />
-            <span className="w-[2.5px] -skew-x-12 bg-[#e2231a]" />
-          </div>
-          <span className="font-mono text-[9px] font-semibold uppercase tracking-widest text-slate-400">
-            M Live
-          </span>
-        </div>
-
-        {/* BMW M Shift-Light LED Strip */}
-        <div className="flex items-center gap-1" aria-hidden="true">
-          {SHIFT_LEDS.map((led, idx) => {
-            const lit = rpm >= led.threshold;
-            return (
-              <span
-                key={idx}
-                className="h-1.5 w-2.5 rounded-full transition-opacity duration-75"
-                style={{
-                  backgroundColor: lit ? led.color : 'rgba(255,255,255,0.10)',
-                  boxShadow: lit ? `0 0 6px ${led.color}` : 'none',
-                  opacity: lit ? 1 : 0.45,
-                }}
-              />
-            );
-          })}
-        </div>
-
-        <button
-          type="button"
-          onClick={onToggleAudioMuted}
-          title={audioMuted ? 'Activer le son (M)' : 'Couper le son (M)'}
-          aria-label={audioMuted ? 'Activer le son moteur et crash' : 'Couper le son moteur et crash'}
-          data-testid="audio-mute-btn"
-          className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-white/12 bg-white/6 text-slate-300 hover:bg-white/14 hover:text-white transition-colors cursor-pointer"
-        >
-          {audioMuted ? <VolumeX className="h-3 w-3 text-rose-400" /> : <Volume2 className="h-3 w-3" />}
-        </button>
-      </div>
-
-      {/* Main Precision Dual-Ring Speedometer + Tachometer Dial */}
-      <div className="relative mx-auto h-[172px] w-[212px]">
-        <svg viewBox="0 0 220 182" className="h-full w-full overflow-visible" aria-hidden="true">
-          <defs>
-            <linearGradient id="mRpmGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#0284c7" />
-              <stop offset="65%" stopColor="#38bdf8" />
-              <stop offset="86%" stopColor="#f59e0b" />
-              <stop offset="100%" stopColor="#ef4444" />
-            </linearGradient>
-            <linearGradient id="mSpeedGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#34d399" />
-              <stop offset="55%" stopColor="#38bdf8" />
-              <stop offset="100%" stopColor="#f43f5e" />
-            </linearGradient>
-            <filter id="mNeedleGlow" x="-40%" y="-40%" width="180%" height="180%">
-              <feGaussianBlur stdDeviation="1.8" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
-          </defs>
-
-          {/* Subtle dark metallic dial plate */}
+      {/* Classic Circular Matte Dark Tachometer / Speedometer Dial (BeamNG Tacho2 Style) */}
+      <div className="relative h-[184px] w-[184px] sm:h-[196px] sm:w-[196px] rounded-full bg-[#111419]/86 border border-white/15 shadow-[0_8px_28px_rgba(0,0,0,0.55)]">
+        <svg viewBox="0 0 200 200" className="h-full w-full" aria-hidden="true">
+          {/* Clean recessed inner matte dial face */}
+          <circle cx={CX} cy={CY} r={93} fill="#101318" fillOpacity="0.92" />
           <circle
             cx={CX}
             cy={CY}
-            r={92}
-            fill="#070a10"
-            stroke="rgba(255,255,255,0.08)"
-            strokeWidth="1.2"
+            r={91}
+            fill="none"
+            stroke="rgba(255,255,255,0.10)"
+            strokeWidth="1"
           />
 
-          {/* Outer Speed Ring Track (0..300 km/h) */}
+          {/* Base RPM Track */}
           <path
-            d={TRACK_SPEED_PATH}
+            d={TRACK_ARC_PATH}
             fill="none"
-            stroke="rgba(255,255,255,0.08)"
-            strokeWidth="3.2"
-            strokeLinecap="round"
+            stroke="rgba(255,255,255,0.11)"
+            strokeWidth="5.5"
+            strokeLinecap="butt"
           />
-          {speedActivePath && (
+
+          {/* Solid Redline Sector (6.8k–8k RPM) */}
+          <path
+            d={REDLINE_ARC_PATH}
+            fill="none"
+            stroke="#dc2626"
+            strokeWidth="5.5"
+            strokeLinecap="butt"
+            opacity="0.85"
+          />
+
+          {/* Clean Active RPM Sweep (crisp white below redline, red at redline — zero neon blur) */}
+          {activeArcPath && (
             <path
-              d={speedActivePath}
+              d={activeArcPath}
               fill="none"
-              stroke="url(#mSpeedGrad)"
-              strokeWidth="3.2"
-              strokeLinecap="round"
-            />
-          )}
-
-          {/* Main RPM Ring Track + Amber/Redline Zones */}
-          <path
-            d={TRACK_RPM_PATH}
-            fill="none"
-            stroke="rgba(255,255,255,0.12)"
-            strokeWidth="7.5"
-            strokeLinecap="round"
-          />
-          <path
-            d={WARN_RPM_PATH}
-            fill="none"
-            stroke="#f59e0b"
-            strokeWidth="7.5"
-            opacity="0.38"
-          />
-          <path
-            d={RED_RPM_PATH}
-            fill="none"
-            stroke="#ef4444"
-            strokeWidth="7.5"
-            strokeLinecap="round"
-            opacity="0.72"
-          />
-
-          {/* Live Swept RPM Glow Arc */}
-          {rpmActivePath && (
-            <path
-              d={rpmActivePath}
-              fill="none"
-              stroke="url(#mRpmGrad)"
-              strokeWidth="7.5"
-              strokeLinecap="round"
+              stroke={isRedline ? '#ef4444' : '#f1f5f9'}
+              strokeWidth="5.5"
+              strokeLinecap="butt"
               opacity="0.92"
             />
           )}
 
-          {/* Graduated RPM Ticks & Numerals (0..8 x1000) */}
+          {/* Graduated RPM Ticks & Clean Numerals (0..8) */}
           {RPM_TICKS.map((tk) => (
             <g key={tk.i}>
               <line
@@ -257,25 +161,22 @@ export const MotorsportCluster: React.FC<MotorsportClusterProps> = ({
                 y2={tk.y2}
                 stroke={
                   tk.isRed
-                    ? '#f87171'
-                    : tk.isWarn
-                      ? '#fbbf24'
-                      : tk.isMajor
-                        ? 'rgba(241,245,249,0.88)'
-                        : 'rgba(148,163,184,0.38)'
+                    ? '#ef4444'
+                    : tk.isMajor
+                      ? '#f8fafc'
+                      : 'rgba(203,213,225,0.45)'
                 }
-                strokeWidth={tk.isMajor ? 1.8 : 1}
-                strokeLinecap="round"
+                strokeWidth={tk.isMajor ? 2 : 1.1}
               />
               {tk.isMajor && (
                 <text
                   x={tk.lx}
-                  y={tk.ly + 3.2}
+                  y={tk.ly + 3.8}
                   textAnchor="middle"
-                  fontSize="9.5"
-                  fontFamily="JetBrains Mono, monospace"
-                  fontWeight={tk.isRed ? '700' : '600'}
-                  fill={tk.isRed ? '#f87171' : tk.isWarn ? '#fbbf24' : '#cbd5e1'}
+                  fontSize="11.5"
+                  fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
+                  fontWeight="600"
+                  fill={tk.isRed ? '#f87171' : '#e2e8f0'}
                 >
                   {tk.rpmVal / 1000}
                 </text>
@@ -283,178 +184,163 @@ export const MotorsportCluster: React.FC<MotorsportClusterProps> = ({
             </g>
           ))}
 
-          {/* Tapered Motorsport RPM Needle */}
-          <g transform={`translate(${CX} ${CY}) rotate(${rpmAngle})`} filter="url(#mNeedleGlow)">
-            <polygon points="-2.1,9 2.1,9 0.85,-63 -0.85,-63" fill={rpmColor} />
-            <circle cx="0" cy="0" r="5.5" fill="#1e293b" stroke="#e2e8f0" strokeWidth="1.4" />
-            <circle cx="0" cy="0" r="2.0" fill={rpmColor} />
+          {/* Subtle x1000 RPM scale label */}
+          <text
+            x={CX}
+            y={56}
+            textAnchor="middle"
+            fontSize="7.5"
+            fontFamily="JetBrains Mono, monospace"
+            fill="rgba(148,163,184,0.65)"
+            letterSpacing="0.06em"
+          >
+            x1000 RPM
+          </text>
+
+          {/* Crisp Mechanical Orange-Red Needle (zero glow filter) */}
+          <g transform={`translate(${CX} ${CY}) rotate(${rpmAngle})`}>
+            <polygon points="-2.4,14 2.4,14 0.9,-76 -0.9,-76" fill="#ff541e" />
+            <circle cx="0" cy="0" r="8.5" fill="#1b2028" stroke="#475569" strokeWidth="1.2" />
+            <circle cx="0" cy="0" r="3.2" fill="#0f1217" />
           </g>
         </svg>
 
-        {/* Upper Center Gear & Drift Badge (clearly above needle pivot hub) */}
-        <div className="pointer-events-none absolute inset-x-0 top-[53px] flex items-center justify-center gap-1.5 leading-none">
-          <span
-            data-testid="tacho-gear"
-            className={`min-w-[22px] rounded border px-1.5 py-0.5 text-center font-mono text-[11px] font-bold shadow-sm ${
-              telemetry.gear === -1
-                ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
-                : isRedline
-                  ? 'border-rose-400/70 bg-rose-500/25 text-rose-200'
-                  : 'border-sky-400/50 bg-[#0b1220]/90 text-sky-200'
-            }`}
-          >
-            {gearLabel}
-          </span>
-          {isDrifting && (
-            <span className="rounded border border-amber-400/55 bg-[#1c1305]/90 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-300">
-              DRIFT {Math.round(absDrift)}°
+        {/* Center Lower Readout: Boxed Gear + Large Crisp Digital Speed (km/h) */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-[38px] flex flex-col items-center leading-none">
+          <div className="flex items-center gap-2">
+            <span
+              data-testid="tacho-gear"
+              className={`inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-[4px] border px-1 font-mono text-[12px] font-bold ${
+                telemetry.gear === -1
+                  ? 'border-amber-400/70 bg-amber-500/20 text-amber-300'
+                  : isRedline
+                    ? 'border-red-500 bg-red-600/30 text-red-200'
+                    : 'border-white/25 bg-[#1b2028] text-[#ff7034]'
+              }`}
+            >
+              {gearLabel}
             </span>
-          )}
-        </div>
-
-        {/* Lower Center Digital Speedometer + RPM (clearly below needle pivot hub) */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-[5px] flex flex-col items-center leading-none">
-          <div className="flex items-baseline gap-1">
             <span
               data-testid="tacho-speed"
-              className="font-mono text-[32px] font-bold tracking-tight tabular-nums text-white"
+              className="font-mono text-[28px] sm:text-[31px] font-bold tracking-tight tabular-nums text-white"
             >
               {Math.round(speedKmh)}
             </span>
-            <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              km/h
-            </span>
           </div>
-          <span className="mt-0.5 font-mono text-[10px] tabular-nums text-slate-400">
-            {Math.round(rpm)} tr/min
+          <span className="mt-0.5 font-mono text-[9.5px] font-medium tracking-wider text-slate-400">
+            km/h
           </span>
         </div>
-      </div>
 
-      {/* Middle Telemetry Row: Twin-Turbo Boost Gauge + Mini 2D G-Force Circle */}
-      <div className="mt-1.5 grid grid-cols-[1fr_54px] items-center gap-2 border-t border-white/8 pt-2">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between font-mono text-[9.5px]">
-            <span className="uppercase tracking-wider text-slate-400">Turbo S58</span>
-            <span
-              className={`font-semibold tabular-nums ${
-                boostBar > 1.25
-                  ? 'text-amber-300'
-                  : boostBar > 0.05
-                    ? 'text-sky-300'
-                    : 'text-slate-400'
-              }`}
-            >
-              {boostBar >= 0 ? `+${boostBar.toFixed(2)}` : boostBar.toFixed(2)} bar
-            </span>
-          </div>
-          {/* Split Vac / Boost Meter */}
-          <div className="relative h-2 w-full overflow-hidden rounded-full bg-white/10">
-            <div className="absolute left-[26%] top-0 bottom-0 w-px bg-white/30" />
-            {boostBar >= 0 ? (
-              <div
-                className="absolute top-0 bottom-0 left-[26%] rounded-r-full transition-[width] duration-75"
-                style={{
-                  width: `${Math.round(posBoostFrac * 74)}%`,
-                  background:
-                    boostBar > 1.25
-                      ? 'linear-gradient(90deg, #38bdf8, #f59e0b)'
-                      : 'linear-gradient(90deg, #0284c7, #38bdf8)',
-                }}
-              />
-            ) : (
-              <div
-                className="absolute top-0 bottom-0 rounded-l-full bg-slate-400/60 transition-[width] duration-75"
-                style={{
-                  right: '74%',
-                  width: `${Math.round(vacFrac * 26)}%`,
-                }}
-              />
-            )}
-          </div>
+        {/* Authentic Lower-Dial Dashboard Indicator Strip (Turn Signals, Lights, Parking Brake, ABS, ESC) */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-[14px] flex items-center justify-center gap-2">
+          {/* Left Turn Signal Arrow */}
+          <svg
+            viewBox="0 0 12 10"
+            className="h-2.5 w-3"
+            aria-hidden="true"
+            style={{ opacity: hazardsLit ? 1 : 0.2 }}
+          >
+            <polygon points="0,5 6,0.5 6,3.2 12,3.2 12,6.8 6,6.8 6,9.5" fill="#22c55e" />
+          </svg>
 
-          {/* Driver Aid Status Indicators (ABS / MDM / Handbrake) */}
-          <div className="mt-0.5 flex items-center gap-1 font-mono text-[8.5px] font-bold uppercase tracking-wider">
-            <span
-              className={`rounded px-1 py-[1px] ${
-                telemetry.absActive
-                  ? 'bg-amber-500/25 text-amber-300 border border-amber-400/50'
-                  : 'bg-white/5 text-slate-500 border border-white/5'
-              }`}
-            >
-              ABS
-            </span>
-            <span
-              className={`rounded px-1 py-[1px] ${
-                telemetry.tcsActive || isDrifting
-                  ? 'bg-sky-500/25 text-sky-300 border border-sky-400/50'
-                  : 'bg-white/5 text-slate-500 border border-white/5'
-              }`}
-            >
-              MDM
-            </span>
-            <span
-              className={`rounded px-1 py-[1px] ${
-                telemetry.handbrake
-                  ? 'bg-rose-500/30 text-rose-300 border border-rose-400/60'
-                  : 'bg-white/5 text-slate-500 border border-white/5'
-              }`}
-            >
-              P-BRK
-            </span>
-          </div>
-        </div>
-
-        {/* Live 2D G-Force Friction Circle */}
-        <div className="flex flex-col items-center">
-          <svg viewBox="0 0 46 46" className="h-[46px] w-[46px]" aria-hidden="true">
-            <circle cx="23" cy="23" r="19" fill="#070a10" stroke="rgba(255,255,255,0.14)" strokeWidth="1" />
-            <circle cx="23" cy="23" r="11" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="0.8" />
-            <line x1="23" y1="5" x2="23" y2="41" stroke="rgba(255,255,255,0.09)" strokeWidth="0.8" />
-            <line x1="5" y1="23" x2="41" y2="23" stroke="rgba(255,255,255,0.09)" strokeWidth="0.8" />
-            <circle
-              cx={23 + gDotX}
-              cy={23 + gDotY}
-              r="3.2"
-              fill={totalG > 1.0 ? '#f59e0b' : '#38bdf8'}
+          {/* Headlight Beam Indicator */}
+          <svg
+            viewBox="0 0 18 12"
+            className="h-2.5 w-4"
+            aria-hidden="true"
+            style={{
+              opacity: headlightsFull || headlightsDrl ? 1 : 0.22,
+            }}
+          >
+            <path
+              d="M9 2 C13.5 2 16 3.8 16 6 C16 8.2 13.5 10 9 10 Z"
+              fill={headlightsFull ? '#3b82f6' : headlightsDrl ? '#22c55e' : '#94a3b8'}
+            />
+            <line
+              x1="1.5"
+              y1="3"
+              x2="7"
+              y2={headlightsFull ? '3' : '4.5'}
+              stroke={headlightsFull ? '#3b82f6' : headlightsDrl ? '#22c55e' : '#94a3b8'}
+              strokeWidth="1.4"
+              strokeLinecap="round"
+            />
+            <line
+              x1="1.5"
+              y1="6"
+              x2="7"
+              y2={headlightsFull ? '6' : '7.2'}
+              stroke={headlightsFull ? '#3b82f6' : headlightsDrl ? '#22c55e' : '#94a3b8'}
+              strokeWidth="1.4"
+              strokeLinecap="round"
+            />
+            <line
+              x1="1.5"
+              y1="9"
+              x2="7"
+              y2={headlightsFull ? '9' : '10'}
+              stroke={headlightsFull ? '#3b82f6' : headlightsDrl ? '#22c55e' : '#94a3b8'}
+              strokeWidth="1.4"
+              strokeLinecap="round"
             />
           </svg>
-          <span className="font-mono text-[8.5px] tabular-nums text-slate-400">
-            {totalG.toFixed(1)}G
+
+          {/* Handbrake (P) */}
+          <span
+            className={`font-mono text-[8.5px] font-bold leading-none ${
+              telemetry.handbrake ? 'text-red-500' : 'text-slate-600/60'
+            }`}
+          >
+            (P)
           </span>
+
+          {/* ABS */}
+          <span
+            className={`font-mono text-[8px] font-bold leading-none ${
+              telemetry.absActive ? 'text-amber-400' : 'text-slate-600/60'
+            }`}
+          >
+            ABS
+          </span>
+
+          {/* ESC */}
+          <span
+            className={`font-mono text-[8px] font-bold leading-none ${
+              telemetry.tcsActive ? 'text-amber-400' : 'text-slate-600/60'
+            }`}
+          >
+            ESC
+          </span>
+
+          {/* Right Turn Signal Arrow */}
+          <svg
+            viewBox="0 0 12 10"
+            className="h-2.5 w-3"
+            aria-hidden="true"
+            style={{ opacity: hazardsLit ? 1 : 0.2 }}
+          >
+            <polygon points="12,5 6,0.5 6,3.2 0,3.2 0,6.8 6,6.8 6,9.5" fill="#22c55e" />
+          </svg>
         </div>
       </div>
 
-      {/* Bottom Pedal Bars: Throttle (Gaz) + Brake (Frein) + Tire Slip */}
-      <div className="mt-2 grid grid-cols-3 gap-1.5">
-        <div className="flex flex-col gap-0.5">
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-            <div
-              className="h-full bg-emerald-400 transition-[width] duration-75"
-              style={{ width: `${Math.round(telemetry.throttle * 100)}%` }}
-            />
-          </div>
-          <span className="font-mono text-[8.5px] uppercase text-slate-400">Gaz</span>
+      {/* Subtle Utilitarian Throttle / Brake Input Bars Under Dial */}
+      <div className="mt-1.5 flex w-[132px] items-center gap-1.5 rounded-md bg-[#111419]/82 px-2 py-1 border border-white/12">
+        <div className="h-1.5 flex-1 overflow-hidden rounded-[2px] bg-white/10" title="Brake">
+          <div
+            className="ml-auto h-full bg-[#ef4444] transition-[width] duration-75"
+            style={{ width: `${brakePct}%` }}
+          />
         </div>
-        <div className="flex flex-col gap-0.5">
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-            <div
-              className="h-full bg-rose-500 transition-[width] duration-75"
-              style={{ width: `${brakeBarPct}%` }}
-            />
-          </div>
-          <span className="font-mono text-[8.5px] uppercase text-slate-400 text-center">Frein</span>
-        </div>
-        <div className="flex flex-col gap-0.5">
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-            <div
-              className="h-full bg-amber-400 transition-[width] duration-75"
-              style={{ width: `${Math.round(telemetry.tireSlip * 100)}%` }}
-            />
-          </div>
-          <span className="font-mono text-[8.5px] uppercase text-slate-400 text-right">Grip</span>
+        <span className="h-2.5 w-px bg-white/15" aria-hidden="true" />
+        <div className="h-1.5 flex-1 overflow-hidden rounded-[2px] bg-white/10" title="Throttle">
+          <div
+            className="h-full bg-[#22c55e] transition-[width] duration-75"
+            style={{ width: `${throttlePct}%` }}
+          />
         </div>
       </div>
     </aside>
   );
-};
+});

@@ -18,6 +18,7 @@ export interface ProceduralTextureSet {
   contactShadow: THREE.CanvasTexture;
   wheelShadow: THREE.CanvasTexture;
   floorGrainBump: THREE.CanvasTexture;
+  floorRoughnessMap: THREE.CanvasTexture;
   gridMapLight: THREE.CanvasTexture;
   gridMapDark: THREE.CanvasTexture;
   wallFrontFace: THREE.CanvasTexture;
@@ -135,7 +136,7 @@ function buildBmwRoundel(anisotropy: number): THREE.CanvasTexture {
  * real-world metallic depth without looking like flat clay.
  */
 function buildPaintFlakeBump(anisotropy: number): THREE.CanvasTexture {
-  const size = 256;
+  const size = 512;
   const [canvas, ctx] = makeCanvas(size, size);
   ctx.fillStyle = '#808080';
   ctx.fillRect(0, 0, size, size);
@@ -146,15 +147,17 @@ function buildPaintFlakeBump(anisotropy: number): THREE.CanvasTexture {
     return (seed - 1) / 2147483646;
   };
 
-  for (let i = 0; i < 14000; i++) {
+  // Multi-scale automotive metallic micro-flakes: dense fine metallic dust + bright directional aluminum sparkles
+  for (let i = 0; i < 42000; i++) {
     const x = Math.floor(next() * size);
     const y = Math.floor(next() * size);
-    const v = Math.floor(92 + next() * 76);
+    const isGlint = next() > 0.88;
+    const v = isGlint ? Math.floor(178 + next() * 76) : Math.floor(82 + next() * 94);
     ctx.fillStyle = `rgb(${v},${v},${v})`;
-    ctx.fillRect(x, y, 1.5, 1.5);
+    ctx.fillRect(x, y, isGlint ? 1.4 : 1.1, isGlint ? 1.4 : 1.1);
   }
 
-  return configureTexture(canvas, anisotropy, false, [16, 16]);
+  return configureTexture(canvas, anisotropy, false, [22, 22]);
 }
 
 /**
@@ -599,11 +602,13 @@ function buildContactShadow(innerOpacity: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(size, size);
   ctx.clearRect(0, 0, size, size);
 
-  const grad = ctx.createRadialGradient(size / 2, size / 2, size * 0.08, size / 2, size / 2, size * 0.49);
-  grad.addColorStop(0, `rgba(0, 0, 0, ${innerOpacity})`);
-  grad.addColorStop(0.55, `rgba(0, 0, 0, ${innerOpacity * 0.78})`);
-  grad.addColorStop(0.80, `rgba(0, 0, 0, ${innerOpacity * 0.24})`);
-  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  // Tight, high-contrast grounded UE5 ambient-occlusion under-chassis shadow
+  const grad = ctx.createRadialGradient(size / 2, size / 2, size * 0.05, size / 2, size / 2, size * 0.49);
+  grad.addColorStop(0, `rgba(4, 6, 10, ${innerOpacity})`);
+  grad.addColorStop(0.46, `rgba(4, 6, 10, ${innerOpacity * 0.88})`);
+  grad.addColorStop(0.72, `rgba(6, 9, 14, ${innerOpacity * 0.42})`);
+  grad.addColorStop(0.89, `rgba(8, 12, 18, ${innerOpacity * 0.11})`);
+  grad.addColorStop(1, 'rgba(8, 12, 18, 0)');
 
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
@@ -614,7 +619,7 @@ function buildContactShadow(innerOpacity: number): THREE.CanvasTexture {
 }
 
 function buildFloorGrain(anisotropy: number): THREE.CanvasTexture {
-  const size = 256;
+  const size = 512;
   const [canvas, ctx] = makeCanvas(size, size);
   ctx.fillStyle = '#808080';
   ctx.fillRect(0, 0, size, size);
@@ -625,16 +630,75 @@ function buildFloorGrain(anisotropy: number): THREE.CanvasTexture {
     return (seed - 1) / 2147483646;
   };
 
-  for (let i = 0; i < 4200; i++) {
+  // Broad poured-concrete trowel undulations so raking sunlight catches gentle macro surface relief
+  for (let i = 0; i < 420; i++) {
     const x = next() * size;
     const y = next() * size;
-    const v = Math.floor(110 + next() * 40);
-    const r = 1 + next() * 2.2;
+    const rad = 14 + next() * 34;
+    const v = Math.floor(114 + next() * 28);
+    const g = ctx.createRadialGradient(x, y, 1, x, y, rad);
+    g.addColorStop(0, `rgba(${v},${v},${v},0.22)`);
+    g.addColorStop(1, `rgba(128,128,128,0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Fine mineral concrete / tarmac aggregate pebbles & micro-pores
+  for (let i = 0; i < 28000; i++) {
+    const x = next() * size;
+    const y = next() * size;
+    const v = Math.floor(72 + next() * 116);
+    const r = 1.0 + next() * 1.9;
     ctx.fillStyle = `rgb(${v},${v},${v})`;
     ctx.fillRect(x, y, r, r);
   }
 
-  return configureTexture(canvas, anisotropy, false, [16, 16]);
+  return configureTexture(canvas, anisotropy, false, [42, 42]);
+}
+
+/**
+ * Physically-varying concrete/tarmac PBR roughness map (smooth worn sheen patches vs matte mineral pores)
+ * so grazing golden-hour sunlight catches realistic UE5 / CraSH.Lab specular glints across the floor!
+ */
+function buildFloorRoughness(anisotropy: number): THREE.CanvasTexture {
+  const size = 512;
+  const [canvas, ctx] = makeCanvas(size, size);
+  ctx.fillStyle = 'rgb(208,208,208)'; // ~0.82 base roughness
+  ctx.fillRect(0, 0, size, size);
+
+  let seed = 1831;
+  const next = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // Smooth worn concrete sheen variation & subtle tire-polished patches
+  for (let i = 0; i < 320; i++) {
+    const x = next() * size;
+    const y = next() * size;
+    const rad = 18 + next() * 48;
+    const v = next() > 0.45 ? Math.floor(138 + next() * 36) : Math.floor(215 + next() * 34);
+    const g = ctx.createRadialGradient(x, y, 2, x, y, rad);
+    g.addColorStop(0, `rgba(${v},${v},${v},0.32)`);
+    g.addColorStop(1, `rgba(208,208,208,0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Fine aggregate micro-roughness speckle
+  for (let i = 0; i < 18000; i++) {
+    const x = next() * size;
+    const y = next() * size;
+    const v = Math.floor(155 + next() * 92);
+    ctx.fillStyle = `rgb(${v},${v},${v})`;
+    ctx.fillRect(x, y, 1.5, 1.5);
+  }
+
+  return configureTexture(canvas, anisotropy, false, [36, 36]);
 }
 
 function buildGridTile(
@@ -644,38 +708,81 @@ function buildGridTile(
   const size = 1024;
   const [canvas, ctx] = makeCanvas(size, size);
 
-  // Base architectural proving-ground grid pad color
-  ctx.fillStyle = isLight ? '#d8dee6' : '#151b24';
+  // Photorealistic architectural proving-ground poured concrete slab tone (warm sunlit concrete vs deep dark tarmac!)
+  ctx.fillStyle = isLight ? '#ccc9c2' : '#181c22';
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle checkerboard quadrant tint (5m x 5m alternating subtle tone like BeamNG GridMap v2!)
-  ctx.fillStyle = isLight ? '#cfd7e0' : '#121821';
+  // Subtle checkerboard quadrant tint (5m x 5m alternating concrete pour variation — preserves exact GridMap layout!)
+  ctx.fillStyle = isLight ? '#c2bfb8' : '#14181e';
   ctx.fillRect(0, 0, size / 2, size / 2);
   ctx.fillRect(size / 2, size / 2, size / 2, size / 2);
 
-  // Subtle micro-concrete surface texture so the floor feels physical rather than flat plastic
   let seed = isLight ? 7331 : 2197;
   const next = () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
-  for (let i = 0; i < 6000; i++) {
+
+  // Natural poured-concrete surface weathering blotches & subtle oil/mineral tonal depth (CraSH.Lab pad look!)
+  for (let i = 0; i < 180; i++) {
     const x = next() * size;
     const y = next() * size;
-    const alpha = 0.025 + next() * 0.03;
+    const rad = 28 + next() * 82;
+    const lighter = next() > 0.5;
+    const a = isLight ? 0.032 + next() * 0.038 : 0.04 + next() * 0.045;
+    const g = ctx.createRadialGradient(x, y, 4, x, y, rad);
+    g.addColorStop(
+      0,
+      isLight
+        ? lighter
+          ? `rgba(246, 242, 234, ${a})`
+          : `rgba(88, 86, 80, ${a})`
+        : lighter
+          ? `rgba(110, 126, 148, ${a})`
+          : `rgba(4, 6, 9, ${a * 1.4})`
+    );
+    g.addColorStop(1, 'rgba(128,128,128,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Dense multi-scale mineral aggregate grain so concrete reads crisp and physical up close
+  for (let i = 0; i < 24000; i++) {
+    const x = next() * size;
+    const y = next() * size;
+    const alpha = isLight ? 0.035 + next() * 0.055 : 0.04 + next() * 0.06;
     ctx.fillStyle = isLight
-      ? next() > 0.5
-        ? `rgba(255,255,255,${alpha})`
-        : `rgba(50,65,85,${alpha})`
-      : next() > 0.5
-        ? `rgba(180,205,235,${alpha})`
+      ? next() > 0.52
+        ? `rgba(255,250,242,${alpha})`
+        : `rgba(52,50,46,${alpha})`
+      : next() > 0.52
+        ? `rgba(170,185,208,${alpha})`
         : `rgba(0,0,0,${alpha * 1.4})`;
-    ctx.fillRect(x, y, 2, 2);
+    const s = 1.2 + next() * 1.6;
+    ctx.fillRect(x, y, s, s);
+  }
+
+  // Subtle concrete hairline micro-seams inside 5m slabs for UE5 architectural realism
+  ctx.strokeStyle = isLight ? 'rgba(65, 63, 58, 0.14)' : 'rgba(6, 8, 12, 0.35)';
+  ctx.lineWidth = 1.2;
+  for (let c = 0; c < 6; c++) {
+    let cx = next() * size;
+    let cy = next() * size;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    for (let s = 0; s < 5; s++) {
+      cx += (next() - 0.5) * 90;
+      cy += (next() - 0.5) * 90;
+      ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
   }
 
   // 1m minor grid lines (10 cells across 1024px = 102.4px per meter)
   const step1m = size / 10;
-  ctx.strokeStyle = isLight ? 'rgba(71, 85, 105, 0.24)' : 'rgba(148, 163, 184, 0.14)';
+  ctx.strokeStyle = isLight ? 'rgba(62, 68, 76, 0.22)' : 'rgba(148, 163, 184, 0.14)';
   ctx.lineWidth = 2;
   for (let i = 1; i < 10; i++) {
     if (i === 5) continue;
@@ -688,20 +795,30 @@ function buildGridTile(
     ctx.stroke();
   }
 
-  // 5m mid grid lines
-  ctx.strokeStyle = isLight ? 'rgba(51, 65, 85, 0.44)' : 'rgba(148, 163, 184, 0.28)';
-  ctx.lineWidth = 3;
+  // 5m mid expansion-joint groove (dark recessed concrete joint + soft sunlit edge highlight)
   const mid = size / 2;
+  ctx.strokeStyle = isLight ? 'rgba(38, 42, 48, 0.50)' : 'rgba(4, 6, 10, 0.72)';
+  ctx.lineWidth = 4;
   ctx.beginPath();
   ctx.moveTo(mid, 0);
   ctx.lineTo(mid, size);
   ctx.moveTo(0, mid);
   ctx.lineTo(size, mid);
   ctx.stroke();
+  if (isLight) {
+    ctx.strokeStyle = 'rgba(248, 245, 238, 0.24)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(mid + 3, 0);
+    ctx.lineTo(mid + 3, size);
+    ctx.moveTo(0, mid + 3);
+    ctx.lineTo(size, mid + 3);
+    ctx.stroke();
+  }
 
-  // 10m major tile boundary lines (crisp dark border)
-  ctx.strokeStyle = isLight ? 'rgba(30, 41, 59, 0.72)' : 'rgba(203, 213, 225, 0.45)';
-  ctx.lineWidth = 6;
+  // 10m major concrete slab expansion joint boundary (crisp realistic slab border)
+  ctx.strokeStyle = isLight ? 'rgba(28, 32, 38, 0.76)' : 'rgba(195, 208, 224, 0.42)';
+  ctx.lineWidth = 7;
   ctx.strokeRect(0, 0, size, size);
 
   // Subtle orange proving-ground calibration corner cross-marks at every 10m intersection
@@ -1068,9 +1185,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const licensePlate = buildLicensePlate(maxAnisotropy);
   const m4Badge = buildM4Badge(maxAnisotropy);
   const darkRadiatorMesh = buildDarkRadiatorMesh(maxAnisotropy);
-  const contactShadow = buildContactShadow(0.92);
+  const contactShadow = buildContactShadow(0.95);
   const wheelShadow = buildContactShadow(0.96);
   const floorGrainBump = buildFloorGrain(maxAnisotropy);
+  const floorRoughnessMap = buildFloorRoughness(maxAnisotropy);
   const gridMapLight = buildGridTile(maxAnisotropy, true);
   const gridMapDark = buildGridTile(maxAnisotropy, false);
   const wallFrontFace = buildWallFrontFace(maxAnisotropy);
@@ -1096,6 +1214,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     contactShadow,
     wheelShadow,
     floorGrainBump,
+    floorRoughnessMap,
     gridMapLight,
     gridMapDark,
     wallFrontFace,
@@ -1122,6 +1241,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     contactShadow,
     wheelShadow,
     floorGrainBump,
+    floorRoughnessMap,
     gridMapLight,
     gridMapDark,
     wallFrontFace,

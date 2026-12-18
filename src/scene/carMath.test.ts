@@ -220,7 +220,7 @@ test('100% bilateral numeric x-symmetry and flush wheels inside circular trimmed
   const rearCam = getCameraPreset('rear');
   assert.equal(rearCam.position[0], 0);
   assert.equal(rearCam.target[0], 0);
-  assert.equal(getPaintFinish('isle-of-man').code, 'C4G');
+  assert.equal(getPaintFinish('isle-of-man').code, 'G01');
   assert.equal(getStudioTheme('daylight').isLightUI, true);
   assert.equal(CAMERA_PRESETS.length, 12);
   assert.ok(PAINT_FINISHES.length >= 6);
@@ -236,13 +236,13 @@ test('Grid Map proving ground places the impact wall exactly 100m in front of th
     `Expected exact 100m nose-to-wall distance, got ${clearDistance.toFixed(4)}m`
   );
   assert.ok(GRID_MAP_SPEC.floorSize >= 400, 'Grid map floor must extend well past the 100m wall');
-  assert.ok(GRID_MAP_SPEC.wallWidth >= 18 && GRID_MAP_SPEC.wallHeight >= 5);
+  assert.ok(GRID_MAP_SPEC.wallWidth >= 10 && GRID_MAP_SPEC.wallHeight >= 5);
 
-  assert.equal(DEFAULT_SHOWROOM_STATE.camera, 'grid100');
+  assert.equal(DEFAULT_SHOWROOM_STATE.camera, 'chase');
   const startCam = getCameraPreset(DEFAULT_SHOWROOM_STATE.camera);
   assert.ok(
     startCam.target[2] > startCam.position[2],
-    'Default Grid 100m camera must look forward (+Z) from car toward the 100m wall'
+    'Default BeamNG Chase camera must look forward (+Z) from behind the car toward the 100m wall'
   );
   const overviewCam = getCameraPreset('overview');
   assert.ok(overviewCam.target[2] > 30 && overviewCam.position[1] > 10);

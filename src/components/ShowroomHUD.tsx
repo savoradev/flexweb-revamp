@@ -12,6 +12,7 @@ import {
   Grid,
   Lightbulb,
   Palette,
+  Plus,
   RotateCcw,
   RotateCw,
   ShieldAlert,
@@ -19,6 +20,7 @@ import {
   Sparkles,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import {
   BMW_DIMS,
@@ -38,12 +40,13 @@ import {
   STUDIO_THEMES,
   ShowroomState,
   StudioId,
-  getCarModel,
   getPaintFinish,
   getStudioTheme,
 } from '../scene/carConfig';
-import { CrashTelemetry } from '../scene/softBodyPhysics';
+import { CrashTelemetry, DrivingControls } from '../scene/softBodyPhysics';
+import { SpawnedVehicleInfo } from '../scene/BMWSceneController';
 import { MotorsportCluster } from './MotorsportCluster';
+import { DrivingControlsOverlay } from './DrivingControlsOverlay';
 
 type DockTab = 'crash' | 'exterior' | 'camera' | 'actions';
 
@@ -58,8 +61,14 @@ interface ShowroomHUDProps {
   audioMuted: boolean;
   showJBeam: boolean;
   telemetry: CrashTelemetry;
+  vehicles: SpawnedVehicleInfo[];
+  activeDrivingControls: DrivingControls;
   onToggleDock: () => void;
   onChangeCarModel: (carModel: CarModelId) => void;
+  onSpawnVehicle: (carModel: CarModelId) => void;
+  onSelectVehicle: (id: string) => void;
+  onRemoveVehicle: (id: string) => void;
+  onTouchControlChange: (patch: Partial<DrivingControls>) => void;
   onChangePaint: (paint: PaintId) => void;
   onChangeCaliper: (caliper: CaliperId) => void;
   onChangeStudio: (studio: StudioId) => void;
@@ -80,7 +89,7 @@ interface ShowroomHUDProps {
   onToggleJBeam: () => void;
 }
 
-export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
+export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   state,
   dockOpen,
   modelLoading,
@@ -91,8 +100,14 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
   audioMuted,
   showJBeam,
   telemetry,
+  vehicles,
+  activeDrivingControls,
   onToggleDock,
   onChangeCarModel,
+  onSpawnVehicle,
+  onSelectVehicle,
+  onRemoveVehicle,
+  onTouchControlChange,
   onChangePaint,
   onChangeCaliper,
   onChangeStudio,
@@ -113,10 +128,10 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
   onToggleJBeam,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>('crash');
+  const [spawnMenuOpen, setSpawnMenuOpen] = useState(false);
 
   const theme = getStudioTheme(state.studio);
   const paintInfo = getPaintFinish(state.paint);
-  const carInfo = getCarModel(state.carModel);
   const isLight = theme.isLightUI;
 
   // High-contrast, non-blur solid/semi-opaque surfaces (no backdrop-filter over WebGL)
@@ -139,116 +154,200 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
     : 'bg-[#181e2a] text-[#e2e8f0] border-white/12 hover:border-white/30';
 
   const isRunning = telemetry.phase !== 'idle';
-  const showTacho =
-    telemetry.phase === 'driving' ||
-    telemetry.phase === 'accelerating' ||
-    telemetry.phase === 'cruising' ||
-    (telemetry.phase === 'impact' && telemetry.speedKmh > 1.5);
+  const hazardsFlashing =
+    state.hazardsOn ||
+    ((telemetry.phase === 'impact' || telemetry.phase === 'settled') &&
+      (telemetry.frontalCrushCm > 10 ||
+        telemetry.sideCrushCm > 8 ||
+        telemetry.maxRollDeg > 18 ||
+        telemetry.peakG > 8));
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
-      {/* Top Row: Minimal Editorial Title Lockup + Compact Car Selector + Sound Toggle */}
-      <header className="pointer-events-none flex flex-wrap items-start justify-between gap-3">
-        <div
-          className={`pointer-events-auto rounded-xl border px-4 py-2.5 shadow-sm transition-colors duration-200 ${dockBg}`}
-        >
-          <div className="flex items-center gap-3">
-            {/* Authentic subtle M tri-color vertical mark */}
-            <div className="flex h-6 shrink-0 items-stretch gap-[2px]" aria-hidden="true">
-              <span className="w-[3px] -skew-x-12 bg-[#009ada]" />
-              <span className="w-[3px] -skew-x-12 bg-[#003b8e]" />
-              <span className="w-[3px] -skew-x-12 bg-[#e2231a]" />
+      {/* Top Row: Clean Top-Right Vehicle Selector, Multi-Car Spawner & Control Switcher */}
+      <header className="pointer-events-none flex flex-col items-end gap-2">
+        <div className="pointer-events-none flex flex-wrap items-start justify-end gap-2">
+          <div
+            className={`pointer-events-auto relative flex items-center gap-2 rounded-xl border px-2.5 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
+            role="group"
+            aria-label="Vehicle selector and spawner"
+          >
+            <span
+              className={`inline-flex items-center gap-1.5 pl-1 text-xs font-medium whitespace-nowrap ${mutedText}`}
+            >
+              <Car className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Vehicle</span>
+            </span>
+            <div className={`inline-flex items-center gap-1 rounded-lg p-0.5 ${subtleBg}`}>
+              {CAR_MODELS.map((model) => {
+                const active = state.carModel === model.id;
+                return (
+                  <button
+                    key={model.id}
+                    type="button"
+                    onClick={() => onChangeCarModel(model.id)}
+                    aria-pressed={active}
+                    title={model.subtitle}
+                    data-testid={`car-model-${model.id}`}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active ? activeTabBtn : inactiveTabBtn
+                    }`}
+                  >
+                    {model.shortLabel}
+                  </button>
+                );
+              })}
             </div>
-            <div>
-              <h1 className="font-display text-base font-semibold tracking-tight sm:text-lg leading-tight whitespace-nowrap">
-                {carInfo.name}
-              </h1>
-              <p className={`text-xs leading-snug whitespace-nowrap ${mutedText}`}>
-                {carInfo.shortLabel} · JBeam 118 Nœuds · 10–300 km/h
-              </p>
+
+            {/* Spawn Additional Vehicle Button + Compact Popover */}
+            <div className="relative">
+              <button
+                type="button"
+                disabled={vehicles.length >= 4 || modelLoading}
+                onClick={() => setSpawnMenuOpen((v) => !v)}
+                aria-expanded={spawnMenuOpen}
+                data-testid="spawn-vehicle-toggle"
+                title={vehicles.length >= 4 ? 'Maximum 4 vehicles spawned' : 'Spawn another vehicle into the world'}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  spawnMenuOpen ? pillBtnActive : pillBtnIdle
+                }`}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Spawn</span>
+              </button>
+
+              {spawnMenuOpen && (
+                <div
+                  data-testid="spawn-vehicle-menu"
+                  className={`absolute right-0 top-full mt-2 z-30 flex min-w-[188px] flex-col gap-1 rounded-xl border p-2 shadow-xl ${dockBg}`}
+                >
+                  <div className={`flex items-center justify-between px-1.5 pb-1 text-[11px] font-medium ${mutedText}`}>
+                    <span>Spawn New Vehicle</span>
+                    <span className="font-mono">{vehicles.length}/4</span>
+                  </div>
+                  {CAR_MODELS.map((model) => (
+                    <button
+                      key={model.id}
+                      type="button"
+                      data-testid={`spawn-model-${model.id}`}
+                      onClick={() => {
+                        setSpawnMenuOpen(false);
+                        onSpawnVehicle(model.id);
+                      }}
+                      className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-colors cursor-pointer ${pillBtnIdle}`}
+                    >
+                      <span>+ {model.shortLabel}</span>
+                      <span className={`text-[10px] ${mutedText}`}>
+                        {model.id === 'bmw-x7-m60i' ? 'V8' : 'I6'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
+
+            <button
+              type="button"
+              onClick={onToggleAudioMuted}
+              aria-pressed={audioMuted}
+              title={audioMuted ? 'Unmute sound (M)' : 'Mute sound (M)'}
+              aria-label={audioMuted ? 'Unmute sound' : 'Mute sound'}
+              data-testid="audio-mute-btn"
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                audioMuted
+                  ? 'border-rose-500/40 bg-rose-500/15 text-rose-500'
+                  : pillBtnIdle
+              }`}
+            >
+              {audioMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            </button>
+            {modelLoading && (
+              <span className={`pr-1 text-[11px] font-mono whitespace-nowrap ${mutedText}`}>
+                Loading 3D…
+              </span>
+            )}
           </div>
         </div>
 
-        {/* Compact Car Model Selector + Audio Toggle */}
-        <div
-          className={`pointer-events-auto flex items-center gap-2 rounded-xl border px-2.5 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
-          role="group"
-          aria-label="Sélecteur de voiture"
-        >
-          <span className={`inline-flex items-center gap-1.5 pl-1 text-xs font-medium whitespace-nowrap ${mutedText}`}>
-            <Car className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Voiture</span>
-          </span>
-          <div className={`inline-flex items-center gap-1 rounded-lg p-0.5 ${subtleBg}`}>
-            {CAR_MODELS.map((model) => {
-              const active = state.carModel === model.id;
-              return (
-                <button
-                  key={model.id}
-                  type="button"
-                  onClick={() => onChangeCarModel(model.id)}
-                  aria-pressed={active}
-                  title={model.subtitle}
-                  data-testid={`car-model-${model.id}`}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active ? activeTabBtn : inactiveTabBtn
-                  }`}
-                >
-                  {model.shortLabel}
-                </button>
-              );
-            })}
-          </div>
-          <button
-            type="button"
-            onClick={onToggleAudioMuted}
-            aria-pressed={audioMuted}
-            title={audioMuted ? 'Son coupé — cliquer pour activer (M)' : 'Couper le son (M)'}
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
-              audioMuted
-                ? 'border-rose-500/40 bg-rose-500/15 text-rose-500'
-                : pillBtnIdle
-            }`}
+        {/* Multi-Vehicle Control Switcher Row (shown when 2+ cars are spawned in the world!) */}
+        {vehicles.length > 1 && (
+          <div
+            data-testid="vehicle-switcher"
+            className={`pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border px-2.5 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
+            role="group"
+            aria-label="Switch controlled vehicle"
           >
-            {audioMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-          </button>
-          {modelLoading && (
-            <span className={`pr-1 text-[11px] font-mono whitespace-nowrap ${mutedText}`}>
-              Chargement 3D…
-            </span>
-          )}
-        </div>
+            <span className={`text-[11px] font-medium pr-0.5 ${mutedText}`}>Control (Tab)</span>
+            {vehicles.map((v) => (
+              <div
+                key={v.id}
+                className={`inline-flex items-center rounded-lg border text-xs font-medium transition-colors ${
+                  v.isActive ? pillBtnActive : pillBtnIdle
+                }`}
+              >
+                <button
+                  type="button"
+                  data-testid={`select-vehicle-${v.id}`}
+                  aria-pressed={v.isActive}
+                  onClick={() => onSelectVehicle(v.id)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 whitespace-nowrap cursor-pointer"
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full border border-black/25 shrink-0"
+                    style={{ backgroundColor: v.paintHex }}
+                    aria-hidden="true"
+                  />
+                  <span>{v.label}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid={`remove-vehicle-${v.id}`}
+                  aria-label={`Remove ${v.label}`}
+                  onClick={() => onRemoveVehicle(v.id)}
+                  className="mr-1 inline-flex h-5 w-5 items-center justify-center rounded-md opacity-65 hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-500 cursor-pointer"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </header>
 
-      {/* BMW M4 Competition Motorsport Speedometer + Tachometer + Boost + G-Meter Cluster */}
-      {showTacho && (
-        <MotorsportCluster
-          telemetry={telemetry}
-          audioMuted={audioMuted}
-          onToggleAudioMuted={onToggleAudioMuted}
-        />
-      )}
+      {/* Authentic Circular Tacho2 Speedometer + Gear + Lights/Hazards Indicators */}
+      <MotorsportCluster
+        telemetry={telemetry}
+        lightMode={state.lightMode}
+        hazardsOn={hazardsFlashing}
+        dockOpen={dockOpen}
+      />
 
-      {/* Collapsible Unified Bottom-Center Control Dock */}
-      <div className="pointer-events-none mx-auto flex w-full max-w-[min(1040px,96vw)] flex-col items-center">
+      {/* White / Theme-Matched On-Screen Steering Arrows (Left) & Gas/Brake/Handbrake Pedals (Right) */}
+      <DrivingControlsOverlay
+        isLight={isLight}
+        activeControls={activeDrivingControls}
+        onTouchControlChange={onTouchControlChange}
+      />
+
+      {/* Collapsible Unified Bottom-Center Control Dock (cleanly centered between Steering Arrows & Pedals) */}
+      <div className="pointer-events-none mx-auto flex w-full max-w-[min(960px,calc(100vw-400px))] max-lg:max-w-[min(960px,96vw)] flex-col items-center">
         {/* Collapse / Expand Handle */}
         <button
           type="button"
           onClick={onToggleDock}
           aria-expanded={dockOpen}
-          aria-label={dockOpen ? 'Masquer les contrôles' : 'Afficher les contrôles'}
+          aria-label={dockOpen ? 'Hide controls' : 'Show controls'}
           className={`pointer-events-auto mb-2 inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium shadow-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 whitespace-nowrap shrink-0 cursor-pointer ${dockBg}`}
         >
           {dockOpen ? (
             <>
               <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Masquer</span>
+              <span>Hide</span>
             </>
           ) : (
             <>
               <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Contrôles Crash</span>
+              <span>Controls</span>
             </>
           )}
         </button>
@@ -256,14 +355,14 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
         {/* Main Dock Surface */}
         {dockOpen && (
           <section
-            aria-label="BMW M4 Crash Test & Showroom Controls"
+            aria-label="Crash Test & Vehicle Controls"
             className={`pointer-events-auto w-full rounded-2xl border p-3.5 sm:p-4 shadow-xl transition-colors duration-200 ${dockBg}`}
           >
             {/* Dock Header Row: Tabs + Live Compact Telemetry Summary */}
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-current/10 pb-2.5">
               <div
                 role="tablist"
-                aria-label="Sections de contrôle"
+                aria-label="Control sections"
                 className={`inline-flex items-center gap-1 rounded-xl p-1 ${subtleBg}`}
               >
                 <button
@@ -289,7 +388,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   }`}
                 >
                   <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Caméras</span>
+                  <span>Cameras</span>
                 </button>
 
                 <button
@@ -302,7 +401,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   }`}
                 >
                   <Palette className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Extérieur</span>
+                  <span>Exterior</span>
                 </button>
 
                 <button
@@ -333,7 +432,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                 <span aria-hidden="true">·</span>
                 <span>
                   {telemetry.sideCrushCm > telemetry.frontalCrushCm && telemetry.sideCrushCm > 4
-                    ? 'Latéral '
+                    ? 'Side '
                     : 'Crush '}
                   <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                     {Math.round(Math.max(telemetry.frontalCrushCm, telemetry.sideCrushCm))} cm
@@ -341,21 +440,21 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  Capot V{' '}
+                  Hood{' '}
                   <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                     +{Math.round(telemetry.hoodPeakLiftCm)} cm
                   </strong>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  Lacet{' '}
+                  Yaw{' '}
                   <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                     {Math.abs(telemetry.yawDeg).toFixed(0)}°
                   </strong>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  Pic{' '}
+                  Peak{' '}
                   <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                     {telemetry.peakG.toFixed(0)} G
                   </strong>
@@ -371,10 +470,10 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   <>
                     <span aria-hidden="true">·</span>
                     <span>
-                      Roulis{' '}
+                      Roll{' '}
                       <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                         {Math.round(telemetry.maxRollDeg)}°
-                        {telemetry.rollFlips >= 1 ? ` (${telemetry.rollFlips}t)` : ''}
+                        {telemetry.rollFlips >= 1 ? ` (${telemetry.rollFlips}x)` : ''}
                       </strong>
                     </span>
                   </>
@@ -394,7 +493,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   <>
                     <span aria-hidden="true">·</span>
                     <span>
-                      Vitres{' '}
+                      Glass{' '}
                       <strong className={isLight ? 'text-[#0284c7]' : 'text-[#38bdf8]'}>
                         {telemetry.shatteredWindows}/4
                       </strong>
@@ -405,7 +504,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   <>
                     <span aria-hidden="true">·</span>
                     <span>
-                      Pièces{' '}
+                      Parts{' '}
                       <strong className={isLight ? 'text-[#dc2626]' : 'text-[#f87171]'}>
                         {telemetry.detachedParts}
                       </strong>
@@ -416,22 +515,22 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   <>
                     <span aria-hidden="true">·</span>
                     <span className={isLight ? 'text-[#dc2626] font-semibold' : 'text-[#fb923c] font-semibold'}>
-                      Feu moteur
+                      Engine Fire
                     </span>
                   </>
                 )}
               </div>
             </div>
 
-            {/* Tab 1: Euro NCAP / IIHS Crash Test Launcher, Impact Mode, Slow-Mo, Nodes & Beams & Cameras */}
+            {/* Tab 1: Crash Test Launcher, Impact Mode, Slow-Mo, Mesh Overlay & Quick Cameras */}
             {activeTab === 'crash' && (
               <div className="flex flex-col gap-2.5">
-                {/* Row 1: Speed Selection (10–300 km/h Presets + Fine Slider) + Primary Launch & Reset CTAs */}
+                {/* Row 1: Speed Selection (10–300 km/h Presets + Fine Slider) + Launch & Reset CTAs */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1">
                     <span className={`inline-flex items-center gap-1 text-xs font-medium mr-1 ${mutedText}`}>
                       <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Vitesse</span>
+                      <span>Speed</span>
                     </span>
                     {CRASH_SPEED_PRESETS.map((preset) => {
                       const active = crashSpeedKmh === preset.kmh;
@@ -459,7 +558,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                         step={1}
                         value={crashSpeedKmh}
                         onChange={(e) => onChangeCrashSpeed(Number(e.target.value))}
-                        aria-label="Vitesse personnalisée du crash (10 à 300 km/h)"
+                        aria-label="Custom crash speed (10 to 300 km/h)"
                         className="h-1.5 w-20 cursor-pointer accent-[#dc2626]"
                       />
                       <span className="font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap">
@@ -481,7 +580,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                       }`}
                     >
                       <Gamepad2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Conduite libre</span>
+                      <span>Free Drive</span>
                     </button>
 
                     <button
@@ -491,7 +590,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#dc2626] hover:bg-[#b91c1c] px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Flame className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Lancer le crash ({crashSpeedKmh} km/h)</span>
+                      <span>Launch Crash ({crashSpeedKmh} km/h)</span>
                     </button>
 
                     <button
@@ -502,12 +601,12 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${pillBtnIdle}`}
                     >
                       <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Réinitialiser</span>
+                      <span>Reset</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Row 2: Impact Type (Euro NCAP / IIHS Barriers + BeamNG Obstacles) */}
+                {/* Row 2: Impact Scenarios & Obstacles */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className={`inline-flex items-center gap-1 text-xs font-medium mr-0.5 ${mutedText}`}>
@@ -581,11 +680,11 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   </div>
                 </div>
 
-                {/* Row 3: Slow-Motion, Auto Impact Slow-Mo, Nodes & Beams & Quick Impact Camera Angles */}
+                {/* Row 3: Slow-Motion, Cinematic Auto Slow-Mo, Skeleton View & Quick Cameras */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex items-center gap-1.5">
-                      <span className={`text-xs font-medium ${mutedText}`}>Ralenti</span>
+                      <span className={`text-xs font-medium ${mutedText}`}>Slow-Mo</span>
                       <div className={`inline-flex items-center gap-1 rounded-lg p-0.5 ${subtleBg}`}>
                         {SLOW_MO_PRESETS.map((sm) => (
                           <button
@@ -608,7 +707,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                       onClick={onToggleAutoSlowMo}
                       aria-pressed={autoSlowMo}
                       data-testid="auto-slowmo-btn"
-                      title="Déclenche automatiquement un ralenti cinématique BeamNG (0.14×) à l'instant exact de l'impact"
+                      title="Automatically trigger cinematic slow motion (0.14x) at impact"
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         autoSlowMo
                           ? 'bg-[#7c3aed] text-white border-[#7c3aed]'
@@ -616,7 +715,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                       }`}
                     >
                       <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Impact Ciné</span>
+                      <span>Impact Slow-Mo</span>
                     </button>
 
                     <button
@@ -631,7 +730,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                       }`}
                     >
                       <Grid className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Nodes &amp; Beams</span>
+                      <span>Physics Mesh</span>
                     </button>
                   </div>
 
@@ -640,19 +739,19 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                       <span className={`font-mono text-xs whitespace-nowrap ${mutedText}`}>
                         SRS{' '}
                         <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
-                          {telemetry.airbagSide > 0.05 ? 'Front + Rideau' : 'Frontaux'}
+                          {telemetry.airbagSide > 0.05 ? 'Front + Curtain' : 'Front'}
                         </strong>
                       </span>
                     )}
 
                     <div className="flex items-center gap-1">
-                      <span className={`text-xs font-medium mr-0.5 ${mutedText}`}>Vue</span>
+                      <span className={`text-xs font-medium mr-0.5 ${mutedText}`}>View</span>
                       {(
                         [
                           { id: 'chase', label: 'Chase' },
                           { id: 'cockpit', label: 'Cockpit' },
-                          { id: 'wall-side', label: 'Mur Profil' },
-                          { id: 'wall-34', label: 'Mur 3/4' },
+                          { id: 'wall-side', label: 'Wall Side' },
+                          { id: 'wall-34', label: 'Wall 3/4' },
                         ] as const
                       ).map((cam) => (
                         <button
@@ -671,9 +770,9 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   </div>
                 </div>
 
-                {/* Compact 1-line BeamNG Keyboard Controls Hint */}
+                {/* Compact 1-line Keyboard Controls Hint */}
                 <p className={`border-t border-current/8 pt-1.5 text-[11px] leading-tight ${mutedText}`}>
-                  ZQSD / WASD / Flèches : Conduire · Espace : Frein à main / Drift · C : Caméra · T : Ralenti · M : Son · L : Phares · F : Warning · O : Portes · B : JBeam · R : Reset
+                  WASD / Arrows: Drive · Space: Handbrake · Tab: Switch Car · C: Camera · T: Slow-Mo · M: Mute · L: Lights · F: Hazards · O: Doors · R: Reset
                 </p>
               </div>
             )}
@@ -700,12 +799,12 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
               </div>
             )}
 
-            {/* Tab 3: Exterior Paint, Brake Calipers & Grid Map Environment */}
+            {/* Tab 3: Exterior Paint, Brake Calipers & Time of Day */}
             {activeTab === 'exterior' && (
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex flex-col gap-1.5">
                   <span className={`text-xs font-medium ${mutedText}`}>
-                    Peinture ·{' '}
+                    Paint ·{' '}
                     <span className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                       {paintInfo.name}
                     </span>
@@ -720,7 +819,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                           onClick={() => onChangePaint(finish.id)}
                           aria-label={`Paint ${finish.name}`}
                           aria-pressed={active}
-                          title={`${finish.name} (${finish.code})`}
+                          title={finish.name}
                           className={`relative h-8 w-8 rounded-full border-2 transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 cursor-pointer ${
                             active
                               ? isLight
@@ -738,7 +837,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className={`text-xs font-medium ${mutedText}`}>Étriers</span>
+                  <span className={`text-xs font-medium ${mutedText}`}>Calipers</span>
                   <div className="flex items-center gap-2">
                     {CALIPER_FINISHES.map((cal) => {
                       const active = state.caliper === cal.id;
@@ -758,7 +857,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                             style={{ backgroundColor: cal.hex }}
                             aria-hidden="true"
                           />
-                          <span>{cal.name.replace('M ', '')}</span>
+                          <span>{cal.name}</span>
                         </button>
                       );
                     })}
@@ -766,18 +865,19 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className={`text-xs font-medium ${mutedText}`}>Grid Map</span>
+                  <span className={`text-xs font-medium ${mutedText}`}>Time of Day</span>
                   <div className="flex items-center gap-1.5">
                     {STUDIO_THEMES.map((s) => {
                       const active = state.studio === s.id;
                       const shortLabel =
-                        s.id === 'daylight' ? 'Jour' : s.id === 'dark' ? 'Sombre' : 'Nuit';
+                        s.id === 'daylight' ? 'Day' : s.id === 'dark' ? 'Dusk' : 'Night';
                       return (
                         <button
                           key={s.id}
                           type="button"
                           onClick={() => onChangeStudio(s.id)}
                           aria-pressed={active}
+                          data-testid={`studio-${s.id}`}
                           className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                             active ? pillBtnActive : pillBtnIdle
                           }`}
@@ -791,7 +891,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
               </div>
             )}
 
-            {/* Tab 4: Doors, Headlights/Taillights, Wheel Spin & Steering */}
+            {/* Tab 4: Doors, Headlights/Taillights, Hazards, Wheel Spin & Steering */}
             {activeTab === 'actions' && (
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <button
@@ -803,7 +903,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   }`}
                 >
                   <DoorOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{state.doorsOpen ? 'Fermer portes' : 'Ouvrir portes'}</span>
+                  <span>{state.doorsOpen ? 'Close Doors' : 'Open Doors'}</span>
                 </button>
 
                 <div className="flex items-center gap-1.5">
@@ -813,7 +913,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                       [
                         { id: 'off', label: 'Off' },
                         { id: 'drl', label: 'DRL' },
-                        { id: 'full', label: 'Phares' },
+                        { id: 'full', label: 'Headlights' },
                       ] as const
                     ).map((m) => (
                       <button
@@ -821,6 +921,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                         type="button"
                         onClick={() => onChangeLightMode(m.id)}
                         aria-pressed={state.lightMode === m.id}
+                        data-testid={`light-mode-${m.id}`}
                         className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           state.lightMode === m.id ? activeTabBtn : inactiveTabBtn
                         }`}
@@ -843,7 +944,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   }`}
                 >
                   <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Warning</span>
+                  <span>Hazards</span>
                 </button>
 
                 <button
@@ -855,7 +956,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   }`}
                 >
                   <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{state.wheelSpin ? 'Stop roues' : 'Tourner roues'}</span>
+                  <span>{state.wheelSpin ? 'Stop Wheels' : 'Spin Wheels'}</span>
                 </button>
 
                 <div className="flex min-w-[175px] flex-1 items-center gap-2.5 sm:max-w-[230px]">
@@ -863,7 +964,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                     htmlFor="steer-slider"
                     className={`text-xs font-medium whitespace-nowrap ${mutedText}`}
                   >
-                    Direction
+                    Steering
                   </label>
                   <input
                     id="steer-slider"
@@ -886,4 +987,4 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
       </div>
     </div>
   );
-};
+});

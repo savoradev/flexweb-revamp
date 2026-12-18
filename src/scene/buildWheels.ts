@@ -58,7 +58,7 @@ function buildLowProfileTire(spec: WheelSpec, materials: CarMaterials): THREE.Gr
   const treadGeo = new THREE.LatheGeometry(treadPts, 52);
   treadGeo.rotateZ(Math.PI / 2);
   const tread = new THREE.Mesh(treadGeo, materials.tireTread);
-  tread.castShadow = true;
+  tread.castShadow = false;
   tread.receiveShadow = true;
   group.add(tread);
 
@@ -98,7 +98,7 @@ function buildLowProfileTire(spec: WheelSpec, materials: CarMaterials): THREE.Gr
     }
     swRingGeo.computeVertexNormals();
     const sw = new THREE.Mesh(swRingGeo, materials.tireSidewall);
-    sw.castShadow = true;
+    sw.castShadow = false;
     group.add(sw);
   }
 

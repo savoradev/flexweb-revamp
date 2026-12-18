@@ -772,19 +772,14 @@ export class CarMeshDeformer {
       }
       this.gpuSkin?.setActive(false);
       this.gpuSkin?.setWallClampZ(1e6);
-      if (physics.phase !== 'idle') {
-        const pose = physics.livePose;
-        applyRigidPoseToGroup(this.bodyAssembly, pose);
-        // Shift from cabin origin (0, 0.65, 0) back to car ground origin (0, 0, 0) in rotated basis
-        this.bodyAssembly.position.set(
-          pose.x - 0.65 * pose.ux,
-          pose.y - 0.65 * pose.uy,
-          pose.z - 0.65 * pose.uz
-        );
-      } else {
-        this.bodyAssembly.position.set(0, 0, physics.rigidTravelZ);
-        this.bodyAssembly.quaternion.identity();
-      }
+      const pose = physics.livePose;
+      applyRigidPoseToGroup(this.bodyAssembly, pose);
+      // Shift from cabin origin (0, 0.65, 0) back to car ground origin (0, 0, 0) in rotated basis
+      this.bodyAssembly.position.set(
+        pose.x - 0.65 * pose.ux,
+        pose.y - 0.65 * pose.uy,
+        pose.z - 0.65 * pose.uz
+      );
       return;
     }
 
@@ -1964,18 +1959,43 @@ export class CrashEffectsSystem {
   private readonly dustMat: THREE.ShaderMaterial;
   private readonly dustPoints: THREE.Points;
 
-  private readonly maxSkidMarks = 360;
+  private readonly maxSkidSegsPerWheel = 220;
+  private readonly skidPositions: Float32Array;
+  private readonly skidUvs: Float32Array;
+  private readonly skidAlphas: Float32Array;
   private readonly skidGeo: THREE.BufferGeometry;
-  private readonly skidMat: THREE.MeshBasicMaterial;
-  private readonly skidMesh: THREE.InstancedMesh;
-  private skidWriteIdx = 0;
-  private skidActiveCount = 0;
-  private readonly prevWheelPos: Array<{ x: number; z: number; valid: boolean }> = [
-    { x: 0, z: 0, valid: false },
-    { x: 0, z: 0, valid: false },
-    { x: 0, z: 0, valid: false },
-    { x: 0, z: 0, valid: false },
-  ];
+  private readonly skidTex: THREE.CanvasTexture;
+  private readonly skidMat: THREE.ShaderMaterial;
+  private readonly skidMesh: THREE.Mesh;
+  private readonly wheelRibbons: Array<{
+    skidding: boolean;
+    hasEdges: boolean;
+    prevX: number;
+    prevZ: number;
+    prevDirX: number;
+    prevDirZ: number;
+    prevLX: number;
+    prevLZ: number;
+    prevRX: number;
+    prevRZ: number;
+    prevAlpha: number;
+    uvV: number;
+    writeSlot: number;
+  }> = [0, 1, 2, 3].map(() => ({
+    skidding: false,
+    hasEdges: false,
+    prevX: 0,
+    prevZ: 0,
+    prevDirX: 0,
+    prevDirZ: 1,
+    prevLX: 0,
+    prevLZ: 0,
+    prevRX: 0,
+    prevRZ: 0,
+    prevAlpha: 0,
+    uvV: 0,
+    writeSlot: 0,
+  }));
 
   private readonly fluidDropCount = 56;
   private readonly fluidDrops: Array<{
@@ -2006,7 +2026,7 @@ export class CrashEffectsSystem {
   private readonly tempColor = new THREE.Color();
   private rngSeed = 4817;
 
-  constructor(steamTexture: THREE.CanvasTexture) {
+  constructor(steamTexture: THREE.CanvasTexture, maxAniso = 4) {
     this.group = new THREE.Group();
     this.group.name = 'Crash_Impact_FX';
 
@@ -2014,10 +2034,10 @@ export class CrashEffectsSystem {
     this.debrisGeo = buildSheetMetalShardGeometry();
     this.debrisMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color('#ffffff'),
-      roughness: 0.24,
-      metalness: 0.60,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.14,
+      roughness: 0.18,
+      metalness: 0.72,
+      clearcoat: 0.96,
+      clearcoatRoughness: 0.08,
       side: THREE.DoubleSide,
     });
     this.debrisMesh = new THREE.InstancedMesh(this.debrisGeo, this.debrisMat, this.debrisCount);
@@ -2078,12 +2098,12 @@ export class CrashEffectsSystem {
     this.trimMesh.instanceMatrix.needsUpdate = true;
     if (this.trimMesh.instanceColor) this.trimMesh.instanceColor.needsUpdate = true;
 
-    // 2. Fine incandescent additive hot-amber metallic spark streaks aligned to velocity vector
-    this.sparkGeo = new THREE.BoxGeometry(0.0038, 0.0038, 0.12);
+    // 2. High-energy incandescent golden-white & hot-amber additive spark streaks aligned to velocity vector
+    this.sparkGeo = new THREE.BoxGeometry(0.0054, 0.0054, 0.19);
     this.sparkMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ffb84d'),
+      color: new THREE.Color('#ffffff'),
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.98,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -2094,6 +2114,7 @@ export class CrashEffectsSystem {
     this.sparkMesh.visible = false;
     this.group.add(this.sparkMesh);
 
+    const sparkPalette = ['#fff8dc', '#ffe296', '#ffbc48', '#fff4cc', '#ff9d2e'];
     for (let i = 0; i < this.sparkCount; i++) {
       this.sparks.push({
         active: false,
@@ -2106,8 +2127,11 @@ export class CrashEffectsSystem {
         age: 0, life: 0.7,
       });
       this.sparkMesh.setMatrixAt(i, _HIDDEN_MATRIX);
+      this.tempColor.set(sparkPalette[i % sparkPalette.length]);
+      this.sparkMesh.setColorAt(i, this.tempColor);
     }
     this.sparkMesh.instanceMatrix.needsUpdate = true;
+    if (this.sparkMesh.instanceColor) this.sparkMesh.instanceColor.needsUpdate = true;
 
     // 2B. Razor-thin flat jagged tempered-glass splinters
     this.glassGeo = buildGlassSplinterGeometry();
@@ -2329,44 +2353,157 @@ export class CrashEffectsSystem {
     this.dustGeo.setAttribute('aSize', dustSizeAttr);
     this.dustGeo.setAttribute('aAlpha', dustAlphaAttr);
     this.dustGeo.setAttribute('aRot', dustRotAttr);
-    this.dustMat = createVolumetricCloudMaterial(steamTexture, '#d6d2c8', false);
+    this.dustMat = createVolumetricCloudMaterial(steamTexture, '#e6dfd2', false);
     this.dustPoints = new THREE.Points(this.dustGeo, this.dustMat);
     this.dustPoints.frustumCulled = false;
     this.dustPoints.renderOrder = 11;
     this.dustPoints.visible = false;
     this.group.add(this.dustPoints);
 
-    // 6. Progressive instanced Michelin rubber tire skid marks laid dynamically along each sliding wheel path
+    // 6. High-res anisotropic 4-wheel continuous feathered Michelin Pilot Sport 4S rubber skid ribbons (1 draw call!)
     const skidCanvas = document.createElement('canvas');
-    skidCanvas.width = 64;
-    skidCanvas.height = 64;
+    skidCanvas.width = 256;
+    skidCanvas.height = 256;
     const sCtx = skidCanvas.getContext('2d');
     if (sCtx) {
-      sCtx.fillStyle = 'rgba(12, 14, 16, 0.52)';
-      sCtx.fillRect(6, 0, 52, 64);
-      sCtx.fillStyle = 'rgba(0, 0, 0, 0.30)';
-      sCtx.fillRect(14, 0, 8, 64);
-      sCtx.fillRect(42, 0, 8, 64);
+      const img = sCtx.createImageData(256, 256);
+      const data = img.data;
+      const smoothstep = (e0: number, e1: number, x: number) => {
+        const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+        return t * t * (3 - 2 * t);
+      };
+      // Authentic Michelin Pilot Sport 4S 4-groove asymmetric tread profile with soft feathered shoulders
+      const grooves = [
+        { c: 0.245, hw: 0.025 },
+        { c: 0.420, hw: 0.030 },
+        { c: 0.580, hw: 0.030 },
+        { c: 0.755, hw: 0.025 },
+      ];
+      for (let y = 0; y < 256; y++) {
+        const v = y / 256;
+        // Seamless vertical rubber streak modulation (period = 1, 3, 7, 13 cycles)
+        const streakWave =
+          0.5 +
+          0.22 * Math.sin(v * Math.PI * 2 * 3) +
+          0.16 * Math.sin(v * Math.PI * 2 * 7 + 1.1) +
+          0.12 * Math.cos(v * Math.PI * 2 * 13 + 0.4);
+        for (let x = 0; x < 256; x++) {
+          const u = x / 255;
+          // Soft feathered outer tire shoulders (zero harsh rectangular sticker edge!)
+          const edgeMask = smoothstep(0.02, 0.13, u) * smoothstep(0.98, 0.87, u);
+          // Slight shoulder pressure accent + realistic contact patch crown
+          const shoulderPressure = 0.82 + 0.18 * Math.pow(Math.abs(u - 0.5) * 2.0, 1.4);
+
+          // 4 longitudinal circumferential drainage grooves with soft antialiased walls
+          let grooveFactor = 1.0;
+          for (let g = 0; g < grooves.length; g++) {
+            const dist = Math.abs(u - grooves[g].c);
+            const gMask = smoothstep(grooves[g].hw * 0.55, grooves[g].hw * 1.45, dist);
+            grooveFactor = Math.min(grooveFactor, 0.16 + 0.84 * gMask);
+          }
+
+          // Subtle diagonal shoulder sipes (seamless vertically)
+          let sipeFactor = 1.0;
+          if (u < 0.21 || u > 0.79) {
+            const diag = ((v * 10 + (u < 0.5 ? u * 2.4 : (1 - u) * 2.4)) % 1 + 1) % 1;
+            const sipeDist = Math.abs(diag - 0.5);
+            sipeFactor = 0.68 + 0.32 * smoothstep(0.03, 0.11, sipeDist);
+          }
+
+          // Deterministic fine micro-rubber asphalt texture grain
+          const hash = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+          const grain = hash - Math.floor(hash);
+          const rubberAlpha =
+            edgeMask *
+            shoulderPressure *
+            grooveFactor *
+            sipeFactor *
+            (0.76 + 0.14 * streakWave + 0.10 * grain);
+
+          const idx = (y * 256 + x) * 4;
+          const shade = Math.round(13 + grain * 10);
+          data[idx] = shade;
+          data[idx + 1] = shade + 1;
+          data[idx + 2] = shade + 3;
+          data[idx + 3] = Math.round(Math.max(0, Math.min(1, rubberAlpha)) * 255);
+        }
+      }
+      sCtx.putImageData(img, 0, 0);
     }
-    const skidTex = new THREE.CanvasTexture(skidCanvas);
-    skidTex.colorSpace = THREE.SRGBColorSpace;
-    this.skidGeo = new THREE.PlaneGeometry(0.28, 1.0);
-    this.skidGeo.rotateX(-Math.PI / 2);
-    this.skidMat = new THREE.MeshBasicMaterial({
-      map: skidTex,
+    this.skidTex = new THREE.CanvasTexture(skidCanvas);
+    this.skidTex.colorSpace = THREE.SRGBColorSpace;
+    this.skidTex.wrapS = THREE.ClampToEdgeWrapping;
+    this.skidTex.wrapT = THREE.RepeatWrapping;
+    this.skidTex.anisotropy = Math.min(8, Math.max(1, maxAniso));
+    this.skidTex.needsUpdate = true;
+
+    const totalSkidQuads = 4 * this.maxSkidSegsPerWheel;
+    const totalSkidVerts = totalSkidQuads * 4;
+    this.skidPositions = new Float32Array(totalSkidVerts * 3);
+    this.skidUvs = new Float32Array(totalSkidVerts * 2);
+    this.skidAlphas = new Float32Array(totalSkidVerts);
+    const skidIndices = new Uint16Array(totalSkidQuads * 6);
+    for (let q = 0; q < totalSkidQuads; q++) {
+      const v = q * 4;
+      const i = q * 6;
+      skidIndices[i] = v;
+      skidIndices[i + 1] = v + 2;
+      skidIndices[i + 2] = v + 1;
+      skidIndices[i + 3] = v + 1;
+      skidIndices[i + 4] = v + 2;
+      skidIndices[i + 5] = v + 3;
+    }
+    this.skidGeo = new THREE.BufferGeometry();
+    const skidPosAttr = new THREE.BufferAttribute(this.skidPositions, 3);
+    const skidUvAttr = new THREE.BufferAttribute(this.skidUvs, 2);
+    const skidAlphaAttr = new THREE.BufferAttribute(this.skidAlphas, 1);
+    skidPosAttr.setUsage(THREE.DynamicDrawUsage);
+    skidUvAttr.setUsage(THREE.DynamicDrawUsage);
+    skidAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.skidGeo.setAttribute('position', skidPosAttr);
+    this.skidGeo.setAttribute('uv', skidUvAttr);
+    this.skidGeo.setAttribute('aAlpha', skidAlphaAttr);
+    this.skidGeo.setIndex(new THREE.BufferAttribute(skidIndices, 1));
+
+    this.skidMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: this.skidTex },
+      },
+      vertexShader: `
+        attribute float aAlpha;
+        varying vec2 vUv;
+        varying float vAlpha;
+        void main() {
+          vUv = uv;
+          vAlpha = aAlpha;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        varying vec2 vUv;
+        varying float vAlpha;
+        void main() {
+          if (vAlpha <= 0.004) discard;
+          vec4 tex = texture2D(uMap, vUv);
+          float alpha = tex.a * vAlpha;
+          if (alpha <= 0.004) discard;
+          // Darker vulcanized rubber tone at higher slip intensity
+          vec3 col = mix(vec3(0.11, 0.12, 0.14), tex.rgb, clamp(vAlpha * 1.35, 0.0, 1.0));
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
       transparent: true,
-      opacity: 0.62,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      side: THREE.DoubleSide,
     });
-    this.skidMesh = new THREE.InstancedMesh(this.skidGeo, this.skidMat, this.maxSkidMarks);
-    this.skidMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.skidMesh = new THREE.Mesh(this.skidGeo, this.skidMat);
     this.skidMesh.frustumCulled = false;
     this.skidMesh.renderOrder = 3;
     this.skidMesh.visible = false;
-    for (let i = 0; i < this.maxSkidMarks; i++) {
-      this.skidMesh.setMatrixAt(i, _HIDDEN_MATRIX);
-    }
-    this.skidMesh.instanceMatrix.needsUpdate = true;
     this.group.add(this.skidMesh);
 
     // 7. Glossy dripping coolant & motor-oil droplets falling from punctured engine bay to feed the puddle progressively
@@ -2443,10 +2580,10 @@ export class CrashEffectsSystem {
       p.vrx = (this.rand() - 0.5) * 18;
       p.vry = (this.rand() - 0.5) * 18;
       p.vrz = (this.rand() - 0.5) * 18;
-      const isLargePanel = spawned % 5 === 0;
-      p.sx = isLargePanel ? 1.45 + this.rand() * 1.15 : 0.48 + this.rand() * 0.95;
-      p.sy = 0.85 + this.rand() * 0.45;
-      p.sz = isLargePanel ? 1.35 + this.rand() * 1.05 : 0.46 + this.rand() * 0.92;
+      const isLargePanel = spawned % 6 === 0;
+      p.sx = isLargePanel ? 1.18 + this.rand() * 0.90 : 0.40 + this.rand() * 0.78;
+      p.sy = 0.80 + this.rand() * 0.38;
+      p.sz = isLargePanel ? 1.10 + this.rand() * 0.85 : 0.38 + this.rand() * 0.74;
       p.age = 0;
       p.life = 6.5 + this.rand() * 3.0;
     }
@@ -2472,52 +2609,53 @@ export class CrashEffectsSystem {
       t.vrx = (this.rand() - 0.5) * 21;
       t.vry = (this.rand() - 0.5) * 21;
       t.vrz = (this.rand() - 0.5) * 21;
-      t.sx = 0.75 + this.rand() * 1.45;
-      t.sy = 0.85 + this.rand() * 0.4;
-      t.sz = 0.65 + this.rand() * 1.15;
+      t.sx = 0.62 + this.rand() * 1.15;
+      t.sy = 0.78 + this.rand() * 0.35;
+      t.sz = 0.54 + this.rand() * 0.92;
       t.age = 0;
       t.life = 6.5 + this.rand() * 3.0;
     }
 
-    // 2. Incandescent metallic sparks
+    // 2. High-energy incandescent golden-white metallic sparks (bursting radially & skipping off concrete!)
     let sSpawned = 0;
-    const sTarget = Math.min(34, Math.round(16 + scale * 16));
+    const sTarget = Math.min(58, Math.round(28 + scale * 26));
     for (let i = 0; i < this.sparkCount && sSpawned < sTarget; i++) {
       const s = this.sparks[i];
       if (s.active) continue;
       sSpawned++;
       s.active = true;
       s.settled = false;
-      s.x = event.x + (this.rand() - 0.5) * 1.1;
-      s.y = Math.max(0.15, event.y - 0.1 + (this.rand() - 0.5) * 0.4);
-      s.z = event.z - 0.08;
-      s.vx = (this.rand() - 0.5) * 17 * scale;
-      s.vy = 1.6 + this.rand() * 7.8 * scale;
-      s.vz = -(2.2 + this.rand() * 9.0 * scale);
+      s.x = event.x + (this.rand() - 0.5) * 1.25;
+      s.y = Math.max(0.14, event.y - 0.08 + (this.rand() - 0.45) * 0.48);
+      s.z = event.z - 0.06;
+      s.vx = (this.rand() - 0.5) * 21 * scale;
+      s.vy = 1.8 + this.rand() * 9.2 * scale;
+      s.vz = -(2.4 + this.rand() * 11.5 * scale);
       s.age = 0;
-      s.life = 0.34 + this.rand() * 0.44;
+      s.life = 0.38 + this.rand() * 0.52;
     }
 
-    // Concrete wall dust & aerosolized coolant mist burst
+    // 3. Warm sunlit volumetric concrete impact dust & coolant vapor plume billowing low along ground
     let dSpawned = 0;
-    const dTarget = Math.min(18, Math.round(10 + scale * 8));
+    const dTarget = Math.min(26, Math.round(14 + scale * 10));
+    this.dustPoints.visible = true;
     for (let i = 0; i < this.dustCount && dSpawned < dTarget; i++) {
       const dp = this.dustParticles[i];
       if (dp.active) continue;
       dSpawned++;
       dp.active = true;
-      dp.x = event.x + (this.rand() - 0.5) * 1.45;
-      dp.y = 0.25 + this.rand() * 0.72;
-      dp.z = event.z - 0.15 - this.rand() * 0.35;
+      dp.x = event.x + (this.rand() - 0.5) * 1.65;
+      dp.y = 0.16 + this.rand() * 0.62;
+      dp.z = event.z - 0.12 - this.rand() * 0.42;
       const sideSign = dp.x >= event.x ? 1 : -1;
-      dp.vx = sideSign * (1.2 + this.rand() * 3.8 * scale);
-      dp.vy = 0.45 + this.rand() * 1.6 * scale;
-      dp.vz = -(0.6 + this.rand() * 2.2 * scale);
-      dp.size = 0.65 + this.rand() * 0.35;
+      dp.vx = sideSign * (1.6 + this.rand() * 4.4 * scale);
+      dp.vy = 0.35 + this.rand() * 1.55 * scale;
+      dp.vz = -(0.7 + this.rand() * 2.5 * scale);
+      dp.size = 0.80 + this.rand() * 0.48;
       dp.rot = this.rand() * Math.PI * 2;
-      dp.vrot = (this.rand() - 0.5) * 1.1;
+      dp.vrot = (this.rand() - 0.5) * 1.2;
       dp.age = 0;
-      dp.life = 1.2 + this.rand() * 0.9;
+      dp.life = 1.35 + this.rand() * 1.05;
     }
   }
 
@@ -2686,9 +2824,19 @@ export class CrashEffectsSystem {
         anySpark = true;
         anyActive = true;
         sparkDirty = true;
-        s.vy -= 9.81 * dt;
+        s.vy -= 11.2 * dt;
         s.x += s.vx * dt;
-        s.y = Math.max(0.015, s.y + s.vy * dt);
+        s.y += s.vy * dt;
+        if (s.y < 0.018) {
+          s.y = 0.018;
+          if (s.vy < -0.6) {
+            s.vy = -s.vy * 0.44;
+            s.vx *= 0.82;
+            s.vz *= 0.82;
+          } else {
+            s.vy = 0;
+          }
+        }
         s.z += s.vz * dt;
 
         const fade = 1 - s.age / s.life;
@@ -2698,7 +2846,7 @@ export class CrashEffectsSystem {
         this.dummy.position.set(s.x, s.y, s.z);
         this.dummy.rotation.order = 'YXZ';
         this.dummy.rotation.set(pitch, Math.atan2(s.vx, s.vz), 0);
-        this.dummy.scale.set(fade * 0.72, fade * 0.72, 0.32 + Math.min(1.35, spd * 0.11) * fade);
+        this.dummy.scale.set(fade * 0.86, fade * 0.86, 0.42 + Math.min(1.65, spd * 0.13) * fade);
         this.dummy.updateMatrix();
         this.sparkMesh.setMatrixAt(i, this.dummy.matrix);
       }
@@ -3112,83 +3260,232 @@ export class CrashEffectsSystem {
       this.dustGeo.attributes.aRot.needsUpdate = true;
     }
 
-    // 6. Progressive wheel-by-wheel rubber tire skid marks (drawn incrementally along actual sliding tire paths!)
+    // 6. Smooth continuous 4-wheel Michelin rubber tire skid ribbons (seamless connected curves, zero gaps/seams!)
     const tel = cachedTelemetry ?? physics.getTelemetry();
+    const isHardDrift = Math.abs(tel.driftAngleDeg) > 14 && tel.speedKmh > 25;
+    const isHandbrakeSlide = tel.handbrake && tel.speedKmh > 16;
+    const isEmergencyLockup = tel.absActive && tel.isBraking && tel.speedKmh > 70;
     const canSkidDrive =
       physics.phase === 'driving' &&
-      (tel.tireSlip > 0.16 ||
-        tel.rearWheelSpin > 0.14 ||
-        tel.handbrake ||
-        (tel.isBraking && tel.speedKmh > 24));
+      (isHandbrakeSlide || isHardDrift || tel.rearWheelSpin > 0.5 || isEmergencyLockup);
     const canSkidImpact =
       physics.phase === 'impact' &&
       physics.hasImpacted &&
       physics.cabinCenterY < 1.15;
 
+    let skidDirty = false;
+    const SKID_Y = 0.009;
+    const emitRibbonQuad = (
+      wheelIdx: number,
+      slot: number,
+      pLX: number,
+      pLZ: number,
+      pRX: number,
+      pRZ: number,
+      cLX: number,
+      cLZ: number,
+      cRX: number,
+      cRZ: number,
+      v0: number,
+      v1: number,
+      a0: number,
+      a1: number
+    ) => {
+      const q = wheelIdx * this.maxSkidSegsPerWheel + slot;
+      const vb = q * 4;
+      const p = this.skidPositions;
+      const u = this.skidUvs;
+      const a = this.skidAlphas;
+
+      p[vb * 3] = pLX;
+      p[vb * 3 + 1] = SKID_Y;
+      p[vb * 3 + 2] = pLZ;
+      p[(vb + 1) * 3] = pRX;
+      p[(vb + 1) * 3 + 1] = SKID_Y;
+      p[(vb + 1) * 3 + 2] = pRZ;
+      p[(vb + 2) * 3] = cLX;
+      p[(vb + 2) * 3 + 1] = SKID_Y;
+      p[(vb + 2) * 3 + 2] = cLZ;
+      p[(vb + 3) * 3] = cRX;
+      p[(vb + 3) * 3 + 1] = SKID_Y;
+      p[(vb + 3) * 3 + 2] = cRZ;
+
+      u[vb * 2] = 0;
+      u[vb * 2 + 1] = v0;
+      u[(vb + 1) * 2] = 1;
+      u[(vb + 1) * 2 + 1] = v0;
+      u[(vb + 2) * 2] = 0;
+      u[(vb + 2) * 2 + 1] = v1;
+      u[(vb + 3) * 2] = 1;
+      u[(vb + 3) * 2 + 1] = v1;
+
+      a[vb] = a0;
+      a[vb + 1] = a0;
+      a[vb + 2] = a1;
+      a[vb + 3] = a1;
+      skidDirty = true;
+    };
+
+    const finishWheelRibbon = (w: number) => {
+      const rb = this.wheelRibbons[w];
+      if (rb.hasEdges && rb.prevAlpha > 0.04) {
+        // Taper the final edge smoothly down to 0 alpha so skid marks never end in a chopped square!
+        const tailLen = 0.22;
+        const cLX = rb.prevLX + rb.prevDirX * tailLen;
+        const cLZ = rb.prevLZ + rb.prevDirZ * tailLen;
+        const cRX = rb.prevRX + rb.prevDirX * tailLen;
+        const cRZ = rb.prevRZ + rb.prevDirZ * tailLen;
+        const nextV = rb.uvV + tailLen / 0.85;
+        emitRibbonQuad(
+          w,
+          rb.writeSlot,
+          rb.prevLX,
+          rb.prevLZ,
+          rb.prevRX,
+          rb.prevRZ,
+          cLX,
+          cLZ,
+          cRX,
+          cRZ,
+          rb.uvV,
+          nextV,
+          rb.prevAlpha,
+          0
+        );
+        rb.writeSlot = (rb.writeSlot + 1) % this.maxSkidSegsPerWheel;
+      }
+      rb.skidding = false;
+      rb.hasEdges = false;
+      rb.prevAlpha = 0;
+    };
+
     if (canSkidDrive || canSkidImpact) {
-      let skidDirty = false;
       const wheelCorners: readonly (0 | 1 | 2 | 3)[] = [0, 1, 2, 3];
       for (const w of wheelCorners) {
-        const prev = this.prevWheelPos[w];
+        const rb = this.wheelRibbons[w];
         if (physics.isWheelDetached(w)) {
-          prev.valid = false;
+          finishWheelRibbon(w);
           continue;
         }
         const isFront = w < 2;
         const side: 1 | -1 = w === 0 || w === 2 ? 1 : -1;
         if (canSkidDrive) {
           const wheelSlipping = isFront
-            ? tel.absActive || tel.tireSlip > 0.34
-            : tel.tireSlip > 0.16 || tel.rearWheelSpin > 0.14 || tel.handbrake || (tel.isBraking && tel.speedKmh > 24);
+            ? isEmergencyLockup || (Math.abs(tel.driftAngleDeg) > 17 && tel.speedKmh > 30)
+            : isHandbrakeSlide || isHardDrift || tel.rearWheelSpin > 0.5;
           if (!wheelSlipping) {
-            prev.valid = false;
+            finishWheelRibbon(w);
             continue;
           }
         }
         const hub = physics.getWheelHubState(isFront, side);
         const onTarmac = hub.worldY <= (isFront ? 0.44 : 0.46);
         if (!onTarmac) {
-          prev.valid = false;
+          finishWheelRibbon(w);
           continue;
         }
-        if (!prev.valid) {
-          prev.x = hub.worldX;
-          prev.z = hub.worldZ;
-          prev.valid = true;
+        if (!rb.skidding) {
+          rb.skidding = true;
+          rb.hasEdges = false;
+          rb.prevX = hub.worldX;
+          rb.prevZ = hub.worldZ;
+          rb.prevAlpha = 0;
+          rb.uvV = 0;
           continue;
         }
-        const dx = hub.worldX - prev.x;
-        const dz = hub.worldZ - prev.z;
+
+        const dx = hub.worldX - rb.prevX;
+        const dz = hub.worldZ - rb.prevZ;
         const segLen = Math.hypot(dx, dz);
         if (segLen > 2.4) {
           // Teleport/reset guard
-          prev.x = hub.worldX;
-          prev.z = hub.worldZ;
+          rb.hasEdges = false;
+          rb.prevX = hub.worldX;
+          rb.prevZ = hub.worldZ;
+          rb.prevAlpha = 0;
           continue;
         }
+
         const slideSpeed = segLen / Math.max(0.004, dt);
-        if (segLen >= 0.16 && (canSkidDrive || slideSpeed > 1.35)) {
-          const midX = 0.5 * (prev.x + hub.worldX);
-          const midZ = 0.5 * (prev.z + hub.worldZ);
-          const angle = Math.atan2(dx, dz);
-          this.dummy.position.set(midX, 0.011, midZ);
-          this.dummy.rotation.set(0, angle, 0);
-          this.dummy.scale.set(1, 1, segLen + 0.06);
-          this.dummy.updateMatrix();
-          this.skidMesh.setMatrixAt(this.skidWriteIdx, this.dummy.matrix);
-          this.skidWriteIdx = (this.skidWriteIdx + 1) % this.maxSkidMarks;
-          this.skidActiveCount = Math.min(this.maxSkidMarks, this.skidActiveCount + 1);
-          prev.x = hub.worldX;
-          prev.z = hub.worldZ;
-          skidDirty = true;
+        if (segLen >= 0.095 && (canSkidDrive || slideSpeed > 1.25)) {
+          const invLen = 1 / segLen;
+          const dirX = dx * invLen;
+          const dirZ = dz * invLen;
+          const rightX = dirZ;
+          const rightZ = -dirX;
+          const halfW = isFront ? 0.136 : 0.146;
+
+          if (!rb.hasEdges) {
+            rb.prevLX = rb.prevX - rightX * halfW;
+            rb.prevLZ = rb.prevZ - rightZ * halfW;
+            rb.prevRX = rb.prevX + rightX * halfW;
+            rb.prevRZ = rb.prevZ + rightZ * halfW;
+            rb.prevAlpha = 0;
+            rb.hasEdges = true;
+          }
+
+          const cLX = hub.worldX - rightX * halfW;
+          const cLZ = hub.worldZ - rightZ * halfW;
+          const cRX = hub.worldX + rightX * halfW;
+          const cRZ = hub.worldZ + rightZ * halfW;
+
+          const slipStrength = canSkidDrive
+            ? isFront
+              ? Math.max(isEmergencyLockup ? 0.55 : 0, (Math.abs(tel.driftAngleDeg) - 15) * 0.04)
+              : Math.max(
+                  isHardDrift ? Math.min(0.82, (Math.abs(tel.driftAngleDeg) - 12) * 0.045) : 0,
+                  tel.rearWheelSpin > 0.5 ? tel.rearWheelSpin * 0.9 : 0,
+                  isHandbrakeSlide ? 0.78 : 0
+                )
+            : Math.min(0.82, (slideSpeed - 1.0) * 0.16);
+
+          const targetAlpha = Math.max(0.18, Math.min(0.80, slipStrength * 0.88));
+          const currAlpha = rb.prevAlpha + (targetAlpha - rb.prevAlpha) * 0.56;
+          const nextV = rb.uvV + segLen / 0.85;
+
+          emitRibbonQuad(
+            w,
+            rb.writeSlot,
+            rb.prevLX,
+            rb.prevLZ,
+            rb.prevRX,
+            rb.prevRZ,
+            cLX,
+            cLZ,
+            cRX,
+            cRZ,
+            rb.uvV,
+            nextV,
+            rb.prevAlpha,
+            currAlpha
+          );
+
+          rb.writeSlot = (rb.writeSlot + 1) % this.maxSkidSegsPerWheel;
+          rb.prevX = hub.worldX;
+          rb.prevZ = hub.worldZ;
+          rb.prevDirX = dirX;
+          rb.prevDirZ = dirZ;
+          rb.prevLX = cLX;
+          rb.prevLZ = cLZ;
+          rb.prevRX = cRX;
+          rb.prevRZ = cRZ;
+          rb.prevAlpha = currAlpha;
+          rb.uvV = nextV;
         }
       }
-      if (skidDirty) {
-        this.skidMesh.visible = true;
-        this.skidMesh.instanceMatrix.needsUpdate = true;
-      }
     } else {
-      for (let w = 0; w < 4; w++) this.prevWheelPos[w].valid = false;
+      for (let w = 0; w < 4; w++) {
+        if (this.wheelRibbons[w].skidding) {
+          finishWheelRibbon(w);
+        }
+      }
+    }
+
+    if (skidDirty) {
+      this.skidMesh.visible = true;
+      this.skidGeo.attributes.position.needsUpdate = true;
+      this.skidGeo.attributes.uv.needsUpdate = true;
+      this.skidGeo.attributes.aAlpha.needsUpdate = true;
     }
 
     return anyActive || shouldEmitSteam || fireActive || anySmoke || anyFire || anyFluidDrops;
@@ -3208,13 +3505,18 @@ export class CrashEffectsSystem {
     this.fluidDropMesh.visible = false;
     this.fireLight.visible = false;
     this.fireLight.intensity = 0;
-    this.skidWriteIdx = 0;
-    this.skidActiveCount = 0;
-    for (let w = 0; w < 4; w++) this.prevWheelPos[w].valid = false;
-    for (let i = 0; i < this.maxSkidMarks; i++) {
-      this.skidMesh.setMatrixAt(i, _HIDDEN_MATRIX);
+    this.skidAlphas.fill(0);
+    this.skidPositions.fill(0);
+    this.skidGeo.attributes.position.needsUpdate = true;
+    this.skidGeo.attributes.aAlpha.needsUpdate = true;
+    for (let w = 0; w < 4; w++) {
+      const rb = this.wheelRibbons[w];
+      rb.skidding = false;
+      rb.hasEdges = false;
+      rb.prevAlpha = 0;
+      rb.uvV = 0;
+      rb.writeSlot = 0;
     }
-    this.skidMesh.instanceMatrix.needsUpdate = true;
     for (let i = 0; i < this.fluidDropCount; i++) {
       this.fluidDrops[i].active = false;
       this.fluidDropMesh.setMatrixAt(i, _HIDDEN_MATRIX);
@@ -3300,7 +3602,7 @@ export class CrashEffectsSystem {
     this.dustGeo.dispose();
     this.dustMat.dispose();
     this.skidGeo.dispose();
-    this.skidMat.map?.dispose();
+    this.skidTex.dispose();
     this.skidMat.dispose();
     this.fluidDropGeo.dispose();
     this.fluidDropMat.dispose();

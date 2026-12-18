@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CAR_MODELS, GRID_MAP_SPEC, ImpactType } from './carConfig';
-import { SoftBodyCarPhysics } from './softBodyPhysics';
+import {
+  CAR_MODELS,
+  GRID_MAP_SPEC,
+  ImpactType,
+  PERMANENT_OBSTACLE_LANES,
+  SUSPENSION_COURSE_SPEC,
+  SUSPENSION_PRESETS,
+} from './carConfig';
+import { SoftBodyCarPhysics, sampleWorldGroundHeight } from './softBodyPhysics';
 
 function simulateCrashAt(speedKmh: number, impactType: ImpactType = 'full', frames = 132) {
   const sim = new SoftBodyCarPhysics();
@@ -958,6 +965,261 @@ test('Pacejka 4-Wheel Free-Drive Physics: S58 twin-turbo boost, controllable han
   );
   assert.ok(maxDriftDeg >= 8, `Handbrake + steer must initiate real drift angle (>=8 deg), got ${maxDriftDeg.toFixed(1)} deg`);
   assert.ok(maxTireSlip >= 0.35, `Drift must generate tire slip for screech/smoke (>=0.35), got ${maxTireSlip.toFixed(2)}`);
+});
+
+test('Bumper-first frontal crush: mild 30 km/h impact crushes bumper without premature hood V-peak, while 64 km/h folds hood progressively', () => {
+  const r30 = simulateCrashAt(30, 'full', 120);
+  const r64 = simulateCrashAt(64, 'full', 120);
+  console.log(
+    `[bumper-first] 30kmh: crush=${r30.maxCrushCm.toFixed(1)}cm hoodV=+${r30.maxHoodLiftCm.toFixed(1)}cm | ` +
+      `64kmh: crush=${r64.maxCrushCm.toFixed(1)}cm hoodV=+${r64.maxHoodLiftCm.toFixed(1)}cm`
+  );
+  assert.ok(
+    r30.maxCrushCm >= 12,
+    `30 km/h impact must visibly crush front bumper (>=12cm), got ${r30.maxCrushCm.toFixed(1)}cm`
+  );
+  assert.ok(
+    r30.maxHoodLiftCm <= 5.5,
+    `30 km/h mild bumper impact must NOT prematurely pop hood into a V-peak (<=5.5cm), got ${r30.maxHoodLiftCm.toFixed(1)}cm`
+  );
+  assert.ok(
+    r64.maxHoodLiftCm >= 16,
+    `64 km/h deep impact must progressively fold hood into a crisp V (>=16cm), got ${r64.maxHoodLiftCm.toFixed(1)}cm`
+  );
+});
+
+test('Progressive Car-to-Car collision: Head-On & T-Bone crush smoothly frame-by-frame (zero 1-frame scripted snap)', () => {
+  // 1. Head-On 64 km/h progressive multi-frame ramp
+  const a = new SoftBodyCarPhysics();
+  const b = new SoftBodyCarPhysics();
+  a.initCarToCarRole(64, 'c2c-headon', 'player', undefined, 21);
+  b.initCarToCarRole(64, 'c2c-headon', 'opponent', undefined, 29);
+
+  const headOnSamplesA: number[] = [];
+  let maxHeadOnA = 0;
+  let hitStart = -1;
+  for (let f = 0; f < 140; f++) {
+    SoftBodyCarPhysics.stepCarToCar(a, b, 1 / 60);
+    const cA = a.getTelemetry().frontalCrushCm;
+    maxHeadOnA = Math.max(maxHeadOnA, cA);
+    if ((a.hasImpacted || b.hasImpacted) && hitStart < 0) {
+      hitStart = f;
+    }
+    if (hitStart >= 0 && f - hitStart < 5) {
+      headOnSamplesA.push(cA);
+    }
+  }
+  console.log(
+    `[c2c progressive HO] first5frames=[${headOnSamplesA.map((v) => v.toFixed(1)).join(', ')}] max=${maxHeadOnA.toFixed(1)}cm`
+  );
+  assert.ok(headOnSamplesA.length >= 4, 'Head-on must record at least 4 post-contact frames');
+  assert.ok(
+    headOnSamplesA[0] < maxHeadOnA * 0.45,
+    `Head-on Frame 1 (${headOnSamplesA[0].toFixed(1)}cm) must not snap past 45% of peak (${maxHeadOnA.toFixed(1)}cm)`
+  );
+  assert.ok(
+    headOnSamplesA[1] > headOnSamplesA[0] + 5 && headOnSamplesA[2] > headOnSamplesA[1] + 5,
+    `Head-on crush must grow progressively across early frames: [${headOnSamplesA.map((v) => v.toFixed(1)).join(', ')}]`
+  );
+
+  // 2. T-Bone 64 km/h progressive multi-frame ramp
+  const struck = new SoftBodyCarPhysics();
+  const striker = new SoftBodyCarPhysics();
+  struck.initCarToCarRole(64, 'c2c-tbone', 'player', undefined, 31);
+  striker.initCarToCarRole(64, 'c2c-tbone', 'opponent', undefined, 37);
+
+  const tboneFrontB: number[] = [];
+  let maxFrontB = 0;
+  let tHit = -1;
+  for (let f = 0; f < 140; f++) {
+    SoftBodyCarPhysics.stepCarToCar(struck, striker, 1 / 60);
+    const fB = striker.getTelemetry().frontalCrushCm;
+    maxFrontB = Math.max(maxFrontB, fB);
+    if ((struck.hasImpacted || striker.hasImpacted) && tHit < 0) {
+      tHit = f;
+    }
+    if (tHit >= 0 && f - tHit < 5) {
+      tboneFrontB.push(fB);
+    }
+  }
+  console.log(
+    `[c2c progressive TB] first5frames=[${tboneFrontB.map((v) => v.toFixed(1)).join(', ')}] max=${maxFrontB.toFixed(1)}cm`
+  );
+  assert.ok(tboneFrontB.length >= 4, 'T-Bone must record at least 4 post-contact frames');
+  assert.ok(
+    tboneFrontB[0] < maxFrontB * 0.48,
+    `T-Bone Frame 1 (${tboneFrontB[0].toFixed(1)}cm) must not snap past 48% of peak (${maxFrontB.toFixed(1)}cm)`
+  );
+  assert.ok(
+    tboneFrontB[2] > tboneFrontB[0] + 10,
+    `T-Bone crush must grow progressively across frames: [${tboneFrontB.map((v) => v.toFixed(1)).join(', ')}]`
+  );
+});
+
+test('Permanent Proving Ground: Free Drive detects simultaneous side-by-side obstacles (Pole, Offset 40%, Rollover Ramp) with zero pop-in', () => {
+  // 1. Driving straight down the permanent Pole lane (+12m) hits the Rigid Pole directly in Free Drive
+  const simPole = new SoftBodyCarPhysics();
+  simPole.enableWorldObstacles = true;
+  simPole.spawnAt(PERMANENT_OBSTACLE_LANES.pole, GRID_MAP_SPEC.wallFrontZ - 16, 0);
+  simPole.setDrivingControls({ throttle: 1.0, brake: 0, steer: 0, handbrake: false });
+  for (let f = 0; f < 160; f++) {
+    simPole.step(1 / 60);
+  }
+  const poleTel = simPole.getTelemetry();
+  assert.equal(simPole.impactType, 'pole', `Free drive into x=${PERMANENT_OBSTACLE_LANES.pole} must trigger pole impact, got ${simPole.impactType}`);
+  assert.ok(simPole.hasImpacted, 'Car driving in Pole lane must physically impact the permanent Rigid Pole');
+  assert.ok(poleTel.frontalCrushCm >= 12, `Pole impact must deform nose (>=12cm), got ${poleTel.frontalCrushCm.toFixed(1)}cm`);
+
+  // 2. Driving down the permanent 40% Offset lane (+24m) hits the permanent 40% Offset barrier
+  const simOffset = new SoftBodyCarPhysics();
+  simOffset.enableWorldObstacles = true;
+  simOffset.spawnAt(PERMANENT_OBSTACLE_LANES.offset40, GRID_MAP_SPEC.wallFrontZ - 16, 0);
+  simOffset.setDrivingControls({ throttle: 1.0, brake: 0, steer: 0, handbrake: false });
+  for (let f = 0; f < 160; f++) {
+    simOffset.step(1 / 60);
+  }
+  assert.equal(simOffset.impactType, 'offset40', `Free drive into x=${PERMANENT_OBSTACLE_LANES.offset40} must trigger offset40 impact, got ${simOffset.impactType}`);
+  assert.ok(simOffset.hasImpacted, 'Car driving in Offset 40% lane must physically impact the permanent Offset barrier');
+
+  // 3. Driving down the permanent Rollover Ramp lane (-25m) engages the permanent Corkscrew Ramp
+  const simRamp = new SoftBodyCarPhysics();
+  simRamp.enableWorldObstacles = true;
+  simRamp.spawnAt(PERMANENT_OBSTACLE_LANES.ramp, GRID_MAP_SPEC.wallFrontZ - 26, 0);
+  simRamp.setDrivingControls({ throttle: 1.0, brake: 0, steer: 0, handbrake: false });
+  let maxY = 0;
+  for (let f = 0; f < 200; f++) {
+    simRamp.step(1 / 60);
+    maxY = Math.max(maxY, simRamp.cabinCenterY);
+  }
+  assert.equal(simRamp.impactType, 'ramp', `Free drive into x=${PERMANENT_OBSTACLE_LANES.ramp} must trigger ramp launch, got ${simRamp.impactType}`);
+  assert.ok(maxY >= 1.1, `Permanent Rollover Ramp must lift car off tarmac (>=1.1m), got ${maxY.toFixed(2)}m`);
+});
+
+test('BeamNG 4-Corner Suspension Physics & Tuning: ride height, camber, track width, and live articulation over speed bumps', () => {
+  // 1. Verify ground height sampler returns positive elevation on the permanent Suspension Test Strip & 0 on open tarmac
+  const firstRoller = SUSPENSION_COURSE_SPEC.bumps[0];
+  const rollerCenterX = 0.5 * (firstRoller.xMin + firstRoller.xMax);
+  const bumpPeakY = sampleWorldGroundHeight(rollerCenterX, firstRoller.z);
+  const openTarmacY = sampleWorldGroundHeight(0, 30);
+  assert.ok(bumpPeakY >= 0.18, `Articulation roller crest must have real elevation (>=18cm), got ${(bumpPeakY * 100).toFixed(1)}cm`);
+  assert.equal(openTarmacY, 0, 'Open tarmac must have exact 0.0m ground height');
+
+  // 2. Verify Stance vs Lifted presets produce distinct chassis ride heights, camber, and track width
+  const sim = new SoftBodyCarPhysics();
+  sim.enableWorldObstacles = true;
+  const stockY = sim.cabinCenterY;
+
+  const stancePreset = SUSPENSION_PRESETS.find((p) => p.id === 'stance')!;
+  sim.setSuspensionTuning(stancePreset.tuning);
+  const stanceY = sim.cabinCenterY;
+  const stanceWheelFL = sim.getWheelHubState(true, 1);
+
+  const liftedPreset = SUSPENSION_PRESETS.find((p) => p.id === 'lifted')!;
+  sim.setSuspensionTuning(liftedPreset.tuning);
+  const liftedY = sim.cabinCenterY;
+  const liftedWheelFL = sim.getWheelHubState(true, 1);
+
+  console.log(
+    `[suspension] stockY=${stockY.toFixed(3)}m stanceY=${stanceY.toFixed(3)}m liftedY=${liftedY.toFixed(3)}m ` +
+      `stanceCamber=${((stanceWheelFL.camberRad * 180) / Math.PI).toFixed(1)}deg liftedTrackDelta=${(liftedWheelFL.worldX - stanceWheelFL.worldX).toFixed(3)}m`
+  );
+  assert.ok(stanceY < stockY - 0.03, `Stance preset must visibly lower chassis (stock=${stockY.toFixed(3)}, stance=${stanceY.toFixed(3)})`);
+  assert.ok(liftedY > stockY + 0.09, `Lifted preset must visibly raise chassis (stock=${stockY.toFixed(3)}, lifted=${liftedY.toFixed(3)})`);
+  assert.ok(
+    Math.abs((stanceWheelFL.camberRad * 180) / Math.PI) >= 6,
+    `Stance preset must apply dramatic camber (>=6deg), got ${((stanceWheelFL.camberRad * 180) / Math.PI).toFixed(1)}deg`
+  );
+  assert.ok(liftedWheelFL.worldX > stanceWheelFL.worldX + 0.02, `Lifted wider track must push wheel outward, got ${liftedWheelFL.worldX.toFixed(3)} vs ${stanceWheelFL.worldX.toFixed(3)}`);
+
+  // 3. Drive over the permanent Suspension Articulation & Speed Bump strip with Bouncy preset -> verify real vertical travel & zero NaNs
+  const bouncyPreset = SUSPENSION_PRESETS.find((p) => p.id === 'bouncy')!;
+  sim.setSuspensionTuning(bouncyPreset.tuning);
+  sim.spawnAt(SUSPENSION_COURSE_SPEC.laneX, firstRoller.z - 8, 0);
+  sim.setDrivingControls({ throttle: 0.55, brake: 0, steer: 0, handbrake: false });
+
+  let minCabinY = Infinity;
+  let maxCabinY = -Infinity;
+  let maxWheelTravel = 0;
+  let maxRollDeg = 0;
+  for (let f = 0; f < 220; f++) {
+    sim.step(1 / 60);
+    minCabinY = Math.min(minCabinY, sim.cabinCenterY);
+    maxCabinY = Math.max(maxCabinY, sim.cabinCenterY);
+    for (let w = 0; w < 4; w++) {
+      maxWheelTravel = Math.max(maxWheelTravel, Math.abs(sim.wheelCompression[w]));
+    }
+    maxRollDeg = Math.max(maxRollDeg, Math.abs(sim.getTelemetry().rollDeg));
+  }
+  const verticalExcursionCm = (maxCabinY - minCabinY) * 100;
+  console.log(
+    `[suspension strip] verticalExcursion=${verticalExcursionCm.toFixed(1)}cm maxWheelTravel=${(maxWheelTravel * 100).toFixed(1)}cm maxRoll=${maxRollDeg.toFixed(1)}deg`
+  );
+  assert.ok(Number.isFinite(sim.cabinCenterY), 'Suspension articulation must stay 100% finite');
+  assert.ok(
+    verticalExcursionCm >= 4.0,
+    `Driving over suspension bumps must visibly bounce/articulate chassis (>=4cm), got ${verticalExcursionCm.toFixed(1)}cm`
+  );
+  assert.ok(
+    maxWheelTravel >= 0.04,
+    `Wheels must articulate independently over bumps (>=4cm travel), got ${(maxWheelTravel * 100).toFixed(1)}cm`
+  );
+});
+
+test('Planted Free-Drive grip (no skid marks on normal acceleration or turning) & spacious obstacle clearance from 100m wall', () => {
+  // 1. Verify all side obstacle lanes have wide clearance (>=20m from x=0, leaving 10m+ buffer outside wall wings)
+  for (const key of ['pole', 'offset40', 'small25', 'bumps', 'ramp', 'pillars', 'blocks', 'wedge'] as const) {
+    assert.ok(
+      Math.abs(PERMANENT_OBSTACLE_LANES[key]) >= 20,
+      `Obstacle lane ${key} must be generously spaced away from center wall (|x|>=20m), got x=${PERMANENT_OBSTACLE_LANES[key]}`
+    );
+  }
+
+  // 2. Full-throttle launch + brisk slalom turn WITHOUT handbrake -> ZERO wheelspin, ZERO tire-slip skid triggers, smooth planted cornering!
+  const sim = new SoftBodyCarPhysics();
+  sim.startFreeDrive();
+  sim.setDrivingControls({ throttle: 1.0, brake: 0, steer: 0, handbrake: false });
+
+  let maxSpinNormal = 0;
+  let maxSlipNormal = 0;
+  let maxDriftNormal = 0;
+  for (let f = 0; f < 100; f++) {
+    sim.step(1 / 60);
+    const t = sim.getTelemetry();
+    maxSpinNormal = Math.max(maxSpinNormal, t.rearWheelSpin);
+    maxSlipNormal = Math.max(maxSlipNormal, t.tireSlip);
+    maxDriftNormal = Math.max(maxDriftNormal, Math.abs(t.driftAngleDeg));
+  }
+
+  // Now steer steadily left & right at driving speed
+  sim.setDrivingControls({ throttle: 0.75, brake: 0, steer: 0.65, handbrake: false });
+  for (let f = 0; f < 50; f++) {
+    sim.step(1 / 60);
+    const t = sim.getTelemetry();
+    maxSpinNormal = Math.max(maxSpinNormal, t.rearWheelSpin);
+    maxSlipNormal = Math.max(maxSlipNormal, t.tireSlip);
+    maxDriftNormal = Math.max(maxDriftNormal, Math.abs(t.driftAngleDeg));
+  }
+  sim.setDrivingControls({ throttle: 0.6, brake: 0, steer: -0.65, handbrake: false });
+  for (let f = 0; f < 50; f++) {
+    sim.step(1 / 60);
+    const t = sim.getTelemetry();
+    maxSpinNormal = Math.max(maxSpinNormal, t.rearWheelSpin);
+    maxSlipNormal = Math.max(maxSlipNormal, t.tireSlip);
+    maxDriftNormal = Math.max(maxDriftNormal, Math.abs(t.driftAngleDeg));
+  }
+
+  console.log(
+    `[planted drive] maxSpin=${maxSpinNormal.toFixed(3)} maxSlip=${maxSlipNormal.toFixed(3)} maxDrift=${maxDriftNormal.toFixed(1)}deg`
+  );
+  assert.equal(maxSpinNormal, 0, `Normal acceleration & turning must NEVER trigger rear wheelspin, got ${maxSpinNormal.toFixed(3)}`);
+  assert.ok(
+    maxSlipNormal < 0.08,
+    `Normal acceleration & turning must stay planted with near-zero tire slip (<0.08), got ${maxSlipNormal.toFixed(3)}`
+  );
+  assert.ok(
+    maxDriftNormal < 12,
+    `Normal turning without handbrake must NOT slide into a drift (<12 deg), got ${maxDriftNormal.toFixed(1)} deg`
+  );
 });
 
 

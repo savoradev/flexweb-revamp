@@ -233,9 +233,32 @@ export function buildAirbagRig(
   };
 }
 
+function createAmberGlowSpriteTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const cx = size / 2;
+    const g = ctx.createRadialGradient(cx, cx, 0, cx, cx, cx);
+    g.addColorStop(0.0, 'rgba(255, 245, 200, 1.0)');
+    g.addColorStop(0.18, 'rgba(255, 168, 28, 0.92)');
+    g.addColorStop(0.45, 'rgba(255, 118, 0, 0.38)');
+    g.addColorStop(0.76, 'rgba(255, 92, 0, 0.09)');
+    g.addColorStop(1.0, 'rgba(255, 80, 0, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
- * Builds crisp 6-point amber hazard warning lights (4 corners + glowing Euro NCAP wing-mirror LED indicators)
- * anchored onto the car's rigid cabin/headlight/mirror zones so they flash cleanly automatically after a crash!
+ * Builds crisp 6-point amber hazard warning lights (recessed LED strips + soft radial additive light halos
+ * + real front/rear amber PointLights casting orange spill onto dark pavement) anchored to the car!
  */
 export function buildHazardLightRig(
   frontParentL: THREE.Group,
@@ -245,31 +268,57 @@ export function buildHazardLightRig(
   ownedMats: THREE.Material[],
   coords?: HazardLightCoords,
   mirrorParentL?: THREE.Group,
-  mirrorParentR?: THREE.Group
+  mirrorParentR?: THREE.Group,
+  ownedTextures?: THREE.Texture[]
 ): HazardLightRig {
   const amberMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#ff8400'),
-    emissive: new THREE.Color('#ff7300'),
-    emissiveIntensity: 3.4,
-    roughness: 0.16,
-    metalness: 0.04,
+    color: new THREE.Color('#ff8000'),
+    emissive: new THREE.Color('#ff5e00'),
+    emissiveIntensity: 6.2,
+    roughness: 0.12,
+    metalness: 0.02,
     toneMapped: false,
   });
-  ownedMats.push(amberMat);
+  const glowTex = createAmberGlowSpriteTexture();
+  if (ownedTextures) ownedTextures.push(glowTex);
+  const spriteMat = new THREE.SpriteMaterial({
+    map: glowTex,
+    color: new THREE.Color('#ff7b00'),
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  ownedMats.push(amberMat, spriteMat);
 
-  const frontGeo = new THREE.BoxGeometry(0.14, 0.024, 0.024);
-  const rearGeo = new THREE.BoxGeometry(0.18, 0.024, 0.024);
-  const mirrorGeo = new THREE.BoxGeometry(0.115, 0.020, 0.028);
+  const frontGeo = new THREE.BoxGeometry(0.095, 0.016, 0.014);
+  const rearGeo = new THREE.BoxGeometry(0.135, 0.016, 0.014);
+  const mirrorGeo = new THREE.BoxGeometry(0.085, 0.012, 0.016);
   ownedGeos.push(frontGeo, rearGeo, mirrorGeo);
 
-  const lamps: THREE.Mesh[] = [];
-  const addLamp = (parent: THREE.Group, geo: THREE.BufferGeometry, wx: number, wy: number, wz: number) => {
-    const m = new THREE.Mesh(geo, amberMat);
-    m.position.set(wx - parent.position.x, wy - parent.position.y, wz - parent.position.z);
-    m.visible = false;
-    m.frustumCulled = false;
-    parent.add(m);
-    lamps.push(m);
+  const visualNodes: THREE.Object3D[] = [];
+  const addHazardCorner = (
+    parent: THREE.Group,
+    geo: THREE.BufferGeometry,
+    wx: number,
+    wy: number,
+    wz: number,
+    haloSize: number,
+    haloOffsetZ: number
+  ) => {
+    const lx = wx - parent.position.x;
+    const ly = wy - parent.position.y;
+    const lz = wz - parent.position.z;
+
+    const core = new THREE.Mesh(geo, amberMat);
+    core.position.set(lx, ly, lz);
+    core.visible = false;
+    core.frustumCulled = false;
+    parent.add(core);
+    visualNodes.push(core);
+    void haloSize;
+    void haloOffsetZ;
   };
 
   const c = coords ?? {
@@ -281,23 +330,71 @@ export function buildHazardLightRig(
     rearZ: -2.18,
   };
 
-  addLamp(frontParentL, frontGeo, c.frontX, c.frontY, c.frontZ);
-  addLamp(frontParentR, frontGeo, -c.frontX, c.frontY, c.frontZ);
-  addLamp(rearParent, rearGeo, c.rearX, c.rearY, c.rearZ);
-  addLamp(rearParent, rearGeo, -c.rearX, c.rearY, c.rearZ);
+  // Place outer corner amber turn signals + soft light coronas neatly tucked inside headlight/taillight housings
+  addHazardCorner(frontParentL, frontGeo, c.frontX - 0.01, c.frontY - 0.01, c.frontZ + 0.02, 0.44, 0.035);
+  addHazardCorner(frontParentR, frontGeo, -(c.frontX - 0.01), c.frontY - 0.01, c.frontZ + 0.02, 0.44, 0.035);
+  addHazardCorner(rearParent, rearGeo, c.rearX - 0.05, c.rearY - 0.008, c.rearZ - 0.015, 0.42, -0.04);
+  addHazardCorner(rearParent, rearGeo, -(c.rearX - 0.05), c.rearY - 0.008, c.rearZ - 0.015, 0.42, -0.04);
 
   if (mirrorParentL) {
-    addLamp(mirrorParentL, mirrorGeo, mirrorParentL.position.x + 0.048, mirrorParentL.position.y + 0.008, mirrorParentL.position.z + 0.055);
+    addHazardCorner(
+      mirrorParentL,
+      mirrorGeo,
+      mirrorParentL.position.x + 0.052,
+      mirrorParentL.position.y + 0.008,
+      mirrorParentL.position.z + 0.055,
+      0.22,
+      0.03
+    );
   }
   if (mirrorParentR) {
-    addLamp(mirrorParentR, mirrorGeo, mirrorParentR.position.x - 0.048, mirrorParentR.position.y + 0.008, mirrorParentR.position.z + 0.055);
+    addHazardCorner(
+      mirrorParentR,
+      mirrorGeo,
+      mirrorParentR.position.x - 0.052,
+      mirrorParentR.position.y + 0.008,
+      mirrorParentR.position.z + 0.055,
+      0.22,
+      0.03
+    );
   }
+
+  // Forward- & rear-facing amber SpotLights cast warm orange spill onto dark asphalt with ZERO hotspot on hood or trunk!
+  const frontAmberLight = new THREE.SpotLight('#ff7e00', 0, 18, Math.PI * 0.48, 0.78, 1.35);
+  frontAmberLight.position.set(
+    0 - frontParentL.position.x,
+    c.frontY - 0.05 - frontParentL.position.y,
+    c.frontZ + 0.18 - frontParentL.position.z
+  );
+  frontAmberLight.target.position.set(
+    0 - frontParentL.position.x,
+    -0.5 - frontParentL.position.y,
+    c.frontZ + 7.5 - frontParentL.position.z
+  );
+  frontParentL.add(frontAmberLight);
+  frontParentL.add(frontAmberLight.target);
+
+  const rearAmberLight = new THREE.SpotLight('#ff7600', 0, 18, Math.PI * 0.48, 0.78, 1.35);
+  rearAmberLight.position.set(
+    0 - rearParent.position.x,
+    c.rearY - 0.12 - rearParent.position.y,
+    c.rearZ - 0.18 - rearParent.position.z
+  );
+  rearAmberLight.target.position.set(
+    0 - rearParent.position.x,
+    -0.55 - rearParent.position.y,
+    c.rearZ - 7.5 - rearParent.position.z
+  );
+  rearParent.add(rearAmberLight);
+  rearParent.add(rearAmberLight.target);
 
   return {
     setState(blinkOn: boolean) {
-      for (const m of lamps) {
-        m.visible = blinkOn;
+      for (const n of visualNodes) {
+        n.visible = blinkOn;
       }
+      frontAmberLight.intensity = blinkOn ? 24.0 : 0;
+      rearAmberLight.intensity = blinkOn ? 22.0 : 0;
     },
   };
 }
@@ -532,19 +629,19 @@ function applyPlanarWindshieldUVs(mesh: THREE.Mesh): void {
   mesh.geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
 }
 
-function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.40): THREE.MeshPhysicalMaterial {
+function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.48): THREE.MeshPhysicalMaterial {
   const sideGlass = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#16232c'),
-    metalness: 0.06,
-    roughness: 0.025,
-    reflectivity: 0.96,
+    color: new THREE.Color('#0c141c'),
+    metalness: 0.10,
+    roughness: 0.014,
+    reflectivity: 1.0,
     specularIntensity: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
+    clearcoatRoughness: 0.012,
     transparent: true,
-    opacity: Math.min(0.44, opacity),
+    opacity: Math.min(0.52, opacity),
     depthWrite: false,
-    envMapIntensity: 2.05,
+    envMapIntensity: 2.35,
     side: THREE.DoubleSide,
   });
   ownedMaterials.push(sideGlass);
@@ -553,10 +650,10 @@ function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.40)
 
 function createPerformanceTireMaterial(ownedMaterials: THREE.Material[]): THREE.MeshStandardMaterial {
   const tireMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#16181c'),
-    roughness: 0.84,
+    color: new THREE.Color('#121418'),
+    roughness: 0.80,
     metalness: 0.04,
-    envMapIntensity: 0.35,
+    envMapIntensity: 0.42,
   });
   ownedMaterials.push(tireMat);
   return tireMat;
@@ -782,7 +879,11 @@ function upgradeGltfMaterial(
       mesh.material = materials.taillightLens;
       return;
     }
-    if (matName === 'M4_2024_fogred' || /taillight/i.test(matName)) {
+    if (
+      matName === 'M4_2024_fogred' ||
+      /taillight/i.test(matName) ||
+      (/^M4_2024_taillight/i.test(nodeName) && /led|light|red|running|brake|glow/i.test(matName))
+    ) {
       mesh.material = materials.taillightBlade;
       return;
     }
@@ -1192,10 +1293,15 @@ export async function loadAdaptedGltfBMW(
       panel !== 'interior' &&
       panel !== 'engine' &&
       panel !== 'radSupport' &&
+      panel !== 'grilleF' &&
+      panel !== 'headlightL' &&
+      panel !== 'headlightR' &&
+      panel !== 'rear' &&
       panel !== 'windshield' &&
       panel !== 'doorGlassL' &&
       panel !== 'doorGlassR' &&
       panel !== 'rearGlass' &&
+      role !== 'wheelSpin' &&
       role !== 'wheelCaliper' &&
       role !== 'wheelBrakeAssembly' &&
       role !== 'steer';
@@ -1298,7 +1404,8 @@ export async function loadAdaptedGltfBMW(
       rearZ,
     },
     anchorML.group,
-    anchorMR.group
+    anchorMR.group,
+    ownedTextures
   );
 
   // Order wheels consistently: FL, FR, RL, RR

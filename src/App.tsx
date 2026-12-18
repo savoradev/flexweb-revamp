@@ -11,8 +11,8 @@ import {
   ShowroomState,
   StudioId,
 } from './scene/carConfig';
-import { BMWSceneController } from './scene/BMWSceneController';
-import { CrashTelemetry } from './scene/softBodyPhysics';
+import { BMWSceneController, SpawnedVehicleInfo } from './scene/BMWSceneController';
+import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
 import { ShowroomHUD } from './components/ShowroomHUD';
 
 const INITIAL_TELEMETRY: CrashTelemetry = {
@@ -93,8 +93,15 @@ export default function App() {
   const [audioMuted, setAudioMuted] = useState<boolean>(false);
   const [showJBeam, setShowJBeam] = useState<boolean>(false);
   const [telemetry, setTelemetry] = useState<CrashTelemetry>(INITIAL_TELEMETRY);
+  const [vehicles, setVehicles] = useState<SpawnedVehicleInfo[]>([]);
+  const [activeDrivingControls, setActiveDrivingControls] = useState<DrivingControls>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+  });
 
-  // Mount Three.js WebGLRenderer & BMW scene exactly once
+  // Mount Three.js WebGLRenderer & scene exactly once
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
@@ -105,7 +112,25 @@ export default function App() {
         DEFAULT_SHOWROOM_STATE,
         (msg) => setWebglError(msg),
         (t) => setTelemetry(t),
-        (loading) => setModelLoading(loading)
+        (loading) => setModelLoading(loading),
+        (list) => {
+          setVehicles(list);
+          const active = list.find((v) => v.isActive);
+          if (active) {
+            setState((prev) =>
+              prev.carModel === active.modelId &&
+              prev.paint === active.paintId &&
+              prev.caliper === active.caliperId
+                ? prev
+                : {
+                    ...prev,
+                    carModel: active.modelId,
+                    paint: active.paintId,
+                    caliper: active.caliperId,
+                  }
+            );
+          }
+        }
       );
       controllerRef.current = controller;
     } catch (err) {
@@ -164,9 +189,21 @@ export default function App() {
       ...prev,
       camera:
         prev.camera === 'chase' || prev.camera === 'wall-side' || prev.camera === 'wall-34'
-          ? 'grid100'
+          ? 'chase'
           : prev.camera,
     }));
+  }, []);
+
+  const handleSpawnVehicle = useCallback((modelId: CarModelId) => {
+    void controllerRef.current?.spawnVehicle(modelId);
+  }, []);
+
+  const handleSelectVehicle = useCallback((id: string) => {
+    controllerRef.current?.selectVehicle(id);
+  }, []);
+
+  const handleRemoveVehicle = useCallback((id: string) => {
+    controllerRef.current?.removeVehicle(id);
   }, []);
 
   const handleSlowMo = useCallback((scale: number) => {
@@ -212,23 +249,45 @@ export default function App() {
     });
   }, []);
 
-  // BeamNG Keyboard Controls: WASD/ZQSD/Arrows + Space (Drive & Handbrake), O (Doors), C (Camera), T (Slow-Mo), F (Hazards), L (Lights), R (Reset), B (JBeam), H (HUD)
+  // Unified Keyboard + On-Screen Pedals/Arrows Driving Controls (WASD/ZQSD/Arrows + Space + Tab vehicle switch)
   const pressedKeysRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    const syncDrivingInputs = () => {
-      const keys = pressedKeysRef.current;
-      const throttle = keys.has('w') || keys.has('z') || keys.has('arrowup') ? 1 : 0;
-      const brake = keys.has('s') || keys.has('arrowdown') ? 1 : 0;
-      const left = keys.has('a') || keys.has('q') || keys.has('arrowleft') ? 1 : 0;
-      const right = keys.has('d') || keys.has('arrowright') ? 1 : 0;
-      const handbrake = keys.has(' ');
-      controllerRef.current?.setDrivingControls({
-        throttle,
-        brake,
-        steer: left - right,
-        handbrake,
-      });
+  const touchControlsRef = useRef<DrivingControls>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+  });
+
+  const syncMergedDrivingControls = useCallback(() => {
+    const keys = pressedKeysRef.current;
+    const touch = touchControlsRef.current;
+    const kbThrottle = keys.has('w') || keys.has('z') || keys.has('arrowup') ? 1 : 0;
+    const kbBrake = keys.has('s') || keys.has('arrowdown') ? 1 : 0;
+    const kbLeft = keys.has('a') || keys.has('q') || keys.has('arrowleft') ? 1 : 0;
+    const kbRight = keys.has('d') || keys.has('arrowright') ? 1 : 0;
+    const kbSteer = kbLeft - kbRight;
+    const kbHandbrake = keys.has(' ');
+
+    const merged: DrivingControls = {
+      throttle: Math.max(kbThrottle, touch.throttle),
+      brake: Math.max(kbBrake, touch.brake),
+      steer: kbSteer !== 0 ? kbSteer : touch.steer,
+      handbrake: kbHandbrake || touch.handbrake,
     };
+    setActiveDrivingControls(merged);
+    controllerRef.current?.setDrivingControls(merged);
+  }, []);
+
+  const handleTouchControlChange = useCallback(
+    (patch: Partial<DrivingControls>) => {
+      touchControlsRef.current = { ...touchControlsRef.current, ...patch };
+      syncMergedDrivingControls();
+    },
+    [syncMergedDrivingControls]
+  );
+
+  useEffect(() => {
+    const syncDrivingInputs = () => syncMergedDrivingControls();
 
     const driveKeys = new Set([
       'w',
@@ -259,6 +318,13 @@ export default function App() {
         if (!pressedKeysRef.current.has(k)) {
           pressedKeysRef.current.add(k);
           syncDrivingInputs();
+        }
+        return;
+      }
+      if (k === 'tab') {
+        e.preventDefault();
+        if (!e.repeat) {
+          controllerRef.current?.cycleVehicle();
         }
         return;
       }
@@ -333,7 +399,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [handleResetCrash, handleToggleJBeam, handleToggleAudioMuted]);
+  }, [handleResetCrash, handleToggleJBeam, handleToggleAudioMuted, syncMergedDrivingControls]);
 
   const applyUpdate = useCallback(
     (updater: (prev: ShowroomState) => ShowroomState, cameraTrigger?: CameraPresetId) => {
@@ -415,7 +481,7 @@ export default function App() {
       <div
         ref={canvasMountRef}
         className="h-full w-full cursor-grab active:cursor-grabbing"
-        aria-label="Interactive 3D BMW M4 Competition Crash Test Viewport"
+        aria-label="Interactive 3D Soft-Body Vehicle Crash Simulator"
       />
 
       {webglError && (
@@ -441,8 +507,14 @@ export default function App() {
         audioMuted={audioMuted}
         showJBeam={showJBeam}
         telemetry={telemetry}
+        vehicles={vehicles}
+        activeDrivingControls={activeDrivingControls}
         onToggleDock={() => setDockOpen((v) => !v)}
         onChangeCarModel={handleCarModel}
+        onSpawnVehicle={handleSpawnVehicle}
+        onSelectVehicle={handleSelectVehicle}
+        onRemoveVehicle={handleRemoveVehicle}
+        onTouchControlChange={handleTouchControlChange}
         onChangePaint={handlePaint}
         onChangeCaliper={handleCaliper}
         onChangeStudio={handleStudio}

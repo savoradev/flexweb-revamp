@@ -349,16 +349,15 @@ JBeamDeformResult jbeamEvaluateDeform() {
   vec3 colY = (0.25 * ((p4 - p0) + (p5 - p1) + (p6 - p2) + (p7 - p3))) / spanY;
   vec3 colZ = (0.25 * ((p0 - p2) + (p1 - p3) + (p4 - p6) + (p5 - p7))) / spanZ;
 
-  // Hinged panel rotations (hood pops gently at front while V-buckle folds mid-hood; doors & trunk hinge cleanly)
+  // Hinged panel rotations (physical JBeam drives the hood V-fold; latch pop adds only a subtle unlatched gap once structural bend develops)
   if (pCode == 1 && uHingeAngles.x > 0.005) {
     float hLever = max(0.0, rz - 0.72);
-    // Taper hood hinge lift sharply toward the crushed nose so the front lip curls DOWN into the crushed bay like Euro NCAP footage!
-    float noseTaper = clamp(1.0 - max(0.0, rz - 1.38) * 1.18 * clamp(combined * 1.35, 0.0, 1.0), 0.08, 1.0);
-    float sH = sin(uHingeAngles.x * 0.72);
-    float cH = 1.0 - cos(uHingeAngles.x * 0.72);
-    disp += uPoseUp * (sH * hLever * noseTaper) - uPoseFwd * (cH * hLever * noseTaper);
+    float latchGate = smoothstep(0.18, 0.65, bend);
+    float sH = sin(uHingeAngles.x * 0.12) * latchGate;
+    float cH = (1.0 - cos(uHingeAngles.x * 0.12)) * latchGate;
+    disp += uPoseUp * (sH * hLever) - uPoseFwd * (cH * hLever);
     if (rz > 0.72) {
-      colZ += (uPoseUp * sH - uPoseFwd * cH) * noseTaper * uCarScale.z;
+      colZ += (uPoseUp * sH - uPoseFwd * cH) * uCarScale.z;
     }
   } else if ((pCode == 8 || pCode == 10) && uHingeAngles.y > 0.005) {
     float hLever = max(0.0, 0.74 - rz);
@@ -392,48 +391,55 @@ JBeamDeformResult jbeamEvaluateDeform() {
     float sideSignPanel = (pCode == 2 || pCode == 8 || pCode == 16 || pCode == 18) ? 1.0 : -1.0;
 
     if (pCode == 1) {
-      // Euro NCAP tight V-tent hood buckle: front nose curls sharply DOWN & BACK while mid-hood creases crisply UP with diagonal ridge folds!
-      vec2 frontBell = jbeamBell(rz, 2.02, 2.35);
-      vec2 midBell = jbeamBell(rz, 1.44, 2.75);
+      // Physical JBeam already drives the true hood V-fold! Gate shader crease crisping strictly on real structural plastic bend (bend > 0.16 rad),
+      // so mild bumper taps (bend == 0) NEVER create an artificial hood V-tent while real 50-300 km/h hits show crisp stamped-aluminum creases!
+      float hoodBendGate = smoothstep(0.16, 0.72, bend);
+      float noseEdgeMask = smoothstep(1.82, 2.28, rz);
+      vec2 frontBell = jbeamBell(rz, 2.02, 2.45);
+      vec2 midBell = jbeamBell(rz, 1.46, 2.65);
       vec2 secondaryBell = jbeamBell(rz, 1.08, 3.35);
-      float kFront = -(d2s * 0.135 + bend * 0.055);
-      float kMid = d2s * 0.058 + bend * 0.036;
-      float kSec = -(d2s * 0.028 + bend * 0.018);
-      float rAmp = 0.028 * d2s;
+      float kFront = -(0.022 + bend * 0.026) * hoodBendGate;
+      float kMid = (0.014 + bend * 0.022) * hoodBendGate;
+      float kSec = -(0.010 + bend * 0.010) * hoodBendGate;
+      float rAmp = (0.0055 * noseEdgeMask * combined) + (0.016 * hoodBendGate);
       float hoodUp =
         frontBell.x * kFront +
         midBell.x * kMid +
         secondaryBell.x * kSec +
         ridgeVal * rAmp +
-        asymWave * 0.018 * d2s;
+        asymWave * 0.010 * hoodBendGate;
       float dHoodDz =
         (frontBell.y * kFront + midBell.y * kMid + secondaryBell.y * kSec + dRidgeDz * rAmp) * uCarScale.z;
-      float dHoodDx = (dRidgeDx * rAmp + dAsymDx * 0.018 * d2s) * uCarScale.x;
-      disp += uPoseUp * hoodUp - uPoseFwd * (frontBell.x * d2s * 0.068);
+      float dHoodDx = (dRidgeDx * rAmp + dAsymDx * 0.010 * hoodBendGate) * uCarScale.x;
+      disp += uPoseUp * hoodUp - uPoseFwd * (frontBell.x * (0.012 * noseEdgeMask * combined + 0.032 * hoodBendGate));
       colZ += uPoseUp * dHoodDz;
       colX += uPoseUp * dHoodDx;
     } else if (pCode == 2 || pCode == 3) {
       // Mangled front fender arch buckling & diagonal crown kinks over the forced-back wheel!
       vec2 archBell = jbeamBell(rz, 1.46, 1.95);
       vec2 noseBell = jbeamBell(rz, 1.92, 2.50);
-      float kArch = sideSignPanel * (d2s * 0.046 + bend * 0.044);
-      float kNoseIn = -sideSignPanel * (d2s * 0.036);
-      float rAmpLat = 0.016 * d2s;
-      float rAmpUp = 0.011 * d2s;
+      float kArch = sideSignPanel * (d2s * 0.032 + bend * 0.042);
+      float kNoseIn = -sideSignPanel * (d2s * 0.022);
+      float rAmpLat = 0.014 * d2s;
+      float rAmpUp = 0.009 * d2s;
       disp +=
         uPoseRight * (archBell.x * kArch + noseBell.x * kNoseIn + ridgeVal * rAmpLat) +
-        uPoseUp * (ridgeVal * rAmpUp - noseBell.x * d2s * 0.028);
+        uPoseUp * (ridgeVal * rAmpUp - noseBell.x * d2s * 0.018);
       colZ +=
         (uPoseRight * (archBell.y * kArch + noseBell.y * kNoseIn + dRidgeDz * rAmpLat) +
-          uPoseUp * (dRidgeDz * rAmpUp - noseBell.y * d2s * 0.028)) * uCarScale.z;
+          uPoseUp * (dRidgeDz * rAmpUp - noseBell.y * d2s * 0.018)) * uCarScale.z;
       colX += (uPoseRight * (dRidgeDx * rAmpLat) + uPoseUp * (dRidgeDx * rAmpUp)) * uCarScale.x;
     } else if (pCode == 4 || pCode == 5 || pCode == 16 || pCode == 17) {
-      float rAmp = 0.015 * d2s;
-      disp += uPoseUp * (-(d2s * 0.034 + asymWave * d2s * 0.018) + ridgeVal * rAmp * 0.65)
-            - uPoseFwd * (d2s * 0.062)
-            + uPoseRight * (ridgeVal * rAmp);
-      colX += (-uPoseUp * (dAsymDx * d2s * 0.018 - dRidgeDx * rAmp * 0.65) + uPoseRight * (dRidgeDx * rAmp)) * uCarScale.x;
-      colZ += (uPoseUp * (dRidgeDz * rAmp * 0.65) + uPoseRight * (dRidgeDz * rAmp)) * uCarScale.z;
+      // Front bumper fascia, kidney grille & splitter: JBeam handles physical longitudinal crush; shader adds crisp local
+      // inward cave & folded fascia creases WITHOUT pushing the painted bumper behind the radiator, crash bar, or front wheels!
+      float rAmp = 0.018 * combined + 0.010 * d2s;
+      vec2 centerCave = jbeamBell(abs(rx), 0.14, 1.75);
+      float inwardCave = combined * (0.028 + 0.034 * centerCave.x) + d2s * (0.018 + 0.018 * centerCave.x);
+      disp += uPoseUp * (-(combined * 0.014 + d2s * 0.016 + asymWave * (combined * 0.008 + d2s * 0.010)) + ridgeVal * rAmp * 0.65)
+            - uPoseFwd * inwardCave
+            + uPoseRight * (ridgeVal * rAmp * 0.92);
+      colX += (-uPoseUp * (dAsymDx * (combined * 0.008 + d2s * 0.010) - dRidgeDx * rAmp * 0.65) + uPoseRight * (dRidgeDx * rAmp * 0.92)) * uCarScale.x;
+      colZ += (uPoseUp * (dRidgeDz * rAmp * 0.65) + uPoseRight * (dRidgeDz * rAmp * 0.92)) * uCarScale.z;
     } else if (pCode == 6) {
       float frontBias = clamp((rz - 1.45) * 1.17647059, 0.0, 1.0);
       float sgn = rx >= 0.0 ? 1.0 : -1.0;
@@ -629,7 +635,7 @@ export function patchMaterialForJBeamGpuSkinning(
     );
 
     if (isCarPaint) {
-      // Pure glossy factory paint with subtle crease-valley depth & engine fire soot (ZERO grey scratches, ZERO faceted squares!)
+      // Pure glossy UE5 metallic micro-flake clearcoat paint with subtle crease-valley depth & engine fire soot (ZERO grey scratches!)
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -649,6 +655,11 @@ export function patchMaterialForJBeamGpuSkinning(
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
+          {
+            vec3 mfCell = floor(vJBeamRestPos * 520.0);
+            float mfVal = fract(sin(dot(mfCell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+            roughnessFactor = clamp(roughnessFactor + (mfVal - 0.5) * 0.018, 0.04, 0.95);
+          }
           if (uJBeamActive > 0.5 && vJBeamSoot > 0.02) {
             roughnessFactor = mix(roughnessFactor, 0.94, clamp(vJBeamSoot, 0.0, 0.92));
           }`
@@ -659,6 +670,27 @@ export function patchMaterialForJBeamGpuSkinning(
           if (uJBeamActive > 0.5 && vJBeamSoot > 0.02) {
             metalnessFactor = mix(metalnessFactor, 0.04, clamp(vJBeamSoot, 0.0, 0.92));
           }`
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `{
+            vec3 jbViewDir = normalize(vViewPosition);
+            float jbNdv = clamp(dot(normalize(normal), jbViewDir), 0.0, 1.0);
+            float jbFresnel = pow(1.0 - jbNdv, 2.8);
+            // Physically gated sunlit metallic lacquer depth (shimmers ONLY inside bright highlights, ZERO shadow-side speckles!)
+            float jbLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
+            float jbHighlightGate = smoothstep(0.28, 0.95, jbLuma);
+            vec3 jbFlakeCell = floor(vJBeamRestPos * 680.0);
+            float jbFlakeA = fract(sin(dot(jbFlakeCell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+            float jbFlakeB = fract(sin(dot(jbFlakeCell + 17.3, vec3(269.5, 183.3, 113.5))) * 29143.1731);
+            float jbShimmer = 0.5 + 0.5 * sin(dot(jbViewDir, vec3(13.0, 21.0, 17.0)) + jbFlakeB * 6.2831);
+            float jbSootMask = uJBeamActive > 0.5 ? (1.0 - clamp(vJBeamSoot * 1.15, 0.0, 1.0)) : 1.0;
+            float jbGlint = smoothstep(0.86, 0.995, jbFlakeA) * jbShimmer * jbHighlightGate * jbSootMask * metalnessFactor;
+            // Rich multi-layer BMW Individual metallic candy-coat contour depth + fine sunlit metallic sheen
+            outgoingLight *= mix(1.0, 0.88, jbFresnel * 0.45);
+            outgoingLight += (diffuseColor.rgb * 1.15 + vec3(0.14, 0.13, 0.11)) * jbGlint * 0.16;
+          }
+          #include <opaque_fragment>`
         );
     }
   };
