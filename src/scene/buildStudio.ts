@@ -1699,7 +1699,7 @@ export function buildAutomotiveStudio(
   keyLight.position.copy(keyLightOffset);
   keyLight.target.position.set(0, 0.5, 0);
   keyLight.castShadow = !isSoftwareGl;
-  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.mapSize.set(1536, 1536);
   keyLight.shadow.camera.near = 2;
   keyLight.shadow.camera.far = 58;
   keyLight.shadow.camera.left = -7.4;
@@ -1794,6 +1794,7 @@ export function buildAutomotiveStudio(
 
       keyLight.color.set(theme.keyColor);
       keyLight.intensity = theme.keyIntensity;
+      keyLight.castShadow = !isSoftwareGl && theme.id !== 'midnight';
 
       hemiLight.color.set(theme.hemiSky);
       hemiLight.groundColor.set(theme.hemiGround);

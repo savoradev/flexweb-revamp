@@ -227,6 +227,13 @@ export class BMWSceneController {
   private onVehiclesChange?: (vehicles: SpawnedVehicleInfo[]) => void;
   private onSuspensionChange?: (tuning: SuspensionTuning) => void;
   private lastTelemetryEmitMs = 0;
+  private hudVisible = true;
+  private maxPixelRatio = 1.25;
+  private currentPixelRatio = 1.25;
+  private emaFrameMs = 16.6;
+  private lastDprAdjustMs = 0;
+  private shadowFrameCounter = 0;
+  private shadowDirty = true;
 
   private frameId = 0;
   private renderBusy = false;
@@ -262,15 +269,20 @@ export class BMWSceneController {
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
+      stencil: false,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    this.maxPixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.25);
+    this.currentPixelRatio = this.maxPixelRatio;
+    this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -1323,6 +1335,7 @@ export class BMWSceneController {
 
   public resetCrash(): void {
     this.physics.reset();
+    this.shadowDirty = true;
     this.gpuSkin.setActive(false);
     this.hideOpponentCar();
     if (this.activeEntry) {
@@ -1588,6 +1601,7 @@ export class BMWSceneController {
       this.scene.environment = this.envRenderTarget.texture;
       this.studio.applyTheme(getStudioTheme(next.studio), this.scene, this.renderer);
       this.updateVehicleLighting();
+      this.shadowDirty = true;
     }
 
     if (cameraPresetTriggered) {
@@ -1819,6 +1833,7 @@ export class BMWSceneController {
     for (const p of this.activeEntry.rig.rightDoorPivots) {
       p.rotation.y = angle;
     }
+    this.shadowDirty = true;
   }
 
   private applySteerPose(rad: number): void {
@@ -2209,8 +2224,13 @@ export class BMWSceneController {
     this.headlightSpotR.intensity = beamBase * nightBoost * healthR;
     this.headlightFillSpot.intensity = fillBase * nightBoost * Math.max(healthL, healthR);
 
+    this.headlightSpotL.visible = this.headlightSpotL.intensity > 0.05;
+    this.headlightSpotR.visible = this.headlightSpotR.intensity > 0.05;
+    this.headlightFillSpot.visible = this.headlightFillSpot.intensity > 0.05;
+
     // ZERO external taillight glow cone or floating lens puff — ONLY the sculpted 3D crimson-red LED lenses illuminate!
     this.taillightGlowLight.intensity = 0;
+    this.taillightGlowLight.visible = false;
 
     this.headlightSpriteL.visible = false;
     this.headlightSpriteR.visible = false;
@@ -2261,11 +2281,20 @@ export class BMWSceneController {
     return telemetry;
   }
 
+  public setHudVisible(visible: boolean): void {
+    this.hudVisible = visible;
+    if (visible) {
+      this.emitTelemetry(true);
+    }
+  }
+
   private emitTelemetry(force = false, cachedTelemetry?: CrashTelemetry): void {
     if (!this.onTelemetry) return;
+    // Zero React HUD re-renders while GUI is hidden (ideal for smooth video recording!)
+    if (!this.hudVisible && !force) return;
     const now = performance.now();
-    // 25 Hz HUD refresh keeps gauges silky smooth while slashing React main-thread reconciliation load!
-    if (!force && now - this.lastTelemetryEmitMs < 40) return;
+    // 15 Hz HUD refresh keeps gauges crisp while slashing React main-thread reconciliation load
+    if (!force && now - this.lastTelemetryEmitMs < 66) return;
     this.lastTelemetryEmitMs = now;
     this.onTelemetry(cachedTelemetry ?? this.physics.getTelemetry());
   }
@@ -2284,10 +2313,23 @@ export class BMWSceneController {
     this.camera.fov = this.computeResponsiveFov(this.targetFov, this.camera.aspect);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.shadowDirty = true;
     this.requestRender();
   }
 
   private renderFrame(): void {
+    if (this.renderer.shadowMap.enabled) {
+      const phase = this.physics.phase;
+      const needShadow =
+        this.shadowDirty ||
+        phase === 'impact' ||
+        ((phase === 'driving' || phase === 'accelerating' || phase === 'cruising') &&
+          (++this.shadowFrameCounter & 1) === 0);
+      if (needShadow) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.shadowDirty = false;
+      }
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -2655,8 +2697,27 @@ export class BMWSceneController {
     this.frameId = window.requestAnimationFrame((now) => {
       if (this.disposed) return;
       this.renderDirty = false;
-      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTickMs) / 1000));
+      const rawFrameMs = this.lastTickMs > 0 ? now - this.lastTickMs : 16.6;
+      const dt = Math.min(0.05, Math.max(0.001, rawFrameMs / 1000));
       this.lastTickMs = now;
+
+      // Adaptive resolution scaling: keeps 50-60 FPS even while QuickTime/OBS screen-recording competes for GPU
+      if (!this.isSoftwareGl && rawFrameMs > 2 && rawFrameMs < 120) {
+        this.emaFrameMs = this.emaFrameMs * 0.92 + rawFrameMs * 0.08;
+        if (now - this.lastDprAdjustMs > 1200) {
+          let nextDpr = this.currentPixelRatio;
+          if (this.emaFrameMs > 23 && this.currentPixelRatio > 0.85) {
+            nextDpr = this.currentPixelRatio > 1.05 ? 1.0 : 0.85;
+          } else if (this.emaFrameMs < 13.5 && this.currentPixelRatio < this.maxPixelRatio) {
+            nextDpr = this.currentPixelRatio < 0.95 ? 1.0 : this.maxPixelRatio;
+          }
+          if (nextDpr !== this.currentPixelRatio) {
+            this.currentPixelRatio = nextDpr;
+            this.renderer.setPixelRatio(nextDpr);
+            this.lastDprAdjustMs = now;
+          }
+        }
+      }
 
       const animActive = this.stepAnimations(dt);
       const dampingChanged = this.controls.update();

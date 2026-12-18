@@ -294,6 +294,10 @@ export default function App() {
     setGuiHidden((prev) => !prev);
   }, []);
 
+  useEffect(() => {
+    controllerRef.current?.setHudVisible(!guiHidden);
+  }, [guiHidden]);
+
   // Unified Keyboard + On-Screen Pedals/Arrows Driving Controls (WASD/ZQSD/Arrows + Space + Tab vehicle switch)
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const touchControlsRef = useRef<DrivingControls>({
