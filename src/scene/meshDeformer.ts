@@ -56,6 +56,8 @@ const PANEL_MIRROR_L = 18;
 const PANEL_MIRROR_R = 19;
 const PANEL_WINDSHIELD = 20;
 const PANEL_REAR_GLASS = 21;
+const PANEL_DOOR_RL = 22;
+const PANEL_DOOR_RR = 23;
 
 function panelToCode(panel: PanelKind): number {
   switch (panel) {
@@ -69,6 +71,8 @@ function panelToCode(panel: PanelKind): number {
     case 'engine': return PANEL_ENGINE;
     case 'doorL': return PANEL_DOOR_L;
     case 'doorR': return PANEL_DOOR_R;
+    case 'doorRL': return PANEL_DOOR_RL;
+    case 'doorRR': return PANEL_DOOR_RR;
     case 'doorGlassL': return PANEL_DOOR_GLASS_L;
     case 'doorGlassR': return PANEL_DOOR_GLASS_R;
     case 'roof': return PANEL_ROOF;
@@ -124,6 +128,8 @@ function panelToBreakGroup(panel: PanelKind): BreakGroupId | null {
   if (panel === 'fenderR') return 'fender_R';
   if (panel === 'doorL') return 'door_L_hinge';
   if (panel === 'doorR') return 'door_R_hinge';
+  if (panel === 'doorRL') return 'door_RL_hinge';
+  if (panel === 'doorRR') return 'door_RR_hinge';
   if (panel === 'trunk') return 'trunk_hinge';
   if (panel === 'headlightL') return 'headlight_L';
   if (panel === 'headlightR') return 'headlight_R';
@@ -442,6 +448,8 @@ export class CarMeshDeformer {
         ev.group !== 'fender_R' &&
         ev.group !== 'door_L_hinge' &&
         ev.group !== 'door_R_hinge' &&
+        ev.group !== 'door_RL_hinge' &&
+        ev.group !== 'door_RR_hinge' &&
         ev.group !== 'trunk_hinge' &&
         ev.group !== 'headlight_L' &&
         ev.group !== 'headlight_R' &&
@@ -839,9 +847,9 @@ export class CarMeshDeformer {
       for (let r = 0; r < this.records.length; r++) {
         const rec = this.records[r];
         const pCode = rec.panelCode;
-        if (pCode === PANEL_DOOR_GLASS_L && physics.glassBroken.doorGlassL) {
+        if (pCode === PANEL_DOOR_GLASS_L && (physics.glassBroken.doorGlassL || this.detachedStates.has('door_L_hinge'))) {
           rec.mesh.visible = false;
-        } else if (pCode === PANEL_DOOR_GLASS_R && physics.glassBroken.doorGlassR) {
+        } else if (pCode === PANEL_DOOR_GLASS_R && (physics.glassBroken.doorGlassR || this.detachedStates.has('door_R_hinge'))) {
           rec.mesh.visible = false;
         } else if (pCode === PANEL_REAR_GLASS && physics.glassBroken.rearGlass) {
           rec.mesh.visible = false;
@@ -916,11 +924,11 @@ export class CarMeshDeformer {
       const pCode = rec.panelCode;
 
       // Hide shattered glass panes immediately once their shard explosion fires!
-      if (pCode === PANEL_DOOR_GLASS_L && physics.glassBroken.doorGlassL) {
+      if (pCode === PANEL_DOOR_GLASS_L && (physics.glassBroken.doorGlassL || this.detachedStates.has('door_L_hinge'))) {
         rec.mesh.visible = false;
         continue;
       }
-      if (pCode === PANEL_DOOR_GLASS_R && physics.glassBroken.doorGlassR) {
+      if (pCode === PANEL_DOOR_GLASS_R && (physics.glassBroken.doorGlassR || this.detachedStates.has('door_R_hinge'))) {
         rec.mesh.visible = false;
         continue;
       }
@@ -973,7 +981,7 @@ export class CarMeshDeformer {
       }
       const doSoot = isImpactPhase && dArr !== null && globalSootActive && rec.restMaxZ > 0.45;
       const needClearSoot = dArr !== null && !doSoot && rec.hadSoot;
-      const sideSignPanel = pCode === PANEL_FENDER_L || pCode === PANEL_DOOR_L ? 1 : -1;
+      const sideSignPanel = pCode === PANEL_FENDER_L || pCode === PANEL_DOOR_L || pCode === PANEL_DOOR_RL ? 1 : -1;
       const hadColorPrev = rec.hadColorMod;
       let meshColorMod = false;
       let meshSootMod = false;
@@ -1159,7 +1167,7 @@ export class CarMeshDeformer {
               dx += pfx * lFwd + prx * lLat + pux * lUp;
               dy += pfy * lFwd + pry * lLat + puy * lUp;
               dz += pfz * lFwd + prz * lLat + puz * lUp;
-            } else if (pCode === PANEL_DOOR_L || pCode === PANEL_DOOR_R) {
+            } else if (pCode === PANEL_DOOR_L || pCode === PANEL_DOOR_R || pCode === PANEL_DOOR_RL || pCode === PANEL_DOOR_RR) {
               const uSeam = Math.max(0, 1 - Math.abs(rz - 0.56) * 2.08333333);
               const doorBuckle = sideSignPanel * uSeam * uSeam * (3 - 2 * uSeam) * (bend * 0.038 + d2 * 0.020);
               dx += prx * doorBuckle;

@@ -114,7 +114,9 @@ export type BreakGroupId =
   | 'door_L_latch'
   | 'door_L_hinge'
   | 'door_R_latch'
-  | 'door_R_hinge';
+  | 'door_R_hinge'
+  | 'door_RL_hinge'
+  | 'door_RR_hinge';
 
 export type HingedPanelId = 'hood' | 'doorL' | 'doorR' | 'trunk';
 
@@ -5259,15 +5261,127 @@ export class SoftBodyCarPhysics {
           this.hingedPanels.trunk.angVel = 4.6 * intensity;
         }
 
-        // Door/Trunk hinge shear on extreme side/pillar/ground-rollover impacts!
+        // Door/Trunk hinge shear on side impacts, heavy frontal/offset/pole/pillar impacts, and ground rollovers!
         const doorLNode = this.getNode(1, 5, 4);
         const doorRNode = this.getNode(1, 5, 0);
-        if (!isAirborneRamp && !this.brokenGroups.has('door_L_hinge') && impactAge > 0.22 && ((this.impactType === 'pillars' && doorLNode.damage > 0.42) || (this.impactType === 'ramp' && rolledOver && this.maxRollDeg > 170))) {
-          this.triggerBreakGroup('door_L_hinge', doorLNode.x, doorLNode.y, doorLNode.z, doorLNode.vx * 0.45 + 3.4 * intensity, 2.2 * intensity, doorLNode.vz * 0.45 - 1.2, 3.2, 4.8, -2.8, intensity);
+        const doorRLNode = this.getNode(1, 6, 4);
+        const doorRRNode = this.getNode(1, 6, 0);
+        const nAPillarL = this.getNode(2, 5, 3);
+        const nAPillarR = this.getNode(2, 5, 1);
+        const doorSideDmgL = Math.max(
+          doorLNode.damage,
+          this.getNode(1, 6, 4).damage,
+          this.getNode(0, 5, 4).damage
+        );
+        const doorSideDmgR = Math.max(
+          doorRNode.damage,
+          this.getNode(1, 6, 0).damage,
+          this.getNode(0, 5, 0).damage
+        );
+        const doorRearSideDmgL = Math.max(
+          doorRLNode.damage,
+          this.getNode(1, 7, 4).damage,
+          this.getNode(0, 6, 4).damage
+        );
+        const doorRearSideDmgR = Math.max(
+          doorRRNode.damage,
+          this.getNode(1, 7, 0).damage,
+          this.getNode(0, 6, 0).damage
+        );
+
+        const liveSideCrushCm = Math.max(
+          0,
+          (Math.abs(doorLNode.rx - doorRNode.rx) - Math.hypot(doorLNode.x - doorRNode.x, doorLNode.z - doorRNode.z)) * 100
+        );
+
+        const doorLShear =
+          (isLateralMode && (doorSideDmgL > 0.22 || liveSideCrushCm > 16)) ||
+          (this.targetSpeedKmh >= 85 && (doorSideDmgL > 0.20 || nAPillarL.damage > 0.28 || this.peakG > 62)) ||
+          doorSideDmgL > 0.34 ||
+          (this.impactType === 'pillars' && doorSideDmgL > 0.28) ||
+          (this.impactType === 'ramp' && rolledOver && this.maxRollDeg > 135);
+        if (!isAirborneRamp && !this.brokenGroups.has('door_L_hinge') && impactAge > 0.16 && doorLShear) {
+          this.triggerBreakGroup(
+            'door_L_hinge',
+            doorLNode.x,
+            doorLNode.y,
+            doorLNode.z,
+            doorLNode.vx * 0.45 + (isLateralMode ? 4.2 : 3.4) * intensity,
+            2.4 * intensity,
+            doorLNode.vz * 0.45 - 1.2,
+            3.4,
+            5.2,
+            -2.9,
+            intensity
+          );
         }
-        if (!isAirborneRamp && !this.brokenGroups.has('door_R_hinge') && impactAge > 0.24 && ((this.impactType === 'pillars' && doorRNode.damage > 0.42) || (this.impactType === 'ramp' && rolledOver && this.maxRollDeg > 230))) {
-          this.triggerBreakGroup('door_R_hinge', doorRNode.x, doorRNode.y, doorRNode.z, doorRNode.vx * 0.45 - 3.4 * intensity, 2.2 * intensity, doorRNode.vz * 0.45 - 1.2, -3.2, -4.8, 2.8, intensity);
+
+        const doorRShear =
+          (isLateralMode && (doorSideDmgR > 0.30 || liveSideCrushCm > 40)) ||
+          (this.targetSpeedKmh >= 95 && (doorSideDmgR > 0.22 || nAPillarR.damage > 0.30 || this.peakG > 72)) ||
+          doorSideDmgR > 0.36 ||
+          (this.impactType === 'pillars' && doorSideDmgR > 0.30) ||
+          (this.impactType === 'ramp' && rolledOver && this.maxRollDeg > 170);
+        if (!isAirborneRamp && !this.brokenGroups.has('door_R_hinge') && impactAge > 0.19 && doorRShear) {
+          this.triggerBreakGroup(
+            'door_R_hinge',
+            doorRNode.x,
+            doorRNode.y,
+            doorRNode.z,
+            doorRNode.vx * 0.45 - 3.5 * intensity,
+            2.3 * intensity,
+            doorRNode.vz * 0.45 - 1.2,
+            -3.4,
+            -5.0,
+            2.8,
+            intensity
+          );
         }
+
+        const doorRLShear =
+          (isLateralMode && (doorRearSideDmgL > 0.18 || liveSideCrushCm > 18)) ||
+          (this.targetSpeedKmh >= 95 && (doorRearSideDmgL > 0.16 || this.peakG > 68)) ||
+          doorRearSideDmgL > 0.30 ||
+          (this.impactType === 'pillars' && doorRearSideDmgL > 0.24) ||
+          (this.impactType === 'ramp' && rolledOver && this.maxRollDeg > 145);
+        if (!isAirborneRamp && !this.brokenGroups.has('door_RL_hinge') && impactAge > 0.20 && doorRLShear) {
+          this.triggerBreakGroup(
+            'door_RL_hinge',
+            doorRLNode.x,
+            doorRLNode.y,
+            doorRLNode.z,
+            doorRLNode.vx * 0.45 + (isLateralMode ? 4.0 : 3.2) * intensity,
+            2.2 * intensity,
+            doorRLNode.vz * 0.45 - 1.6,
+            3.1,
+            4.9,
+            -2.6,
+            intensity
+          );
+        }
+
+        const doorRRShear =
+          (isLateralMode && (doorRearSideDmgR > 0.28 || liveSideCrushCm > 42)) ||
+          (this.targetSpeedKmh >= 105 && (doorRearSideDmgR > 0.18 || this.peakG > 76)) ||
+          doorRearSideDmgR > 0.32 ||
+          (this.impactType === 'pillars' && doorRearSideDmgR > 0.26) ||
+          (this.impactType === 'ramp' && rolledOver && this.maxRollDeg > 180);
+        if (!isAirborneRamp && !this.brokenGroups.has('door_RR_hinge') && impactAge > 0.23 && doorRRShear) {
+          this.triggerBreakGroup(
+            'door_RR_hinge',
+            doorRRNode.x,
+            doorRRNode.y,
+            doorRRNode.z,
+            doorRRNode.vx * 0.45 - 3.3 * intensity,
+            2.2 * intensity,
+            doorRRNode.vz * 0.45 - 1.6,
+            -3.1,
+            -4.7,
+            2.6,
+            intensity
+          );
+        }
+
         if (!isAirborneRamp && !this.brokenGroups.has('trunk_hinge') && impactAge > 0.35 && this.impactType === 'ramp' && rolledOver && this.maxRollDeg > 210 && nRearC.damage > 0.32) {
           this.triggerBreakGroup('trunk_hinge', nRearC.x, nRearC.y + 0.15, nRearC.z, nRearC.vx * 0.4 + 2.0, 2.8 * intensity, nRearC.vz * 0.4 - 2.2, 4.2, -3.5, 2.6, intensity);
         }
@@ -5300,24 +5414,16 @@ export class SoftBodyCarPhysics {
         stepHinge(this.hingedPanels.trunk, clamp(0.24 + (rolledOver ? 0.45 : 0.12), 0.20, 0.85), 1.10, 16, 3.4, Math.abs(rollKick) * 0.6);
 
         // Per-Pane Shattering Glass Evaluation (windshield, side windows, rear glass — never in mid-air on ramp!)
-        const nAPillarL = this.getNode(2, 5, 3);
-        const nAPillarR = this.getNode(2, 5, 1);
         const nFireC = this.getNode(0, 4, 2);
         const nRearRoof = this.getNode(2, 7, 2);
         const wsStress = nFireC.damage * 0.65 + nRoofC.damage * 0.85 + Math.max(0, noseCrush - 0.34) * 1.1;
         if (!isAirborneRamp && !this.glassBroken.windshield && impactAge > 0.042 && (wsStress > 0.56 || roofDmg > 0.24)) {
           this.shatterGlassPane('windshield', nRoofC.x, nRoofC.y - 0.14, nRoofC.z + 0.36, nRoofC.vx * 0.4, nRoofC.vy * 0.3 + 2.2, nRoofC.vz * 0.3 + 1.8, intensity);
         }
-        const doorSideDmgL = Math.max(
-          doorLNode.damage,
-          this.getNode(1, 5, 4).damage,
-          this.getNode(1, 6, 4).damage,
-          this.getNode(0, 5, 4).damage
-        );
         if (!isAirborneRamp && !this.glassBroken.doorGlassL && impactAge > 0.045 && (doorSideDmgL > (isLateralMode ? 0.16 : 0.28) || nAPillarL.damage > 0.24 || (rolledOver && this.maxRollDeg > 95) || this.brokenGroups.has('door_L_hinge'))) {
           this.shatterGlassPane('doorGlassL', doorLNode.x + 0.12, doorLNode.y + 0.22, doorLNode.z, doorLNode.vx * 0.35 + (isLateralMode ? -2.2 : 2.8), 2.2, doorLNode.vz * 0.35, intensity);
         }
-        if (!isAirborneRamp && !this.glassBroken.doorGlassR && impactAge > 0.058 && (doorRNode.damage > 0.28 || nAPillarR.damage > 0.26 || (rolledOver && this.maxRollDeg > 135) || this.brokenGroups.has('door_R_hinge'))) {
+        if (!isAirborneRamp && !this.glassBroken.doorGlassR && impactAge > 0.058 && (doorSideDmgR > 0.28 || nAPillarR.damage > 0.26 || (rolledOver && this.maxRollDeg > 135) || this.brokenGroups.has('door_R_hinge'))) {
           this.shatterGlassPane('doorGlassR', doorRNode.x - 0.12, doorRNode.y + 0.22, doorRNode.z, doorRNode.vx * 0.35 - 2.8, 2.2, doorRNode.vz * 0.35, intensity);
         }
         if (!isAirborneRamp && !this.glassBroken.rearGlass && impactAge > 0.075 && (nRearRoof.damage > 0.28 || (rolledOver && this.maxRollDeg > 150) || nRearC.damage > 0.45)) {

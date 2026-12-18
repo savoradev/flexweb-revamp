@@ -21,6 +21,8 @@ export type PanelKind =
   | 'body'
   | 'doorL'
   | 'doorR'
+  | 'doorRL'
+  | 'doorRR'
   | 'doorGlassL'
   | 'doorGlassR'
   | 'windshield'
@@ -525,12 +527,14 @@ function classifyPanel(nodeName: string, variant: GltfCarVariant, centerX = 0): 
     }
     if (/^inmx7m60i_doorfl$/.test(nodeName)) return 'doorL';
     if (/^inmx7m60i_doorfr$/.test(nodeName)) return 'doorR';
+    if (/^inmx7m60i_doorrl$/.test(nodeName)) return 'doorRL';
+    if (/^inmx7m60i_doorrr$/.test(nodeName)) return 'doorRR';
     if (/^inmx7m60i_windscreen$/.test(nodeName)) return 'windshield';
     if (/^inmx7m60i_(window_lm|window_rm)$/.test(nodeName)) return 'rearGlass';
     if (/^inmx7m60i_misc_a$/.test(nodeName)) return 'roof';
     if (/^inmx7m60i_(tailgate|tailgatelights|gateglass)$/.test(nodeName)) return 'trunk';
     if (/^inmx7m60i_r_bump1$/.test(nodeName)) return 'bumperR';
-    if (/^inmx7m60i_(bodyshell|chassis|body2|tubs|doorrl|doorrr)/.test(nodeName)) return 'body';
+    if (/^inmx7m60i_(bodyshell|chassis|body2|tubs)/.test(nodeName)) return 'body';
     // Note: inmx7m60i_engineblock(.001) in this GLB are rear exhaust tips at z ~ -2.15m!
     if (
       /^inmx7m60i_(engineblock|exhaust|ltaillight|rtaillight|ltailglass|rtailglass|subframe_R|hub_R|shock_R|spring_R|lowerarm_R|upperarm_R|tierod_R|halfshaft_R|swaybar_R|diff$|driveshaft$|heatshield|fueltank)/.test(
@@ -583,7 +587,7 @@ function classifyPanel(nodeName: string, variant: GltfCarVariant, centerX = 0): 
   return 'interior';
 }
 
-type AttachmentRole = 'wheelSpin' | 'wheelCaliper' | 'wheelBrakeAssembly' | 'doorL' | 'doorR' | 'steer' | 'body';
+type AttachmentRole = 'wheelSpin' | 'wheelCaliper' | 'wheelBrakeAssembly' | 'doorL' | 'doorR' | 'doorRL' | 'doorRR' | 'steer' | 'body';
 
 function classifyAttachmentRole(nodeName: string, variant: GltfCarVariant): AttachmentRole {
   if (variant === 'f82') {
@@ -598,6 +602,8 @@ function classifyAttachmentRole(nodeName: string, variant: GltfCarVariant): Atta
     if (/^(m_m_tire_f|inmx7m60i_wheel)(\.?\d+)?$/.test(nodeName)) return 'wheelSpin';
     if (/^inmx7m60i_doorfl$/.test(nodeName)) return 'doorL';
     if (/^inmx7m60i_doorfr$/.test(nodeName)) return 'doorR';
+    if (/^inmx7m60i_doorrl$/.test(nodeName)) return 'doorRL';
+    if (/^inmx7m60i_doorrr$/.test(nodeName)) return 'doorRR';
     if (/^inmx7m60i_steeringwheel$/.test(nodeName)) return 'steer';
     return 'body';
   }
@@ -1056,6 +1062,8 @@ export async function loadAdaptedGltfBMW(
   const normBodyBox = new THREE.Box3();
   let doorLBox = new THREE.Box3();
   let doorRBox = new THREE.Box3();
+  let doorRLBox = new THREE.Box3();
+  let doorRRBox = new THREE.Box3();
   const frontLightBox = new THREE.Box3();
   const rearLightBox = new THREE.Box3();
 
@@ -1068,6 +1076,8 @@ export async function loadAdaptedGltfBMW(
     const rolePre = classifyAttachmentRole(child.name, variant);
     if (rolePre === 'doorL') doorLBox.union(tmpBox);
     if (rolePre === 'doorR') doorRBox.union(tmpBox);
+    if (rolePre === 'doorRL') doorRLBox.union(tmpBox);
+    if (rolePre === 'doorRR') doorRRBox.union(tmpBox);
     if (/headlight/i.test(child.name)) frontLightBox.union(tmpBox);
     if (/^(M4_2024_taillight|ARm4_taillight|inmx7m60i_[lr]taillight)/i.test(child.name)) {
       rearLightBox.union(tmpBox);
@@ -1111,6 +1121,30 @@ export async function loadAdaptedGltfBMW(
   rightDoorPivot.name = 'GLTF_Door_Pivot_R';
   rightDoorPivot.position.set(doorRX, doorRY, doorRZ);
   bodyAssembly.add(rightDoorPivot);
+
+  let leftRearDoorPivot: THREE.Group | null = null;
+  if (!doorRLBox.isEmpty()) {
+    leftRearDoorPivot = new THREE.Group();
+    leftRearDoorPivot.name = 'GLTF_Door_Pivot_RL';
+    leftRearDoorPivot.position.set(
+      doorRLBox.max.x - 0.06,
+      (doorRLBox.min.y + doorRLBox.max.y) * 0.5,
+      doorRLBox.max.z - 0.04
+    );
+    bodyAssembly.add(leftRearDoorPivot);
+  }
+
+  let rightRearDoorPivot: THREE.Group | null = null;
+  if (!doorRRBox.isEmpty()) {
+    rightRearDoorPivot = new THREE.Group();
+    rightRearDoorPivot.name = 'GLTF_Door_Pivot_RR';
+    rightRearDoorPivot.position.set(
+      doorRRBox.min.x + 0.06,
+      (doorRRBox.min.y + doorRRBox.max.y) * 0.5,
+      doorRRBox.max.z - 0.04
+    );
+    bodyAssembly.add(rightRearDoorPivot);
+  }
 
   const cabinGroup = new THREE.Group();
   cabinGroup.name = 'GLTF_Anchor_cabin';
@@ -1386,6 +1420,10 @@ export async function loadAdaptedGltfBMW(
     } else if (role === 'doorR') {
       const doorPanelKind: PanelKind = panel === 'doorGlassR' ? 'doorGlassR' : 'doorR';
       addBakedDeformablePart(part, rightDoorPivot, doorPanelKind, name);
+    } else if (role === 'doorRL' && leftRearDoorPivot) {
+      addBakedDeformablePart(part, leftRearDoorPivot, 'doorRL', name);
+    } else if (role === 'doorRR' && rightRearDoorPivot) {
+      addBakedDeformablePart(part, rightRearDoorPivot, 'doorRR', name);
     } else {
       addBakedDeformablePart(part, deformableGroup, panel, name);
     }
@@ -1448,8 +1486,8 @@ export async function loadAdaptedGltfBMW(
     deformableMeshes,
     rigidAnchors,
     wheels,
-    leftDoorPivots: [leftDoorPivot],
-    rightDoorPivots: [rightDoorPivot],
+    leftDoorPivots: leftRearDoorPivot ? [leftDoorPivot, leftRearDoorPivot] : [leftDoorPivot],
+    rightDoorPivots: rightRearDoorPivot ? [rightDoorPivot, rightRearDoorPivot] : [rightDoorPivot],
     steeringWheel,
     airbags,
     hazardLights,
