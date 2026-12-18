@@ -6,11 +6,15 @@ import {
   ChevronDown,
   ChevronUp,
   DoorOpen,
+  Eye,
+  EyeOff,
   Flame,
   Gamepad2,
   Gauge,
   Grid,
   Lightbulb,
+  Maximize2,
+  Minimize2,
   Palette,
   Plus,
   RotateCcw,
@@ -53,6 +57,8 @@ type DockTab = 'crash' | 'exterior' | 'camera' | 'actions';
 interface ShowroomHUDProps {
   state: ShowroomState;
   dockOpen: boolean;
+  guiHidden: boolean;
+  isFullscreen: boolean;
   modelLoading: boolean;
   crashSpeedKmh: number;
   impactType: ImpactType;
@@ -64,6 +70,8 @@ interface ShowroomHUDProps {
   vehicles: SpawnedVehicleInfo[];
   activeDrivingControls: DrivingControls;
   onToggleDock: () => void;
+  onToggleGuiHidden: () => void;
+  onToggleFullscreen: () => void;
   onChangeCarModel: (carModel: CarModelId) => void;
   onSpawnVehicle: (carModel: CarModelId) => void;
   onSelectVehicle: (id: string) => void;
@@ -92,6 +100,8 @@ interface ShowroomHUDProps {
 export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   state,
   dockOpen,
+  guiHidden,
+  isFullscreen,
   modelLoading,
   crashSpeedKmh,
   impactType,
@@ -103,6 +113,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   vehicles,
   activeDrivingControls,
   onToggleDock,
+  onToggleGuiHidden,
+  onToggleFullscreen,
   onChangeCarModel,
   onSpawnVehicle,
   onSelectVehicle,
@@ -161,6 +173,47 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
         telemetry.sideCrushCm > 8 ||
         telemetry.maxRollDeg > 18 ||
         telemetry.peakG > 8));
+
+  if (guiHidden) {
+    return (
+      <div className="pointer-events-none fixed inset-0 z-10 flex items-start justify-end p-4 sm:p-6">
+        <div
+          className={`pointer-events-auto flex items-center gap-1.5 rounded-xl border px-2 py-1.5 shadow-sm opacity-45 transition-opacity duration-200 hover:opacity-100 focus-within:opacity-100 ${dockBg}`}
+          role="group"
+          aria-label="GUI visibility and fullscreen controls"
+        >
+          <button
+            type="button"
+            onClick={onToggleGuiHidden}
+            aria-label="Afficher le GUI"
+            title="Afficher le GUI (U)"
+            data-testid="gui-show-btn"
+            className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer ${pillBtnIdle}`}
+          >
+            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>GUI</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            aria-pressed={isFullscreen}
+            aria-label={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+            title={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+            data-testid="fullscreen-btn"
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              isFullscreen ? pillBtnActive : pillBtnIdle
+            }`}
+          >
+            {isFullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
@@ -260,6 +313,34 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               }`}
             >
               {audioMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleGuiHidden}
+              aria-pressed={guiHidden}
+              title="Cacher le GUI (U)"
+              aria-label="Cacher le GUI"
+              data-testid="gui-hide-btn"
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${pillBtnIdle}`}
+            >
+              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              aria-pressed={isFullscreen}
+              title={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+              aria-label={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+              data-testid="fullscreen-btn"
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                isFullscreen ? pillBtnActive : pillBtnIdle
+              }`}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
             </button>
             {modelLoading && (
               <span className={`pr-1 text-[11px] font-mono whitespace-nowrap ${mutedText}`}>

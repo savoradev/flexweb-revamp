@@ -7,6 +7,7 @@ import {
   SUSPENSION_COURSE_SPEC,
   SuspensionTuning,
 } from './carConfig';
+import { VehicleFundamentalsSim } from './vehicleFundamentals';
 
 export type NodeZone =
   | 'bumper'
@@ -665,6 +666,7 @@ export class SoftBodyCarPhysics {
   private driveBackfireTimer = 0;
   private driveBackfireRemaining = 0;
   private pendingDriveAudioEvents: DriveAudioEvent[] = [];
+  private readonly vfSim = new VehicleFundamentalsSim();
 
   // Permanent Proving Ground lane offset + Live BeamNG 4-Corner Suspension Tuning!
   public laneOffsetX = 0;
@@ -2245,6 +2247,7 @@ export class SoftBodyCarPhysics {
     this.rigidTravelZ = worldZ;
     const rideHeightM = this.suspensionTuning.rideHeightCm / 100;
     this.driveHeave = rideHeightM;
+    this.vfSim.resetPose(worldX, worldZ, yawRad, 0, 0, 0, rideHeightM);
     const cosY = Math.cos(yawRad);
     const sinY = Math.sin(yawRad);
     for (const n of this.nodes) {
@@ -2412,6 +2415,15 @@ export class SoftBodyCarPhysics {
     this.phase = 'driving';
     this.driveGear = 1;
     this.driveRpm = 900;
+    this.vfSim.resetPose(
+      this.driveX,
+      this.driveZ,
+      this.driveYaw,
+      0,
+      0,
+      0,
+      this.suspensionTuning.rideHeightCm / 100
+    );
     this.updateCabinReference();
   }
 
@@ -2432,6 +2444,15 @@ export class SoftBodyCarPhysics {
       this.phase = 'driving';
       this.driveGear = 1;
       this.driveRpm = 900;
+      this.vfSim.resetPose(
+        this.driveX,
+        this.driveZ,
+        this.driveYaw,
+        0,
+        0,
+        0,
+        this.suspensionTuning.rideHeightCm / 100
+      );
     }
     // Wake up from settled phase if driver tries to limp the car forward (ONLY if engine AND at least 1 rear drive wheel survived!)
     const hasRearDriveWheel = !this.isWheelDetached(2) || !this.isWheelDetached(3);
@@ -2683,346 +2704,97 @@ export class SoftBodyCarPhysics {
 
   private stepFreeDrive(dt: number, wallZ: number): boolean {
     const ctrl = this.drivingControls;
-    const mass = 1725;
-    const Iz = 2920; // BMW M4 G82 yaw moment of inertia (kg*m^2)
-    const g = 9.81;
-    const L = BMW_DIMS.wheelbase; // 2.857 m
-    const Lf = 1.371; // 52% front static weight distribution
-    const Lr = L - Lf; // 1.486 m
-    const hCg = 0.49;
-    const gearRatios = [4.714, 3.143, 2.106, 1.667, 1.285, 1.0, 0.839, 0.667];
-    const finalDrive = 3.154;
-    const wheelR = BMW_DIMS.rearWheelRadius;
-    const maxFwdSpeed = 84.8; // ~305 km/h unlocked Autobahn / M Driver's spec
-    const maxRevSpeed = -14.5; // ~-52 km/h
+    const sampleGround = this.enableWorldObstacles
+      ? (wx: number, wz: number) => sampleWorldGroundHeight(wx, wz)
+      : () => 0;
 
-    // Pacejka simplified lateral magic formula (smooth peak grip around ~9 deg slip, progressive tail breakaway)
-    const pacejkaLat = (slipRad: number, stiffnessB: number, shapeC: number, peakD: number): number => {
-      const ba = stiffnessB * slipRad;
-      return peakD * Math.sin(shapeC * Math.atan(ba - 0.35 * (ba - Math.atan(ba))));
-    };
+    // Step the complete Vehicle Fundamentals 4-wheel physics engine
+    const vf = this.vfSim.step(dt, ctrl, this.suspensionTuning, sampleGround, 210, -160, 240);
 
-    const substeps = Math.max(2, Math.min(10, Math.ceil(dt * 120)));
-    const h = dt / substeps;
+    // Sync planar + suspension body state from Vehicle Fundamentals
+    this.driveX = vf.x;
+    this.driveZ = vf.z;
+    this.driveVx = vf.vx;
+    this.driveVz = vf.vz;
+    this.driveYaw = vf.yaw;
+    this.driveYawRate = vf.yawRate;
+    this.drivePitch = vf.pitch;
+    this.driveRoll = vf.roll;
+    this.driveHeave = vf.heave;
+    this.driveHeaveVel = vf.heaveVel;
+    this.driveSteerRad = vf.steerRad;
+    this.drivePrevFwdSpeed = vf.speedForward;
+    this.driveRpm = vf.rpm;
+    this.driveGear = vf.gear;
+    this.driveIsReversing = vf.isReversing;
+    this.driveIsBraking = vf.isBraking;
+    this.driveAbsActive = vf.absActive;
+    this.driveTcsActive = vf.tcsActive;
+    this.driveTireSlip = vf.tireSlip;
+    this.driveRearWheelSpin = vf.rearWheelSpin;
+    this.driveDriftAngleDeg = vf.driftAngleDeg;
+    this.driveLongG = vf.longG;
+    this.driveLatG = vf.latG;
 
-    let vFwd = this.driveVx * Math.sin(this.driveYaw) + this.driveVz * Math.cos(this.driveYaw);
-    let vLat = this.driveVx * Math.cos(this.driveYaw) - this.driveVz * Math.sin(this.driveYaw);
-    let lastLongAccel = 0;
-    let lastLatAccel = 0;
-    let peakTireSlip = 0;
-    let peakRearSpin = 0;
-    let absFlag = false;
-    let tcsFlag = false;
-
-    for (let s = 0; s < substeps; s++) {
-      const speedAbs = Math.abs(vFwd);
-
-      // 1. Crisp speed-sensitive sport steering + natural return-to-center stability
-      const steerHoldRate = Math.abs(ctrl.steer) > 0.05 ? 6.5 : 10.5;
-      this.driveSteerSmoothed += (ctrl.steer - this.driveSteerSmoothed) * (1 - Math.exp(-steerHoldRate * h));
-      const shapedSteer =
-        Math.sign(this.driveSteerSmoothed) *
-        (0.55 * Math.abs(this.driveSteerSmoothed) + 0.45 * this.driveSteerSmoothed * this.driveSteerSmoothed);
-
-      // Speed-sensitive max steering angle: crisp parking turn-in -> rock-solid highway precision
-      const maxSteer = clamp(0.50 / (1 + 0.0022 * speedAbs * speedAbs + 0.020 * speedAbs), 0.055, 0.50);
-      const slipAngleBody = speedAbs > 3.5 ? Math.atan2(vLat, Math.max(3.5, vFwd)) : 0;
-      const counterAssist =
-        vFwd > 5.0 && Math.abs(slipAngleBody) > 0.14
-          ? clamp(-slipAngleBody * 0.48, -0.24, 0.24) * (1 - 0.55 * Math.abs(ctrl.steer))
-          : 0;
-      const targetSteerRad = clamp(shapedSteer * maxSteer + counterAssist, -0.52, 0.52);
-      const rackRate = Math.abs(ctrl.steer) > 0.05 ? 8.2 : 11.5;
-      this.driveSteerRad += clamp(targetSteerRad - this.driveSteerRad, -rackRate * h, rackRate * h);
-
-      // 2. Dynamic Longitudinal Weight Transfer (squat on launch, dive on braking)
-      const FzFront = clamp(mass * g * (Lr / L) - mass * lastLongAccel * (hCg / L), 2400, 14800);
-      const FzRear = clamp(mass * g * (Lf / L) + mass * lastLongAccel * (hCg / L), 2400, 14800);
-
-      // 3. Responsive Twin-Turbo Engine Force through ZF 8-speed gear ratios with active Sport Traction Control
-      const activeGear = clamp(this.driveGear <= 0 ? 1 : this.driveGear, 1, 8);
-      const engineTorque = this.sampleS58TorqueNm(this.driveRpm);
-      const boostFactor = clamp(0.84 + Math.max(0, this.driveBoostBar) * 0.16, 0.82, 1.12);
-      const shiftCutMult = this.driveShiftCutTimer > 0 ? 0.22 : 1.0;
-      const rawDriveForce =
-        ((engineTorque * boostFactor * gearRatios[activeGear - 1] * finalDrive * 0.90) / wheelR) *
-        ctrl.throttle *
-        shiftCutMult;
-
-      let FxDrive = 0;
-      let FxBrake = 0;
-      this.driveIsBraking = false;
-      this.driveIsReversing = false;
-
-      // High-traction AWD/Sport-Diff launch grip: crisp, planted acceleration with ZERO unintended burnout or tire marks!
-      const totalLaunchGripCap = mass * g * 1.14;
-
-      let rearSpinNow = 0;
-      if (ctrl.throttle > 0.02) {
-        if (vFwd < -0.45) {
-          // Braking cleanly out of reverse
-          FxBrake = 22_000 * ctrl.throttle;
-          this.driveIsBraking = true;
-        } else if (ctrl.handbrake && speedAbs < 1.5) {
-          // Intentional stationary burnout when holding Handbrake + Gas
-          rearSpinNow = clamp(ctrl.throttle * 0.95, 0, 1);
-          FxDrive = 0;
-        } else {
-          // Active traction control modulates torque cleanly to max road grip -> crisp acceleration, zero wheelspin skid!
-          if (rawDriveForce > totalLaunchGripCap * 1.02) {
-            tcsFlag = true;
-          }
-          FxDrive = Math.min(rawDriveForce, totalLaunchGripCap);
-          rearSpinNow = 0;
-        }
-      }
-
-      if (ctrl.brake > 0.02) {
-        if (vFwd > 0.35) {
-          // Carbon-ceramic brakes (~1.25 G peak deceleration with smooth ABS modulation)
-          const brakeDemand = 21_800 * ctrl.brake;
-          const absCap = mass * g * 1.25;
-          if (brakeDemand > absCap * 0.95 && speedAbs > 18) {
-            absFlag = true;
-          }
-          FxBrake -= Math.min(brakeDemand, absCap);
-          this.driveIsBraking = true;
-        } else {
-          this.driveIsReversing = true;
-          const revFrac = clamp(-vFwd / -maxRevSpeed, 0, 1);
-          FxDrive -= 10_200 * (1 - revFrac * 0.82) * ctrl.brake;
-        }
-      }
-
-      if (ctrl.handbrake) {
-        this.driveIsBraking = true;
-        if (Math.abs(vFwd) > 0.15) {
-          FxBrake -= Math.sign(vFwd) * FzRear * 0.88;
-        }
-      }
-
-      // Aerodynamic drag + smooth rolling resistance
-      const FxAero = -0.42 * vFwd * Math.abs(vFwd);
-      const FxRoll = Math.abs(vFwd) > 0.04 ? -Math.sign(vFwd) * (220 + 14 * Math.abs(vFwd)) : 0;
-
-      // 4. Planted Pacejka Front & Rear Lateral Tire Forces (Crisp grip in normal turns, clean handbrake drifts on demand!)
-      let FyFront = 0;
-      let FyRear = 0;
-      let slipIntensity = rearSpinNow * 0.85;
-
-      if (speedAbs < 2.5 && !ctrl.handbrake) {
-        // Ultra-clean kinematic low-speed Ackermann maneuverability + direct longitudinal acceleration
-        const FxNet = FxDrive + FxBrake + FxAero + FxRoll;
-        lastLongAccel = FxNet / mass;
-        vFwd += lastLongAccel * h;
-        const kinYaw = Math.abs(vFwd) > 0.05 ? (vFwd / L) * Math.tan(this.driveSteerRad) : 0;
-        this.driveYawRate += (kinYaw - this.driveYawRate) * (1 - Math.exp(-18 * h));
-        lastLatAccel = vFwd * this.driveYawRate;
-        vLat *= Math.exp(-18 * h);
-      } else {
-        const vLongEff = Math.max(3.0, speedAbs);
-        const dirSign = vFwd >= 0 ? 1 : -1;
-        const vLatF = vLat + this.driveYawRate * Lf;
-        const vLatR = vLat - this.driveYawRate * Lr;
-
-        const alphaF = Math.atan2(vLatF, vLongEff) - dirSign * this.driveSteerRad;
-        const alphaR = Math.atan2(vLatR, vLongEff);
-
-        // High-grip sport-street tires: planted front bite + stable rear axle (zero snap-oversteer under normal gas/turns!)
-        const muFront = 1.42;
-        FyFront = -FzFront * pacejkaLat(alphaF, 10.2, 1.38, muFront);
-
-        // Rear lateral grip stays 100% planted during normal acceleration & turning; handbrake releases rear for drifts!
-        const handbrakeCut = ctrl.handbrake ? 0.74 : 0;
-        const rearGripScale = clamp(1 - handbrakeCut, 0.24, 1.0);
-        const muRear = 1.50 * rearGripScale;
-        FyRear = -FzRear * pacejkaLat(alphaR, 10.6, 1.40, muRear);
-
-        // Tire screech / skid metric ONLY triggers on genuine heavy sliding (>14 deg slip) or active handbrake drift!
-        const slipF = clamp((Math.abs(alphaF) - 0.26) / 0.28, 0, 1);
-        const slipR = clamp((Math.abs(alphaR) - 0.24) / 0.26, 0, 1);
-        const hbSlip = ctrl.handbrake && speedAbs > 3.5 ? clamp(speedAbs / 12, 0.45, 1) : 0;
-        const absSlip = absFlag && speedAbs > 20 ? 0.35 : 0;
-        slipIntensity = clamp(Math.max(slipF * 0.70, slipR, rearSpinNow * 0.90, hbSlip, absSlip), 0, 1);
-
-        // Total forces in rotating car body frame
-        const sinSteer = Math.sin(this.driveSteerRad);
-        const cosSteer = Math.cos(this.driveSteerRad);
-        const FxNet = FxDrive + FxBrake + FxAero + FxRoll - FyFront * sinSteer * 0.22;
-        const FyNet = FyFront * cosSteer + FyRear;
-
-        const dvFwd = FxNet / mass + this.driveYawRate * vLat;
-        const dvLat = FyNet / mass - this.driveYawRate * vFwd;
-
-        vFwd += dvFwd * h;
-        vLat += dvLat * h;
-
-        // Crisp natural yaw stability & ESC damping -> car goes exactly where you steer with zero floaty drift!
-        const driftRad = Math.atan2(vLat, Math.max(2.5, Math.abs(vFwd)));
-        let yawTorque = Lf * FyFront * cosSteer - Lr * FyRear;
-        // Strong natural tire caster / self-aligning yaw damping
-        yawTorque -= this.driveYawRate * (620 + 26 * speedAbs);
-        if (!ctrl.handbrake && Math.abs(driftRad) > 0.14 && vFwd > 4) {
-          // Electronic Stability Control keeps normal high-speed turns razor-sharp and planted
-          yawTorque -= Math.sign(this.driveYawRate) * (Math.abs(driftRad) - 0.14) * 5200;
-          vLat *= Math.exp(-3.2 * h);
-        } else if (Math.abs(driftRad) > 0.65 && vFwd > 5) {
-          // Catch extreme 360 spinouts during handbrake drifts
-          yawTorque -= Math.sign(this.driveYawRate) * (Math.abs(driftRad) - 0.65) * 8500;
-        }
-        this.driveYawRate += (yawTorque / Iz) * h;
-        this.driveYawRate = clamp(this.driveYawRate, -3.0, 3.0);
-
-        lastLongAccel = FxNet / mass;
-        lastLatAccel = FyNet / mass;
-      }
-
-      // Smooth dead-stop stiction when pedals released at crawl speed
-      if (ctrl.throttle < 0.02 && ctrl.brake < 0.02 && Math.abs(vFwd) < 0.14 && Math.abs(vLat) < 0.14) {
-        vFwd = 0;
-        vLat = 0;
-        this.driveYawRate = 0;
-      }
-
-      vFwd = clamp(vFwd, maxRevSpeed, maxFwdSpeed);
-      vLat = clamp(vLat, -32, 32);
-      if (vFwd < -0.15) this.driveIsReversing = true;
-
-      this.driveYaw += this.driveYawRate * h;
-
-      const nfx = Math.sin(this.driveYaw);
-      const nfz = Math.cos(this.driveYaw);
-      const nlx = Math.cos(this.driveYaw);
-      const nlz = -Math.sin(this.driveYaw);
-
-      this.driveVx = nfx * vFwd + nlx * vLat;
-      this.driveVz = nfz * vFwd + nlz * vLat;
-
-      // Wide 420m x 400m Grid Map proving-ground free-drive bounds
-      const nextX = this.driveX + this.driveVx * h;
-      const nextZ = this.driveZ + this.driveVz * h;
-      if (Math.abs(nextX) > 210) {
-        this.driveX = clamp(nextX, -210, 210);
-        this.driveVx *= -0.25;
-        vFwd = this.driveVx * nfx + this.driveVz * nfz;
-        vLat = this.driveVx * nlx + this.driveVz * nlz;
-      } else {
-        this.driveX = nextX;
-      }
-      if (nextZ < -160 || nextZ > 240) {
-        this.driveZ = clamp(nextZ, -160, 240);
-        this.driveVz *= -0.25;
-        vFwd = this.driveVx * nfx + this.driveVz * nfz;
-        vLat = this.driveVx * nlx + this.driveVz * nlz;
-      } else {
-        this.driveZ = nextZ;
-      }
-
-      // 5. True 4-Corner BeamNG Spring-Damper Chassis Suspension (Ride Height, Springs, Bump/Rebound, Sway Bar + Live Road Articulation!)
-      const susp = this.suspensionTuning;
-      const rideHeightM = susp.rideHeightCm / 100;
-      const trackAddM = susp.trackWidthCm / 100;
-      const fTrack = BMW_DIMS.frontTrackHalf + trackAddM;
-      const rTrack = BMW_DIMS.rearTrackHalf + trackAddM;
-
-      // Sample live world elevation under all 4 tires (FL=0, FR=1, RL=2, RR=3)
-      const gFL = this.enableWorldObstacles
-        ? sampleWorldGroundHeight(this.driveX + nlx * fTrack + nfx * BMW_DIMS.frontAxleZ, this.driveZ + nlz * fTrack + nfz * BMW_DIMS.frontAxleZ)
-        : 0;
-      const gFR = this.enableWorldObstacles
-        ? sampleWorldGroundHeight(this.driveX - nlx * fTrack + nfx * BMW_DIMS.frontAxleZ, this.driveZ - nlz * fTrack + nfz * BMW_DIMS.frontAxleZ)
-        : 0;
-      const gRL = this.enableWorldObstacles
-        ? sampleWorldGroundHeight(this.driveX + nlx * rTrack + nfx * BMW_DIMS.rearAxleZ, this.driveZ + nlz * rTrack + nfz * BMW_DIMS.rearAxleZ)
-        : 0;
-      const gRR = this.enableWorldObstacles
-        ? sampleWorldGroundHeight(this.driveX - nlx * rTrack + nfx * BMW_DIMS.rearAxleZ, this.driveZ - nlz * rTrack + nfz * BMW_DIMS.rearAxleZ)
-        : 0;
-
-      const curG: [number, number, number, number] = [gFL, gFR, gRL, gRR];
-      const riseRates: [number, number, number, number] = [0, 0, 0, 0];
-      for (let c = 0; c < 4; c++) {
-        const riseRate = (curG[c] - this.prevWheelGroundY[c]) / Math.max(1e-4, h);
-        riseRates[c] = clamp(riseRate, -4.5, 5.5);
-        if (riseRate > 0.55) {
-          const thump = clamp((riseRate - 0.4) * 0.28, 0.12, 1.0);
-          if (thump > this.pendingSuspensionThump) {
-            this.pendingSuspensionThump = thump;
-          }
-        }
-        this.prevWheelGroundY[c] = curG[c];
-        this.wheelGroundY[c] = curG[c];
-      }
-
-      const avgGroundY = 0.25 * (gFL + gFR + gRL + gRR);
-      const frontGroundY = 0.5 * (gFL + gFR);
-      const rearGroundY = 0.5 * (gRL + gRR);
-      const leftGroundY = 0.5 * (gFL + gRL);
-      const rightGroundY = 0.5 * (gFR + gRR);
-
-      const avgRoadVel = 0.25 * (riseRates[0] + riseRates[1] + riseRates[2] + riseRates[3]);
-      const pitchRoadVel = clamp((0.5 * (riseRates[2] + riseRates[3]) - 0.5 * (riseRates[0] + riseRates[1])) / L, -3.5, 3.5);
-      const rollRoadVel = clamp((0.5 * (riseRates[0] + riseRates[2]) - 0.5 * (riseRates[1] + riseRates[3])) / Math.max(1.2, fTrack + rTrack), -4.0, 4.0);
-
-      const roadPitch = clamp(Math.atan2(rearGroundY - frontGroundY, L), -0.24, 0.24);
-      const roadRoll = clamp(Math.atan2(leftGroundY - rightGroundY, Math.max(1.2, fTrack + rTrack)), -0.26, 0.26);
-
-      const springScale = clamp(susp.springStiffness, 0.35, 2.4);
-      const swayScale = clamp(susp.swayBarStiffness, 0, 2.2);
-      const swayRollFactor = 1 / (0.42 + 0.58 * swayScale);
-      const pitchStiffFactor = 1 / (0.48 + 0.52 * springScale);
-
-      const shiftKickPitch = this.driveShiftCutTimer > 0 ? 0.008 : 0;
-      const accelPitch = clamp(-lastLongAccel * 0.0036 * pitchStiffFactor + shiftKickPitch, -0.075, 0.085);
-      const cornerRoll = clamp(-lastLatAccel * 0.0044 * swayRollFactor, -0.14, 0.14);
-      const accelHeave = clamp(-Math.abs(lastLongAccel) * 0.0014 * pitchStiffFactor, -0.032, 0.02);
-
-      const targetPitch = clamp(roadPitch + accelPitch, -0.26, 0.26);
-      const targetRoll = clamp(roadRoll * (0.68 + 0.26 * swayScale) + cornerRoll, -0.28, 0.28);
-      const targetHeave = clamp(avgGroundY + rideHeightM + accelHeave, -0.09, 0.65);
-
-      // Independent Bump vs Rebound damping (authentic BeamNG coilover compression/extension asymmetry + road bump impulse!)
-      const kSus = 185 * springScale;
-      const kRoll = kSus * (0.82 + 0.42 * swayScale);
-      const cBump = 18.5 * clamp(susp.bumpDamping, 0.2, 2.2);
-      const cRebound = 17.0 * clamp(susp.reboundDamping, 0.2, 2.2);
-
-      const cHeave = (this.driveHeaveVel - avgRoadVel) < 0 ? cBump : cRebound;
-      const cPitch = (targetPitch - this.drivePitch) * (this.drivePitchVel - pitchRoadVel) < 0 ? cBump : cRebound;
-      const cRoll = (targetRoll - this.driveRoll) * (this.driveRollVel - rollRoadVel) < 0 ? cBump * 1.05 : cRebound * 1.05;
-
-      // Positive road rise transfers real upward wheel-hop energy (even more pronounced on low-damped bouncy coilovers!)
-      const bumpKickScale = 0.55 + 0.35 / Math.max(0.35, susp.bumpDamping);
-      const heaveKick = Math.max(0, avgRoadVel) * 4.2 * bumpKickScale;
-
-      this.drivePitchVel += (kSus * (targetPitch - this.drivePitch) - cPitch * (this.drivePitchVel - pitchRoadVel * 0.55)) * h;
-      this.drivePitch = clamp(this.drivePitch + this.drivePitchVel * h, -0.28, 0.28);
-      this.driveRollVel += (kRoll * (targetRoll - this.driveRoll) - cRoll * (this.driveRollVel - rollRoadVel * 0.55)) * h;
-      this.driveRoll = clamp(this.driveRoll + this.driveRollVel * h, -0.32, 0.32);
-      this.driveHeaveVel += (kSus * (targetHeave - this.driveHeave) + heaveKick - cHeave * (this.driveHeaveVel - avgRoadVel * 0.45)) * h;
-      this.driveHeave = clamp(this.driveHeave + this.driveHeaveVel * h, -0.12, 0.72);
-
-      // Live per-corner suspension compression (meters) for wheel arch clearance & bump-stop feel
-      this.wheelCompression[0] = gFL - (this.driveHeave - rideHeightM - this.drivePitch * Lf + this.driveRoll * fTrack);
-      this.wheelCompression[1] = gFR - (this.driveHeave - rideHeightM - this.drivePitch * Lf - this.driveRoll * fTrack);
-      this.wheelCompression[2] = gRL - (this.driveHeave - rideHeightM + this.drivePitch * Lr + this.driveRoll * rTrack);
-      this.wheelCompression[3] = gRR - (this.driveHeave - rideHeightM + this.drivePitch * Lr - this.driveRoll * rTrack);
-
-      if (slipIntensity > peakTireSlip) peakTireSlip = slipIntensity;
-      if (rearSpinNow > peakRearSpin) peakRearSpin = rearSpinNow;
+    for (let c = 0; c < 4; c++) {
+      this.wheelCompression[c] = vf.wheelCompression[c];
+      this.wheelGroundY[c] = vf.wheelGroundY[c];
+    }
+    if (vf.pendingSuspensionThump > this.pendingSuspensionThump) {
+      this.pendingSuspensionThump = vf.pendingSuspensionThump;
     }
 
-    // Update smooth telemetry metrics
-    this.drivePrevFwdSpeed = vFwd;
-    this.driveLongG += (lastLongAccel / g - this.driveLongG) * (1 - Math.exp(-14 * dt));
-    this.driveLatG += (lastLatAccel / g - this.driveLatG) * (1 - Math.exp(-14 * dt));
-    this.driveTireSlip += (peakTireSlip - this.driveTireSlip) * (1 - Math.exp(-16 * dt));
-    this.driveRearWheelSpin += (peakRearSpin - this.driveRearWheelSpin) * (1 - Math.exp(-16 * dt));
-    this.driveAbsActive = absFlag;
-    this.driveTcsActive = tcsFlag;
-    const totalSpeed = Math.hypot(this.driveVx, this.driveVz);
-    this.driveDriftAngleDeg =
-      totalSpeed > 3.0 ? clamp((Math.atan2(vLat, Math.max(1.5, Math.abs(vFwd))) * 180) / Math.PI, -85, 85) : 0;
+    // Shift audio events from Vehicle Fundamentals gearbox
+    if (vf.didUpshift && ctrl.throttle > 0.35) {
+      this.pendingDriveAudioEvents.push({
+        type: 'shift_up',
+        intensity: clamp(0.45 + ctrl.throttle * 0.65, 0.4, 1.25),
+      });
+    } else if (vf.didDownshift && Math.abs(vf.speedForward) > 6) {
+      this.pendingDriveAudioEvents.push({
+        type: 'shift_down',
+        intensity: clamp(0.4 + Math.abs(vf.speedForward) / 55, 0.4, 1.15),
+      });
+    }
+
+    // S58 twin-turbo boost spool + BOV flutter & overrun exhaust burble audio events
+    const spoolPotential = clamp((this.driveRpm - 1650) / 3600, 0, 1);
+    const targetBoost =
+      ctrl.throttle > 0.08
+        ? -0.45 + ctrl.throttle * (0.45 + 1.8 * spoolPotential)
+        : -0.58;
+    const boostRate = targetBoost > this.driveBoostBar ? 5.2 : 11.5;
+    const prevBoost = this.driveBoostBar;
+    this.driveBoostBar += (targetBoost - this.driveBoostBar) * (1 - Math.exp(-boostRate * dt));
+
+    if (this.drivePrevThrottle > 0.48 && ctrl.throttle < 0.12) {
+      if (prevBoost > 0.55) {
+        this.pendingDriveAudioEvents.push({
+          type: 'bov',
+          intensity: clamp(prevBoost / 1.5, 0.35, 1.3),
+        });
+      }
+      if (this.driveRpm > 3200) {
+        this.driveBackfireRemaining = 2 + Math.floor((this.driveRpm - 3200) / 1400);
+        this.driveBackfireTimer = 0.09;
+      }
+    }
+    if (this.driveBackfireRemaining > 0) {
+      if (ctrl.throttle > 0.25 || this.driveRpm < 2100) {
+        this.driveBackfireRemaining = 0;
+      } else {
+        this.driveBackfireTimer -= dt;
+        if (this.driveBackfireTimer <= 0) {
+          this.driveBackfireRemaining--;
+          this.driveBackfireTimer = 0.11 + (this.driveBackfireRemaining % 2) * 0.075;
+          this.pendingDriveAudioEvents.push({
+            type: 'backfire',
+            intensity: clamp((this.driveRpm - 2200) / 4200, 0.35, 1.15),
+          });
+        }
+      }
+    }
+    this.drivePrevThrottle = ctrl.throttle;
 
     // Build orthonormal 3D basis with yaw + spring-damped squat/dive pitch + cornering roll
     const nfx = Math.sin(this.driveYaw);
@@ -3034,16 +2806,13 @@ export class SoftBodyCarPhysics {
     const cr = Math.cos(this.driveRoll);
     const sr = Math.sin(this.driveRoll);
 
-    // Local forward with pitch (positive pitch tilts nose down -> fy = -sp)
     const bFx = nfx * cp;
     const bFy = -sp;
     const bFz = nfz * cp;
 
-    // Local left (+X) with roll
     let bLx = nlx * cr;
     let bLy = sr;
     let bLz = nlz * cr;
-    // Exact Gram-Schmidt orthogonalization so basis stays strictly orthonormal at all pitch+roll combos
     const dotFL = bLx * bFx + bLy * bFy + bLz * bFz;
     bLx -= dotFL * bFx;
     bLy -= dotFL * bFy;
@@ -3053,7 +2822,6 @@ export class SoftBodyCarPhysics {
     bLy /= lLen;
     bLz /= lLen;
 
-    // Local up = F x L
     let bUx = bFy * bLz - bFz * bLy;
     let bUy = bFz * bLx - bFx * bLz;
     let bUz = bFx * bLy - bFy * bLx;
@@ -3061,6 +2829,8 @@ export class SoftBodyCarPhysics {
     bUx /= uLen;
     bUy /= uLen;
     bUz /= uLen;
+
+    const totalSpeed = Math.hypot(this.driveVx, this.driveVz);
 
     // Sync all 118 JBeam nodes cleanly to live driving pose + exact 3D linear & yaw velocities
     let hitType: ImpactType | null = null;
@@ -3076,7 +2846,6 @@ export class SoftBodyCarPhysics {
       n.y = Math.max(0.08, 0.65 + this.driveHeave + bLy * ox + bUy * oy + bFy * oz);
       n.z = this.driveZ + bLz * ox + bUz * oy + bFz * oz;
 
-      // Exact rigid-body point velocity: v_cm + omega_y x r
       const relX = n.x - this.driveX;
       const relZ = n.z - this.driveZ;
       n.vx = this.driveVx + this.driveYawRate * relZ;
@@ -3090,9 +2859,8 @@ export class SoftBodyCarPhysics {
 
     this.rigidTravelZ = this.driveZ;
     this.currentSpeedMs = totalSpeed;
-    this.prevCabinVz = vFwd;
+    this.prevCabinVz = vf.speedForward;
     this.simTime += dt;
-    this.computeDrivetrainFromSpeed(vFwd, ctrl.throttle, dt, peakRearSpin * 1650);
     this.updateCabinReference();
 
     if (hitType) {

@@ -81,6 +81,8 @@ export default function App() {
 
   const [state, setState] = useState<ShowroomState>(DEFAULT_SHOWROOM_STATE);
   const [dockOpen, setDockOpen] = useState(true);
+  const [guiHidden, setGuiHidden] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [modelLoading, setModelLoading] = useState<boolean>(
     DEFAULT_SHOWROOM_STATE.carModel === 'bmw-m4-gltf'
@@ -249,6 +251,49 @@ export default function App() {
     });
   }, []);
 
+  useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    syncFs();
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (document.fullscreenElement || doc.webkitFullscreenElement) {
+        if (document.exitFullscreen) {
+          void document.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          void doc.webkitExitFullscreen();
+        }
+      } else if (root.requestFullscreen) {
+        void root.requestFullscreen();
+      } else if (root.webkitRequestFullscreen) {
+        void root.webkitRequestFullscreen();
+      }
+    } catch {
+      // Ignore if fullscreen is blocked by browser policy
+    }
+  }, []);
+
+  const handleToggleGuiHidden = useCallback(() => {
+    setGuiHidden((prev) => !prev);
+  }, []);
+
   // Unified Keyboard + On-Screen Pedals/Arrows Driving Controls (WASD/ZQSD/Arrows + Space + Tab vehicle switch)
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const touchControlsRef = useRef<DrivingControls>({
@@ -374,6 +419,8 @@ export default function App() {
         });
       } else if (k === 'm') {
         handleToggleAudioMuted();
+      } else if (k === 'u') {
+        setGuiHidden((prev) => !prev);
       }
     };
 
@@ -499,6 +546,8 @@ export default function App() {
       <ShowroomHUD
         state={state}
         dockOpen={dockOpen}
+        guiHidden={guiHidden}
+        isFullscreen={isFullscreen}
         modelLoading={modelLoading}
         crashSpeedKmh={crashSpeedKmh}
         impactType={impactType}
@@ -510,6 +559,8 @@ export default function App() {
         vehicles={vehicles}
         activeDrivingControls={activeDrivingControls}
         onToggleDock={() => setDockOpen((v) => !v)}
+        onToggleGuiHidden={handleToggleGuiHidden}
+        onToggleFullscreen={handleToggleFullscreen}
         onChangeCarModel={handleCarModel}
         onSpawnVehicle={handleSpawnVehicle}
         onSelectVehicle={handleSelectVehicle}
