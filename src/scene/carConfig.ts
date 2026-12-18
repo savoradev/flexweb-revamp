@@ -169,6 +169,27 @@ export const IMPACT_TYPE_PRESETS: ImpactTypePreset[] = [
 
 export type CaliperId = 'm-red' | 'm-gold' | 'm-blue';
 export type StudioId = 'daylight' | 'dark' | 'midnight';
+
+export type GraphicsQualityId = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
+
+export type ResolutionScaleId = 'auto' | '0.5' | '0.75' | '1' | '1.25' | '1.5';
+
+export const GRAPHICS_QUALITY_PRESETS: ReadonlyArray<{ id: GraphicsQualityId; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'high', label: 'High' },
+  { id: 'ultra', label: 'Ultra' },
+];
+
+export const RESOLUTION_SCALE_PRESETS: ReadonlyArray<{ id: ResolutionScaleId; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: '0.5', label: '50%' },
+  { id: '0.75', label: '75%' },
+  { id: '1', label: '100%' },
+  { id: '1.25', label: '125%' },
+  { id: '1.5', label: '150%' },
+];
 export type CameraPresetId =
   | 'grid100'
   | 'chase'

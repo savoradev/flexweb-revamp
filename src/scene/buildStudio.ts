@@ -18,6 +18,7 @@ import {
 export interface StudioRig {
   group: THREE.Group;
   applyTheme: (theme: StudioTheme, scene: THREE.Scene, renderer: THREE.WebGLRenderer) => void;
+  setShadowQuality: (enabled: boolean, mapSize: number) => void;
   setImpactType: (type: ImpactType) => void;
   updateFloorRotation: (deltaAngle: number) => void;
   updateSky: (dt: number) => void;
@@ -1524,6 +1525,9 @@ export function buildAutomotiveStudio(
     transparent: true,
     opacity: 0.62,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   const mainShadowGeo = new THREE.PlaneGeometry(2.55, 5.25);
   mainShadowGeo.rotateX(-Math.PI / 2);
@@ -1720,6 +1724,9 @@ export function buildAutomotiveStudio(
   rimLight.position.set(-15, 11, 20);
   scene.add(rimLight);
 
+  let shadowsAllowed = true;
+  let currentThemeId: StudioId = 'daylight';
+
   return {
     group,
     applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
@@ -1794,7 +1801,8 @@ export function buildAutomotiveStudio(
 
       keyLight.color.set(theme.keyColor);
       keyLight.intensity = theme.keyIntensity;
-      keyLight.castShadow = !isSoftwareGl && theme.id !== 'midnight';
+      currentThemeId = theme.id;
+      keyLight.castShadow = !isSoftwareGl && shadowsAllowed && theme.id !== 'midnight';
 
       hemiLight.color.set(theme.hemiSky);
       hemiLight.groundColor.set(theme.hemiGround);
@@ -1805,6 +1813,17 @@ export function buildAutomotiveStudio(
 
       targetScene.environmentIntensity = theme.envIntensity;
       renderer.toneMappingExposure = theme.exposure;
+    },
+    setShadowQuality(enabled: boolean, mapSize: number) {
+      shadowsAllowed = enabled;
+      keyLight.castShadow = !isSoftwareGl && shadowsAllowed && currentThemeId !== 'midnight';
+      if (keyLight.shadow.mapSize.width !== mapSize) {
+        keyLight.shadow.mapSize.set(mapSize, mapSize);
+        if (keyLight.shadow.map) {
+          keyLight.shadow.map.dispose();
+          keyLight.shadow.map = null;
+        }
+      }
     },
     setImpactType(type: ImpactType) {
       // ALL proving ground obstacles stay permanently in place — zero popping in or out!
@@ -1835,9 +1854,12 @@ export function buildAutomotiveStudio(
       const fade = Math.max(0.12, 1 - liftRatio * 0.78);
       mainShadowMat.opacity = baseMainShadowOpacity * fade;
 
-      // Dynamically follow the car down the entire 100 m track so shadows & cloud horizon stay seamless everywhere!
-      keyLight.target.position.set(x, 0.5, z);
-      keyLight.position.set(x + keyLightOffset.x, keyLightOffset.y, z + keyLightOffset.z);
+      // Texel-snapped shadow frustum eliminates sub-texel shadow edge shimmer/flicker while driving!
+      const shadowTexelWorld = 14.8 / Math.max(512, keyLight.shadow.mapSize.width);
+      const snapX = Math.round(x / shadowTexelWorld) * shadowTexelWorld;
+      const snapZ = Math.round(z / shadowTexelWorld) * shadowTexelWorld;
+      keyLight.target.position.set(snapX, 0.5, snapZ);
+      keyLight.position.set(snapX + keyLightOffset.x, keyLightOffset.y, snapZ + keyLightOffset.z);
       keyLight.target.updateMatrixWorld();
       skyDome.position.set(x, 0, z);
     },

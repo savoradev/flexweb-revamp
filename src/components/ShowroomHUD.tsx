@@ -19,6 +19,7 @@ import {
   Plus,
   RotateCcw,
   RotateCw,
+  Settings,
   ShieldAlert,
   Sliders,
   Sparkles,
@@ -35,11 +36,15 @@ import {
   CaliperId,
   CameraPresetId,
   CarModelId,
+  GRAPHICS_QUALITY_PRESETS,
+  GraphicsQualityId,
   IMPACT_TYPE_PRESETS,
   ImpactType,
   LightMode,
   PAINT_FINISHES,
   PaintId,
+  RESOLUTION_SCALE_PRESETS,
+  ResolutionScaleId,
   SLOW_MO_PRESETS,
   STUDIO_THEMES,
   ShowroomState,
@@ -59,6 +64,8 @@ interface ShowroomHUDProps {
   dockOpen: boolean;
   guiHidden: boolean;
   isFullscreen: boolean;
+  graphicsQuality: GraphicsQualityId;
+  resolutionScale: ResolutionScaleId;
   modelLoading: boolean;
   crashSpeedKmh: number;
   impactType: ImpactType;
@@ -72,6 +79,8 @@ interface ShowroomHUDProps {
   onToggleDock: () => void;
   onToggleGuiHidden: () => void;
   onToggleFullscreen: () => void;
+  onChangeGraphicsQuality: (quality: GraphicsQualityId) => void;
+  onChangeResolutionScale: (scale: ResolutionScaleId) => void;
   onChangeCarModel: (carModel: CarModelId) => void;
   onSpawnVehicle: (carModel: CarModelId) => void;
   onSelectVehicle: (id: string) => void;
@@ -102,6 +111,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   dockOpen,
   guiHidden,
   isFullscreen,
+  graphicsQuality,
+  resolutionScale,
   modelLoading,
   crashSpeedKmh,
   impactType,
@@ -115,6 +126,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onToggleDock,
   onToggleGuiHidden,
   onToggleFullscreen,
+  onChangeGraphicsQuality,
+  onChangeResolutionScale,
   onChangeCarModel,
   onSpawnVehicle,
   onSelectVehicle,
@@ -141,6 +154,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>('crash');
   const [spawnMenuOpen, setSpawnMenuOpen] = useState(false);
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
 
   const theme = getStudioTheme(state.studio);
   const paintInfo = getPaintFinish(state.paint);
@@ -314,6 +328,105 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             >
               {audioMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
             </button>
+
+            {/* Graphics & Resolution Settings Popover */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setSpawnMenuOpen(false);
+                  setSettingsMenuOpen((v) => !v);
+                }}
+                aria-expanded={settingsMenuOpen}
+                title="Paramètres graphiques & résolution"
+                aria-label="Settings"
+                data-testid="settings-toggle-btn"
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                  settingsMenuOpen ? pillBtnActive : pillBtnIdle
+                }`}
+              >
+                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+
+              {settingsMenuOpen && (
+                <div
+                  data-testid="settings-menu"
+                  className={`absolute right-0 top-full mt-2 z-30 flex w-[268px] flex-col gap-3 rounded-xl border p-3 shadow-xl ${dockBg}`}
+                >
+                  <div className="flex items-center justify-between border-b border-current/10 pb-2">
+                    <span className="text-xs font-semibold tracking-tight">Settings</span>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsMenuOpen(false)}
+                      aria-label="Close settings"
+                      className={`inline-flex h-5 w-5 items-center justify-center rounded-md cursor-pointer ${inactiveTabBtn}`}
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {/* Graphics Quality: Auto / Low / Medium / High / Ultra */}
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className={`text-[11px] font-medium ${mutedText}`}>Graphics</span>
+                      <span className="font-mono text-[11px] font-semibold uppercase">
+                        {graphicsQuality}
+                      </span>
+                    </div>
+                    <div className={`grid grid-cols-5 gap-1 rounded-lg p-0.5 ${subtleBg}`}>
+                      {GRAPHICS_QUALITY_PRESETS.map((preset) => {
+                        const active = graphicsQuality === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            data-testid={`graphics-${preset.id}`}
+                            aria-pressed={active}
+                            onClick={() => onChangeGraphicsQuality(preset.id)}
+                            className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                              active ? activeTabBtn : inactiveTabBtn
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Resolution Scale: Auto / 50% / 75% / 100% / 125% / 150% */}
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className={`text-[11px] font-medium ${mutedText}`}>Resolution</span>
+                      <span className="font-mono text-[11px] font-semibold uppercase">
+                        {RESOLUTION_SCALE_PRESETS.find((r) => r.id === resolutionScale)?.label ??
+                          resolutionScale}
+                      </span>
+                    </div>
+                    <div className={`grid grid-cols-3 gap-1 rounded-lg p-0.5 ${subtleBg}`}>
+                      {RESOLUTION_SCALE_PRESETS.map((preset) => {
+                        const active = resolutionScale === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            data-testid={`resolution-${preset.id}`}
+                            aria-pressed={active}
+                            onClick={() => onChangeResolutionScale(preset.id)}
+                            className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                              active ? activeTabBtn : inactiveTabBtn
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={onToggleGuiHidden}

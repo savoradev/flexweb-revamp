@@ -5,9 +5,11 @@ import {
   CarModelId,
   DEFAULT_SHOWROOM_STATE,
   GRID_MAP_SPEC,
+  GraphicsQualityId,
   ImpactType,
   LightMode,
   PaintId,
+  ResolutionScaleId,
   ShowroomState,
   StudioId,
 } from './scene/carConfig';
@@ -83,6 +85,8 @@ export default function App() {
   const [dockOpen, setDockOpen] = useState(true);
   const [guiHidden, setGuiHidden] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityId>('auto');
+  const [resolutionScale, setResolutionScale] = useState<ResolutionScaleId>('auto');
   const [webglError, setWebglError] = useState<string | null>(null);
   const [modelLoading, setModelLoading] = useState<boolean>(
     DEFAULT_SHOWROOM_STATE.carModel === 'bmw-m4-gltf'
@@ -292,6 +296,16 @@ export default function App() {
 
   const handleToggleGuiHidden = useCallback(() => {
     setGuiHidden((prev) => !prev);
+  }, []);
+
+  const handleChangeGraphicsQuality = useCallback((quality: GraphicsQualityId) => {
+    setGraphicsQuality(quality);
+    controllerRef.current?.setGraphicsQuality(quality);
+  }, []);
+
+  const handleChangeResolutionScale = useCallback((scale: ResolutionScaleId) => {
+    setResolutionScale(scale);
+    controllerRef.current?.setResolutionScale(scale);
   }, []);
 
   useEffect(() => {
@@ -552,6 +566,8 @@ export default function App() {
         dockOpen={dockOpen}
         guiHidden={guiHidden}
         isFullscreen={isFullscreen}
+        graphicsQuality={graphicsQuality}
+        resolutionScale={resolutionScale}
         modelLoading={modelLoading}
         crashSpeedKmh={crashSpeedKmh}
         impactType={impactType}
@@ -565,6 +581,8 @@ export default function App() {
         onToggleDock={() => setDockOpen((v) => !v)}
         onToggleGuiHidden={handleToggleGuiHidden}
         onToggleFullscreen={handleToggleFullscreen}
+        onChangeGraphicsQuality={handleChangeGraphicsQuality}
+        onChangeResolutionScale={handleChangeResolutionScale}
         onChangeCarModel={handleCarModel}
         onSpawnVehicle={handleSpawnVehicle}
         onSelectVehicle={handleSelectVehicle}

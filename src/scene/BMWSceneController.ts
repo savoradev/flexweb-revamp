@@ -7,9 +7,11 @@ import {
   CarModelId,
   DEFAULT_SUSPENSION_TUNING,
   GRID_MAP_SPEC,
+  GraphicsQualityId,
   ImpactType,
   PERMANENT_OBSTACLE_LANES,
   PaintId,
+  ResolutionScaleId,
   ShowroomState,
   SuspensionTuning,
   getCaliperFinish,
@@ -228,11 +230,12 @@ export class BMWSceneController {
   private onSuspensionChange?: (tuning: SuspensionTuning) => void;
   private lastTelemetryEmitMs = 0;
   private hudVisible = true;
+  private graphicsQuality: GraphicsQualityId = 'auto';
+  private resolutionScale: ResolutionScaleId = 'auto';
   private maxPixelRatio = 1.25;
   private currentPixelRatio = 1.25;
   private emaFrameMs = 16.6;
   private lastDprAdjustMs = 0;
-  private shadowFrameCounter = 0;
   private shadowDirty = true;
 
   private frameId = 0;
@@ -2288,6 +2291,63 @@ export class BMWSceneController {
     }
   }
 
+  public setGraphicsQuality(quality: GraphicsQualityId): void {
+    this.graphicsQuality = quality;
+    this.applyQualityAndResolution();
+  }
+
+  public setResolutionScale(scale: ResolutionScaleId): void {
+    this.resolutionScale = scale;
+    this.applyQualityAndResolution();
+  }
+
+  private applyQualityAndResolution(): void {
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const q = this.graphicsQuality;
+
+    // 1. Shadow quality & PBR environment intensity per Graphics Quality tier
+    const theme = getStudioTheme(this.state.studio);
+    if (q === 'low') {
+      this.renderer.shadowMap.enabled = false;
+      this.studio.setShadowQuality(false, 512);
+      this.scene.environmentIntensity = theme.envIntensity * 0.78;
+    } else if (q === 'medium') {
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.studio.setShadowQuality(true, 1024);
+      this.scene.environmentIntensity = theme.envIntensity * 0.92;
+    } else if (q === 'ultra') {
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.studio.setShadowQuality(true, 2048);
+      this.scene.environmentIntensity = theme.envIntensity * 1.06;
+    } else {
+      // 'high' and 'auto'
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.studio.setShadowQuality(true, 1536);
+      this.scene.environmentIntensity = theme.envIntensity;
+    }
+
+    // 2. Resolution / Pixel Ratio (manual override or quality-based auto cap)
+    if (this.resolutionScale !== 'auto') {
+      const manualDpr = parseFloat(this.resolutionScale);
+      this.maxPixelRatio = manualDpr;
+      this.currentPixelRatio = manualDpr;
+    } else {
+      const targetCap =
+        q === 'low'
+          ? 1.0
+          : q === 'medium'
+            ? Math.min(dpr, 1.1)
+            : q === 'ultra'
+              ? Math.min(dpr, 2.0)
+              : Math.min(dpr, 1.25);
+      this.maxPixelRatio = this.isSoftwareGl ? 1 : targetCap;
+      this.currentPixelRatio = this.maxPixelRatio;
+    }
+    this.renderer.setPixelRatio(this.currentPixelRatio);
+    this.shadowDirty = true;
+    this.requestRender();
+  }
+
   private emitTelemetry(force = false, cachedTelemetry?: CrashTelemetry): void {
     if (!this.onTelemetry) return;
     // Zero React HUD re-renders while GUI is hidden (ideal for smooth video recording!)
@@ -2320,11 +2380,13 @@ export class BMWSceneController {
   private renderFrame(): void {
     if (this.renderer.shadowMap.enabled) {
       const phase = this.physics.phase;
+      // Update shadow map EVERY frame while moving so shadows never lag/strobe, and skip completely when parked/settled!
       const needShadow =
         this.shadowDirty ||
         phase === 'impact' ||
-        ((phase === 'driving' || phase === 'accelerating' || phase === 'cruising') &&
-          (++this.shadowFrameCounter & 1) === 0);
+        phase === 'driving' ||
+        phase === 'accelerating' ||
+        phase === 'cruising';
       if (needShadow) {
         this.renderer.shadowMap.needsUpdate = true;
         this.shadowDirty = false;
@@ -2701,8 +2763,14 @@ export class BMWSceneController {
       const dt = Math.min(0.05, Math.max(0.001, rawFrameMs / 1000));
       this.lastTickMs = now;
 
-      // Adaptive resolution scaling: keeps 50-60 FPS even while QuickTime/OBS screen-recording competes for GPU
-      if (!this.isSoftwareGl && rawFrameMs > 2 && rawFrameMs < 120) {
+      // Adaptive resolution scaling: only active when Resolution = Auto & Graphics = Auto
+      if (
+        !this.isSoftwareGl &&
+        this.resolutionScale === 'auto' &&
+        this.graphicsQuality === 'auto' &&
+        rawFrameMs > 2 &&
+        rawFrameMs < 120
+      ) {
         this.emaFrameMs = this.emaFrameMs * 0.92 + rawFrameMs * 0.08;
         if (now - this.lastDprAdjustMs > 1200) {
           let nextDpr = this.currentPixelRatio;
