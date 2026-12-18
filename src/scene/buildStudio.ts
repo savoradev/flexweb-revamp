@@ -245,9 +245,9 @@ export function createAutomotiveStudioEnvironment(
       uGroundFar: {
         value: new THREE.Color(isDay ? '#22272f' : isDark ? '#0a0f16' : '#020306'),
       },
-      uCloudBoost: { value: isDay ? 2.65 : isDark ? 0.95 : 0.22 },
-      uHorizonBoost: { value: isDay ? 1.48 : isDark ? 0.65 : 0.16 },
-      uSunBoost: { value: isDay ? 18.0 : isDark ? 2.2 : 0.25 },
+      uCloudBoost: { value: isDay ? 2.65 : isDark ? 0.40 : 0.16 },
+      uHorizonBoost: { value: isDay ? 1.48 : isDark ? 0.30 : 0.12 },
+      uSunBoost: { value: isDay ? 18.0 : isDark ? 0.15 : 0.05 },
     },
     vertexShader: `
       varying vec3 vDir;
@@ -1724,13 +1724,16 @@ export function buildAutomotiveStudio(
     group,
     applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
       targetScene.background = new THREE.Color(theme.bgHex);
-      // Long-range atmospheric horizon haze starting well past the 100m wall (165m -> 430m)
-      targetScene.fog = new THREE.Fog(theme.fogHex, 165, 430);
+      // Seamless horizon haze that completes before the 300m floor edge (zero hard sky/ground cutoff!)
+      targetScene.fog =
+        theme.id === 'daylight'
+          ? new THREE.Fog(theme.fogHex, 140, 285)
+          : new THREE.Fog(theme.fogHex, 85, 245);
 
       if (theme.id === 'daylight') {
         skyUniforms.uZenith.value.set('#1a52a8');
         skyUniforms.uMidSky.value.set('#5d9ce0');
-        skyUniforms.uHorizon.value.set('#e6edf4');
+        skyUniforms.uHorizon.value.set('#e2e8ef');
         skyUniforms.uGround.value.set('#a6b0ba');
         skyUniforms.uCloudLit.value.set('#fffdf8');
         skyUniforms.uCloudShade.value.set('#7c93b2');
@@ -1739,35 +1742,36 @@ export function buildAutomotiveStudio(
         skyUniforms.uCloudCoverage.value = 0.58;
         skyUniforms.uStarStrength.value = 0.0;
       } else if (theme.id === 'dark') {
-        skyUniforms.uZenith.value.set('#070d18');
-        skyUniforms.uMidSky.value.set('#142034');
-        skyUniforms.uHorizon.value.set('#303c4e');
-        skyUniforms.uGround.value.set('#06080c');
-        skyUniforms.uCloudLit.value.set('#687a92');
-        skyUniforms.uCloudShade.value.set('#141e2c');
-        skyUniforms.uSunColor.value.set('#e8b882');
-        skyUniforms.uSunStrength.value = 0.24;
-        skyUniforms.uCloudCoverage.value = 0.56;
-        skyUniforms.uStarStrength.value = 0.26;
+        skyUniforms.uZenith.value.set('#050912');
+        skyUniforms.uMidSky.value.set('#0c1422');
+        skyUniforms.uHorizon.value.set(theme.fogHex);
+        skyUniforms.uGround.value.set(theme.fogHex);
+        skyUniforms.uCloudLit.value.set('#303d52');
+        skyUniforms.uCloudShade.value.set('#0d1420');
+        skyUniforms.uSunColor.value.set('#5b76a0');
+        skyUniforms.uSunStrength.value = 0.08;
+        skyUniforms.uCloudCoverage.value = 0.50;
+        skyUniforms.uStarStrength.value = 0.42;
       } else {
         skyUniforms.uZenith.value.set('#010205');
-        skyUniforms.uMidSky.value.set('#030712');
-        skyUniforms.uHorizon.value.set('#050b16');
-        skyUniforms.uGround.value.set('#010204');
-        skyUniforms.uCloudLit.value.set('#0d1626');
+        skyUniforms.uMidSky.value.set('#02050c');
+        skyUniforms.uHorizon.value.set(theme.fogHex);
+        skyUniforms.uGround.value.set(theme.fogHex);
+        skyUniforms.uCloudLit.value.set('#0b1322');
         skyUniforms.uCloudShade.value.set('#020409');
-        skyUniforms.uSunColor.value.set('#5a7cb0');
-        skyUniforms.uSunStrength.value = 0.05;
+        skyUniforms.uSunColor.value.set('#466494');
+        skyUniforms.uSunStrength.value = 0.03;
         skyUniforms.uCloudCoverage.value = 0.44;
         skyUniforms.uStarStrength.value = 0.96;
       }
 
       floorMat.map = theme.isLightUI ? textures.gridMapLight : textures.gridMapDark;
+      floorMat.roughnessMap = theme.isLightUI ? textures.floorRoughnessMap : null;
       floorMat.color.set(theme.floorHex);
       floorMat.roughness = theme.floorRoughness;
       floorMat.metalness = theme.floorMetalness;
-      // Zero phantom sky-reflection on the ground at night: pavement only lights up under real vehicle beams!
-      floorMat.envMapIntensity = theme.id === 'daylight' ? 0.78 : theme.id === 'dark' ? 0.14 : 0.02;
+      // Zero phantom sky-reflection on the ground at dusk/night: pavement stays matte and only lights up under headlights!
+      floorMat.envMapIntensity = theme.id === 'daylight' ? 0.78 : theme.id === 'dark' ? 0.04 : 0.01;
       floorMat.needsUpdate = true;
 
       laneLineMat.envMapIntensity = theme.id === 'daylight' ? 0.45 : theme.id === 'dark' ? 0.12 : 0.02;
