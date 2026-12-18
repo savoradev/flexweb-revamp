@@ -1693,7 +1693,8 @@ export function buildAutomotiveStudio(
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
   skyDome.position.set(0, 0, 0);
   skyDome.frustumCulled = false;
-  skyDome.renderOrder = -10;
+  // Render AFTER opaque floor/car/walls so hardware Early-Z skips the sky shader on ~60% of screen pixels!
+  skyDome.renderOrder = 1000;
   group.add(skyDome);
   disposables.push(skyGeo, skyMat);
 
@@ -1726,6 +1727,29 @@ export function buildAutomotiveStudio(
 
   let shadowsAllowed = true;
   let currentThemeId: StudioId = 'daylight';
+
+  // Freeze matrices on all static proving-ground meshes (~120 meshes) so Three.js skips redundant per-frame transforms
+  const dynamicRoots = new Set<THREE.Object3D>([
+    skyDome,
+    carShadowGroup,
+    secondCarShadowGroup,
+    mdbTrolley,
+    ...extraCarShadowGroups,
+  ]);
+  const isUnderDynamicRoot = (obj: THREE.Object3D): boolean => {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (dynamicRoots.has(cur)) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+  group.updateMatrixWorld(true);
+  group.traverse((obj) => {
+    if (obj !== group && !isUnderDynamicRoot(obj)) {
+      obj.matrixAutoUpdate = false;
+    }
+  });
 
   return {
     group,

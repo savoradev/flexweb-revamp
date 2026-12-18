@@ -464,6 +464,9 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   let baseRoughness = 0.16;
   let baseClearcoat = 1.0;
   let baseClearcoatRoughness = 0.045;
+  let lastWindshieldDmg = -1;
+  let lastBodyCrushRatio = -1;
+  let lastAppliedHeadlightDmg = -1;
 
   return {
     paint,
@@ -505,6 +508,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       baseRoughness = finish.roughness;
       baseClearcoat = finish.clearcoat;
       baseClearcoatRoughness = finish.clearcoatRoughness;
+      lastBodyCrushRatio = -1;
       paint.color.set(finish.hex);
       paint.metalness = finish.metalness;
       paint.roughness = baseRoughness;
@@ -534,6 +538,16 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       bodyCrushRatio = 0,
       _fireIntensity = 0
     ) {
+      if (
+        Math.abs(windshieldDamage - lastWindshieldDmg) < 0.002 &&
+        Math.abs(headlightDamage - lastAppliedHeadlightDmg) < 0.002 &&
+        Math.abs(bodyCrushRatio - lastBodyCrushRatio) < 0.002
+      ) {
+        return;
+      }
+      lastWindshieldDmg = windshieldDamage;
+      lastAppliedHeadlightDmg = headlightDamage;
+      lastBodyCrushRatio = bodyCrushRatio;
       lastHeadlightDmg = headlightDamage;
       syncLightIntensities(currentLightMode, headlightDamage);
 

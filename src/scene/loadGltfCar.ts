@@ -1327,7 +1327,18 @@ export async function loadAdaptedGltfBMW(
           return;
         }
         o.castShadow = castsExteriorShadow;
-        o.receiveShadow = true;
+        o.receiveShadow =
+          castsExteriorShadow ||
+          role === 'wheelSpin' ||
+          role === 'wheelCaliper' ||
+          panel === 'grilleF' ||
+          panel === 'headlightL' ||
+          panel === 'headlightR' ||
+          panel === 'rear' ||
+          panel === 'windshield' ||
+          panel === 'doorGlassL' ||
+          panel === 'doorGlassR' ||
+          panel === 'rearGlass';
         upgradeGltfMaterial(o, name, role, variant, materials, ownedMaterials, ownedTextures, maxAniso);
       }
     });

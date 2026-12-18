@@ -2054,8 +2054,11 @@ export class BMWSceneController {
       this.controls.target.lerp(_targetLookAt, lerpAlpha);
     }
     const desiredFov = this.computeResponsiveFov(desiredBaseFov, this.camera.aspect);
-    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, desiredFov, lerpAlpha);
-    this.camera.updateProjectionMatrix();
+    const nextFov = THREE.MathUtils.lerp(this.camera.fov, desiredFov, lerpAlpha);
+    if (Math.abs(nextFov - this.camera.fov) > 0.01) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
     this.controls.update();
   }
 
@@ -2184,31 +2187,6 @@ export class BMWSceneController {
   }
 
   private updateVehicleLighting(telemetry?: CrashTelemetry): void {
-    const isSuv = this.activeModelId === 'bmw-x7-m60i';
-    const yLift = isSuv ? 0.24 : 0;
-
-    // Position the vehicle lighting rig onto the active vehicle's live chassis pose (works parked & driving!)
-    const pose = this.physics.livePose;
-    this.vehicleLightGroup.position.set(
-      this.physics.cabinCenterX,
-      this.physics.cabinCenterY - 0.65,
-      this.physics.cabinCenterZ
-    );
-    _wheelBasisX.set(pose.rx, pose.ry, pose.rz);
-    _wheelBasisY.set(pose.ux, pose.uy, pose.uz);
-    _wheelBasisZ.set(pose.fx, pose.fy, pose.fz);
-    _wheelRotMat.makeBasis(_wheelBasisX, _wheelBasisY, _wheelBasisZ);
-    this.vehicleLightGroup.quaternion.setFromRotationMatrix(_wheelRotMat);
-
-    // Align headlight/taillight local anchors to active coupe vs SUV body height
-    const hlY = 0.72 + yLift;
-    const tlY = 0.85 + yLift;
-    this.headlightSpotL.position.set(0.68, hlY, 2.24);
-    this.headlightSpotR.position.set(-0.68, hlY, 2.24);
-    this.headlightFillSpot.position.set(0, hlY + 0.02, 2.12);
-    this.taillightGlowLight.position.set(0, tlY - 0.1, -2.38);
-    this.taillightGlowLight.target.position.set(0, -0.55, -10.5);
-
     const mode = this.state.lightMode;
     const isNight = this.state.studio === 'midnight';
     const isDusk = this.state.studio === 'dark';
@@ -2218,7 +2196,6 @@ export class BMWSceneController {
     const dmgR = telemetry?.rightHeadlightDamage ?? 0;
     const healthL = Math.max(0, 1 - dmgL * 1.15);
     const healthR = Math.max(0, 1 - dmgR * 1.15);
-    const braking = telemetry?.isBraking ?? false;
 
     const beamBase = mode === 'full' ? 255 : mode === 'drl' ? 24 : 0;
     const fillBase = mode === 'full' ? 112 : mode === 'drl' ? 14 : 0;
@@ -2226,6 +2203,11 @@ export class BMWSceneController {
     this.headlightSpotL.intensity = beamBase * nightBoost * healthL;
     this.headlightSpotR.intensity = beamBase * nightBoost * healthR;
     this.headlightFillSpot.intensity = fillBase * nightBoost * Math.max(healthL, healthR);
+
+    const anyHeadlightOn =
+      this.headlightSpotL.intensity > 0.05 ||
+      this.headlightSpotR.intensity > 0.05 ||
+      this.headlightFillSpot.intensity > 0.05;
 
     this.headlightSpotL.visible = this.headlightSpotL.intensity > 0.05;
     this.headlightSpotR.visible = this.headlightSpotR.intensity > 0.05;
@@ -2239,6 +2221,29 @@ export class BMWSceneController {
     this.headlightSpriteR.visible = false;
     this.taillightSpriteL.visible = false;
     this.taillightSpriteR.visible = false;
+
+    if (!anyHeadlightOn) return;
+
+    const isSuv = this.activeModelId === 'bmw-x7-m60i';
+    const yLift = isSuv ? 0.24 : 0;
+
+    // Position the vehicle lighting rig onto the active vehicle's live chassis pose
+    const pose = this.physics.livePose;
+    this.vehicleLightGroup.position.set(
+      this.physics.cabinCenterX,
+      this.physics.cabinCenterY - 0.65,
+      this.physics.cabinCenterZ
+    );
+    _wheelBasisX.set(pose.rx, pose.ry, pose.rz);
+    _wheelBasisY.set(pose.ux, pose.uy, pose.uz);
+    _wheelBasisZ.set(pose.fx, pose.fy, pose.fz);
+    _wheelRotMat.makeBasis(_wheelBasisX, _wheelBasisY, _wheelBasisZ);
+    this.vehicleLightGroup.quaternion.setFromRotationMatrix(_wheelRotMat);
+
+    const hlY = 0.72 + yLift;
+    this.headlightSpotL.position.set(0.68, hlY, 2.24);
+    this.headlightSpotR.position.set(-0.68, hlY, 2.24);
+    this.headlightFillSpot.position.set(0, hlY + 0.02, 2.12);
   }
 
   private syncVisualsFromPhysics(
