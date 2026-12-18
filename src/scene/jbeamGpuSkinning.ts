@@ -28,6 +28,7 @@ export class JBeamGpuSkinningState {
     uFireSoot: { value: THREE.Vector2 };
     uCarScale: { value: THREE.Vector3 };
     uPanelDetached: { value: Float32Array };
+    uWallClampZ: { value: number };
   };
 
   private readonly patchedMaterials = new WeakSet<THREE.Material>();
@@ -62,6 +63,7 @@ export class JBeamGpuSkinningState {
       uFireSoot: { value: new THREE.Vector2(0, 0) },
       uCarScale: { value: new THREE.Vector3(1, 1, 1) },
       uPanelDetached: { value: new Float32Array(MAX_JBEAM_PANELS) },
+      uWallClampZ: { value: 1e6 },
     };
 
     // Dedicated GPU-deformed shadow depth material so real-time car shadows match crumpled bodywork!
@@ -93,6 +95,10 @@ export class JBeamGpuSkinningState {
 
   public setActive(active: boolean): void {
     this.uniforms.uJBeamActive.value = active ? 1 : 0;
+  }
+
+  public setWallClampZ(clampZ: number): void {
+    this.uniforms.uWallClampZ.value = clampZ;
   }
 
   public setPanelDetached(panelCode: number, detached: boolean): void {
@@ -157,6 +163,7 @@ export class JBeamGpuSkinningState {
     this.uniforms.uHingeAngles.value.set(0, 0, 0, 0);
     this.uniforms.uFireSoot.value.set(0, 0);
     this.uniforms.uPanelDetached.value.fill(0);
+    this.uniforms.uWallClampZ.value = 1e6;
   }
 
   public patchMaterial(mat: THREE.Material, isCarPaint = false): void {
@@ -181,6 +188,7 @@ uniform vec4 uHingeAngles;
 uniform vec2 uFireSoot;
 uniform vec3 uCarScale;
 uniform float uPanelDetached[${MAX_JBEAM_PANELS}];
+uniform float uWallClampZ;
 
 attribute vec3 aRestCarPos;
 attribute vec4 aNodeIdx0;
@@ -487,6 +495,16 @@ JBeamDeformResult jbeamEvaluateDeform() {
   if (length(cofY) < minCof && length(cofY) > 1e-4) cofY = normalize(cofY) * minCof;
   if (length(cofZ) < minCof && length(cofZ) > 1e-4) cofZ = normalize(cofZ) * minCof;
 
+  // Flush-wall & tarmac-floor vertex containment (prevents any folded panel or crease from clipping through wall or asphalt even at 300 km/h!)
+  float worldZ = aRestCarPos.z + disp.z;
+  if (worldZ > uWallClampZ) {
+    disp.z -= (worldZ - uWallClampZ);
+  }
+  float worldY = aRestCarPos.y + disp.y;
+  if (worldY < 0.022) {
+    disp.y += (0.022 - worldY);
+  }
+
   res.posDelta = disp;
   res.normalMat = mat3(cofX, cofY, cofZ);
   res.applied = true;
@@ -502,10 +520,10 @@ export function patchMaterialForJBeamGpuSkinning(
 ): void {
   const prevCompile = mat.onBeforeCompile;
   const cacheSuffix = isDepthOnly
-    ? 'jbeam-gpu-depth-v2'
+    ? 'jbeam-gpu-depth-v3'
     : isCarPaint
-      ? 'jbeam-gpu-paint-v2'
-      : 'jbeam-gpu-std-v2';
+      ? 'jbeam-gpu-paint-v3'
+      : 'jbeam-gpu-std-v3';
 
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
@@ -521,6 +539,7 @@ export function patchMaterialForJBeamGpuSkinning(
     shader.uniforms.uFireSoot = state.uniforms.uFireSoot;
     shader.uniforms.uCarScale = state.uniforms.uCarScale;
     shader.uniforms.uPanelDetached = state.uniforms.uPanelDetached;
+    shader.uniforms.uWallClampZ = state.uniforms.uWallClampZ;
 
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',

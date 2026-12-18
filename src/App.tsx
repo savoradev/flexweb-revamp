@@ -18,6 +18,7 @@ import { ShowroomHUD } from './components/ShowroomHUD';
 const INITIAL_TELEMETRY: CrashTelemetry = {
   phase: 'idle',
   impactType: 'full',
+  hasImpacted: false,
   speedKmh: 0,
   targetSpeedKmh: 64,
   distanceToWallM: GRID_MAP_SPEC.wallClearDistanceM,
@@ -63,6 +64,15 @@ const INITIAL_TELEMETRY: CrashTelemetry = {
   steerRad: 0,
   isReversing: false,
   isBraking: false,
+  boostBar: -0.55,
+  tireSlip: 0,
+  rearWheelSpin: 0,
+  driftAngleDeg: 0,
+  latG: 0,
+  longG: 0,
+  handbrake: false,
+  absActive: false,
+  tcsActive: false,
 };
 
 export default function App() {
@@ -79,6 +89,8 @@ export default function App() {
   const [crashSpeedKmh, setCrashSpeedKmh] = useState<number>(64);
   const [impactType, setImpactType] = useState<ImpactType>('full');
   const [slowMo, setSlowMo] = useState<number>(1);
+  const [autoSlowMo, setAutoSlowMo] = useState<boolean>(false);
+  const [audioMuted, setAudioMuted] = useState<boolean>(false);
   const [showJBeam, setShowJBeam] = useState<boolean>(false);
   const [telemetry, setTelemetry] = useState<CrashTelemetry>(INITIAL_TELEMETRY);
 
@@ -160,6 +172,22 @@ export default function App() {
   const handleSlowMo = useCallback((scale: number) => {
     setSlowMo(scale);
     controllerRef.current?.setSlowMo(scale);
+  }, []);
+
+  const handleToggleAutoSlowMo = useCallback(() => {
+    setAutoSlowMo((prev) => {
+      const next = !prev;
+      controllerRef.current?.setAutoSlowMo(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleAudioMuted = useCallback(() => {
+    setAudioMuted((prev) => {
+      const next = !prev;
+      controllerRef.current?.setAudioMuted(next);
+      return next;
+    });
   }, []);
 
   const handleStartFreeDrive = useCallback(() => {
@@ -278,6 +306,8 @@ export default function App() {
           controllerRef.current?.updateState(next);
           return next;
         });
+      } else if (k === 'm') {
+        handleToggleAudioMuted();
       }
     };
 
@@ -303,7 +333,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [handleResetCrash, handleToggleJBeam]);
+  }, [handleResetCrash, handleToggleJBeam, handleToggleAudioMuted]);
 
   const applyUpdate = useCallback(
     (updater: (prev: ShowroomState) => ShowroomState, cameraTrigger?: CameraPresetId) => {
@@ -407,6 +437,8 @@ export default function App() {
         crashSpeedKmh={crashSpeedKmh}
         impactType={impactType}
         slowMo={slowMo}
+        autoSlowMo={autoSlowMo}
+        audioMuted={audioMuted}
         showJBeam={showJBeam}
         telemetry={telemetry}
         onToggleDock={() => setDockOpen((v) => !v)}
@@ -426,6 +458,8 @@ export default function App() {
         onStartFreeDrive={handleStartFreeDrive}
         onResetCrash={handleResetCrash}
         onChangeSlowMo={handleSlowMo}
+        onToggleAutoSlowMo={handleToggleAutoSlowMo}
+        onToggleAudioMuted={handleToggleAudioMuted}
         onToggleJBeam={handleToggleJBeam}
       />
     </main>

@@ -16,6 +16,9 @@ import {
   RotateCw,
   ShieldAlert,
   Sliders,
+  Sparkles,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   BMW_DIMS,
@@ -40,6 +43,7 @@ import {
   getStudioTheme,
 } from '../scene/carConfig';
 import { CrashTelemetry } from '../scene/softBodyPhysics';
+import { MotorsportCluster } from './MotorsportCluster';
 
 type DockTab = 'crash' | 'exterior' | 'camera' | 'actions';
 
@@ -50,6 +54,8 @@ interface ShowroomHUDProps {
   crashSpeedKmh: number;
   impactType: ImpactType;
   slowMo: number;
+  autoSlowMo: boolean;
+  audioMuted: boolean;
   showJBeam: boolean;
   telemetry: CrashTelemetry;
   onToggleDock: () => void;
@@ -69,6 +75,8 @@ interface ShowroomHUDProps {
   onStartFreeDrive: () => void;
   onResetCrash: () => void;
   onChangeSlowMo: (scale: number) => void;
+  onToggleAutoSlowMo: () => void;
+  onToggleAudioMuted: () => void;
   onToggleJBeam: () => void;
 }
 
@@ -79,6 +87,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
   crashSpeedKmh,
   impactType,
   slowMo,
+  autoSlowMo,
+  audioMuted,
   showJBeam,
   telemetry,
   onToggleDock,
@@ -98,6 +108,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
   onStartFreeDrive,
   onResetCrash,
   onChangeSlowMo,
+  onToggleAutoSlowMo,
+  onToggleAudioMuted,
   onToggleJBeam,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>('crash');
@@ -131,15 +143,11 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
     telemetry.phase === 'driving' ||
     telemetry.phase === 'accelerating' ||
     telemetry.phase === 'cruising' ||
-    (telemetry.phase === 'impact' && telemetry.speedKmh > 2);
-  const rpmRatio = Math.max(0, Math.min(1, telemetry.rpm / 7500));
-  const needleDeg = -125 + rpmRatio * 250;
-  const gearLabel =
-    telemetry.gear === -1 ? 'R' : telemetry.gear === 0 ? 'N' : String(telemetry.gear);
+    (telemetry.phase === 'impact' && telemetry.speedKmh > 1.5);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
-      {/* Top Row: Minimal Editorial Title Lockup + Compact Car Selector */}
+      {/* Top Row: Minimal Editorial Title Lockup + Compact Car Selector + Sound Toggle */}
       <header className="pointer-events-none flex flex-wrap items-start justify-between gap-3">
         <div
           className={`pointer-events-auto rounded-xl border px-4 py-2.5 shadow-sm transition-colors duration-200 ${dockBg}`}
@@ -156,13 +164,13 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                 {carInfo.name}
               </h1>
               <p className={`text-xs leading-snug whitespace-nowrap ${mutedText}`}>
-                {carInfo.shortLabel} · JBeam 118 Nœuds · Piste 100 m
+                {carInfo.shortLabel} · JBeam 118 Nœuds · 10–300 km/h
               </p>
             </div>
           </div>
         </div>
 
-        {/* Compact Car Model Selector */}
+        {/* Compact Car Model Selector + Audio Toggle */}
         <div
           className={`pointer-events-auto flex items-center gap-2 rounded-xl border px-2.5 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
           role="group"
@@ -192,6 +200,19 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
               );
             })}
           </div>
+          <button
+            type="button"
+            onClick={onToggleAudioMuted}
+            aria-pressed={audioMuted}
+            title={audioMuted ? 'Son coupé — cliquer pour activer (M)' : 'Couper le son (M)'}
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              audioMuted
+                ? 'border-rose-500/40 bg-rose-500/15 text-rose-500'
+                : pillBtnIdle
+            }`}
+          >
+            {audioMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+          </button>
           {modelLoading && (
             <span className={`pr-1 text-[11px] font-mono whitespace-nowrap ${mutedText}`}>
               Chargement 3D…
@@ -200,93 +221,13 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
         </div>
       </header>
 
-      {/* Compact BeamNG SVG Tachometer + Gear + Speed + Pedal Cluster (visible ONLY while driving/running) */}
+      {/* BMW M4 Competition Motorsport Speedometer + Tachometer + Boost + G-Meter Cluster */}
       {showTacho && (
-        <aside
-          data-testid="beamng-tacho"
-          aria-label="Compteur moteur et vitesse"
-          className="pointer-events-none fixed right-4 top-[74px] sm:right-6 z-10 flex w-[160px] flex-col items-center rounded-2xl border border-white/14 bg-[#0e121a]/92 px-3 py-2.5 text-[#f1f5f9] shadow-xl"
-        >
-          <div className="relative h-[108px] w-[136px]">
-            <svg viewBox="0 0 140 112" className="h-full w-full overflow-visible" aria-hidden="true">
-              {/* Background gauge track */}
-              <path
-                d="M 22 92 A 54 54 0 1 1 118 92"
-                fill="none"
-                stroke="rgba(255,255,255,0.14)"
-                strokeWidth="7"
-                strokeLinecap="round"
-              />
-              {/* BMW M Redline zone (6500..7500 RPM) */}
-              <path
-                d="M 114 42 A 54 54 0 0 1 118 92"
-                fill="none"
-                stroke="#ef4444"
-                strokeWidth="7"
-                strokeLinecap="round"
-                opacity="0.88"
-              />
-              {/* RPM needle */}
-              <g transform={`translate(70 68) rotate(${needleDeg})`}>
-                <line
-                  x1="0"
-                  y1="6"
-                  x2="0"
-                  y2="-45"
-                  stroke={telemetry.rpm > 6500 ? '#f87171' : '#38bdf8'}
-                  strokeWidth="2.8"
-                  strokeLinecap="round"
-                />
-                <circle cx="0" cy="0" r="4.5" fill="#e2e8f0" />
-              </g>
-            </svg>
-
-            {/* Center Gear & Digital km/h */}
-            <div className="absolute inset-x-0 bottom-0 flex flex-col items-center leading-none">
-              <span
-                data-testid="tacho-gear"
-                className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-bold ${
-                  telemetry.gear === -1
-                    ? 'border-amber-400/50 bg-amber-500/20 text-amber-300'
-                    : 'border-sky-400/40 bg-sky-500/15 text-sky-300'
-                }`}
-              >
-                {gearLabel}
-              </span>
-              <span
-                data-testid="tacho-speed"
-                className="mt-1 font-mono text-2xl font-bold tracking-tight tabular-nums text-white"
-              >
-                {Math.round(telemetry.speedKmh)}
-              </span>
-              <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                km/h · {Math.round(telemetry.rpm)} tr
-              </span>
-            </div>
-          </div>
-
-          {/* Slim Throttle (green) & Brake (red) pedal bars */}
-          <div className="mt-2 grid w-full grid-cols-2 gap-1.5">
-            <div className="flex flex-col gap-0.5">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full bg-emerald-400 transition-[width] duration-75"
-                  style={{ width: `${Math.round(telemetry.throttle * 100)}%` }}
-                />
-              </div>
-              <span className="font-mono text-[9px] uppercase text-slate-400">Gaz</span>
-            </div>
-            <div className="flex flex-col gap-0.5">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                <div
-                  className="h-full bg-rose-500 transition-[width] duration-75"
-                  style={{ width: `${Math.round((telemetry.isBraking ? Math.max(0.7, telemetry.brake) : telemetry.brake) * 100)}%` }}
-                />
-              </div>
-              <span className="font-mono text-[9px] uppercase text-slate-400 text-right">Frein</span>
-            </div>
-          </div>
-        </aside>
+        <MotorsportCluster
+          telemetry={telemetry}
+          audioMuted={audioMuted}
+          onToggleAudioMuted={onToggleAudioMuted}
+        />
       )}
 
       {/* Collapsible Unified Bottom-Center Control Dock */}
@@ -485,9 +426,9 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
             {/* Tab 1: Euro NCAP / IIHS Crash Test Launcher, Impact Mode, Slow-Mo, Nodes & Beams & Cameras */}
             {activeTab === 'crash' && (
               <div className="flex flex-col gap-2.5">
-                {/* Row 1: Speed Selection + Primary Launch & Reset CTAs */}
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                {/* Row 1: Speed Selection (10–300 km/h Presets + Fine Slider) + Primary Launch & Reset CTAs */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
                     <span className={`inline-flex items-center gap-1 text-xs font-medium mr-1 ${mutedText}`}>
                       <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Vitesse</span>
@@ -502,14 +443,29 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                           aria-pressed={active}
                           title={`${preset.label} (${preset.tag})`}
                           data-testid={`speed-${preset.kmh}`}
-                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`rounded-lg border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                             active ? pillBtnActive : pillBtnIdle
                           }`}
                         >
-                          {preset.label}
+                          {preset.kmh}
                         </button>
                       );
                     })}
+                    <div className="ml-1 flex items-center gap-1.5">
+                      <input
+                        type="range"
+                        min={10}
+                        max={300}
+                        step={1}
+                        value={crashSpeedKmh}
+                        onChange={(e) => onChangeCrashSpeed(Number(e.target.value))}
+                        aria-label="Vitesse personnalisée du crash (10 à 300 km/h)"
+                        className="h-1.5 w-20 cursor-pointer accent-[#dc2626]"
+                      />
+                      <span className="font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap">
+                        {crashSpeedKmh} km/h
+                      </span>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -625,7 +581,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                   </div>
                 </div>
 
-                {/* Row 3: Slow-Motion, Nodes & Beams & Quick Impact Camera Angles */}
+                {/* Row 3: Slow-Motion, Auto Impact Slow-Mo, Nodes & Beams & Quick Impact Camera Angles */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex items-center gap-1.5">
@@ -646,6 +602,22 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
                         ))}
                       </div>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={onToggleAutoSlowMo}
+                      aria-pressed={autoSlowMo}
+                      data-testid="auto-slowmo-btn"
+                      title="Déclenche automatiquement un ralenti cinématique BeamNG (0.14×) à l'instant exact de l'impact"
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        autoSlowMo
+                          ? 'bg-[#7c3aed] text-white border-[#7c3aed]'
+                          : pillBtnIdle
+                      }`}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Impact Ciné</span>
+                    </button>
 
                     <button
                       type="button"
@@ -701,7 +673,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = ({
 
                 {/* Compact 1-line BeamNG Keyboard Controls Hint */}
                 <p className={`border-t border-current/8 pt-1.5 text-[11px] leading-tight ${mutedText}`}>
-                  ZQSD / WASD / Flèches : Conduire · Espace : Frein à main · C : Caméra · T : Ralenti · L : Phares · F : Warning · O : Portes · B : JBeam · R : Reset
+                  ZQSD / WASD / Flèches : Conduire · Espace : Frein à main / Drift · C : Caméra · T : Ralenti · M : Son · L : Phares · F : Warning · O : Portes · B : JBeam · R : Reset
                 </p>
               </div>
             )}

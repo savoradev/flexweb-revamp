@@ -145,6 +145,15 @@ export class BMWSceneController {
   private userOrbitedDuringCrash = false;
   private targetFov = 32;
   private slowMoScale = 1;
+  private autoSlowMo = false;
+  private autoSlowMoTriggered = false;
+  private autoSlowMoElapsed = 0;
+  private chaseDirX = 0;
+  private chaseDirZ = 1;
+  private prevFollowX = 0;
+  private prevFollowY = 0.65;
+  private prevFollowZ = 0;
+  private hasPrevFollow = false;
   private showJBeam = false;
   private hazardClock = 0;
   private autoHazardsTriggered = false;
@@ -635,6 +644,10 @@ export class BMWSceneController {
     this.activeEntry.rigidAnchors.reset();
     this.activeEntry.rig.airbags.setDeploy(0, 0);
     this.autoHazardsTriggered = false;
+    this.autoSlowMoTriggered = false;
+    this.autoSlowMoElapsed = 0;
+    this.chaseDirX = 0;
+    this.chaseDirZ = 1;
     this.activeEntry.rig.hazardLights.setState(this.state.hazardsOn);
     this.crashEffects.reset();
     this.materials.applyCrashDamage(0, 0, 0, 0);
@@ -677,6 +690,7 @@ export class BMWSceneController {
       this.physics.launchCrash(speedKmh, startDistFromWallM, this.impactType, organicSeed);
     }
     this.userOrbitedDuringCrash = false;
+    this.hasPrevFollow = false;
 
     const isDynamicObstacle =
       this.impactType === 'ramp' ||
@@ -714,6 +728,10 @@ export class BMWSceneController {
     this.activeEntry.rigidAnchors.reset();
     this.activeEntry.rig.airbags.setDeploy(0, 0);
     this.autoHazardsTriggered = false;
+    this.autoSlowMoTriggered = false;
+    this.autoSlowMoElapsed = 0;
+    this.chaseDirX = 0;
+    this.chaseDirZ = 1;
     this.activeEntry.rig.hazardLights.setState(this.state.hazardsOn);
     this.crashEffects.reset();
     this.materials.applyCrashDamage(0, 0, 0, 0);
@@ -731,6 +749,7 @@ export class BMWSceneController {
     this.physics.setImpactType(this.impactType);
     this.physics.startFreeDrive();
     this.userOrbitedDuringCrash = false;
+    this.hasPrevFollow = false;
 
     const isOnboard = this.state.camera === 'cockpit' || this.state.camera === 'hood';
     if (!isOnboard) {
@@ -763,6 +782,7 @@ export class BMWSceneController {
       this.currentDoorAngle = 0;
       this.applyDoorPose(0);
       this.userOrbitedDuringCrash = false;
+    this.hasPrevFollow = false;
     }
 
     this.physics.setDrivingControls(ctrl);
@@ -793,6 +813,10 @@ export class BMWSceneController {
       this.resetWheelPosesFor(this.activeEntry);
     }
     this.autoHazardsTriggered = false;
+    this.autoSlowMoTriggered = false;
+    this.autoSlowMoElapsed = 0;
+    this.chaseDirX = 0;
+    this.chaseDirZ = 1;
     this.crashEffects.reset();
     this.materials.applyCrashDamage(0, 0, 0, 0);
     this.materials.setDrivingLights(false, false);
@@ -804,6 +828,7 @@ export class BMWSceneController {
       this.jbeamVisualizer.update(this.physics);
     }
     this.userOrbitedDuringCrash = false;
+    this.hasPrevFollow = false;
 
     // Return camera cleanly to Grid 100m overview if currently stuck down at the 100 m wall
     if (
@@ -826,6 +851,32 @@ export class BMWSceneController {
     this.slowMoScale = Math.max(0.05, Math.min(1, scale));
   }
 
+  public setAutoSlowMo(enabled: boolean): void {
+    this.autoSlowMo = enabled;
+    if (!enabled) {
+      this.autoSlowMoTriggered = false;
+      this.autoSlowMoElapsed = 0;
+    }
+  }
+
+  public setAudioMuted(muted: boolean): void {
+    this.crashAudio.setMuted(muted);
+  }
+
+  public getEffectiveSlowMoScale(): number {
+    if (this.autoSlowMo && this.autoSlowMoTriggered) {
+      // Smooth BeamNG cinematic slow-mo impact burst (0.14x for 1.5s real-time, then smoothly ramps back!)
+      if (this.autoSlowMoElapsed < 1.5) {
+        return Math.min(this.slowMoScale, 0.14);
+      }
+      if (this.autoSlowMoElapsed < 2.3) {
+        const t = (this.autoSlowMoElapsed - 1.5) / 0.8;
+        return Math.min(this.slowMoScale, THREE.MathUtils.lerp(0.14, 1.0, t));
+      }
+    }
+    return this.slowMoScale;
+  }
+
   public setShowJBeam(visible: boolean): void {
     this.showJBeam = visible;
     this.jbeamVisualizer.setVisible(visible);
@@ -840,27 +891,44 @@ export class BMWSceneController {
     entry: MountedCarEntry | null,
     playAudio: boolean
   ): void {
+    const effSlowMo = this.getEffectiveSlowMoScale();
     const bursts = phys.drainImpactBursts();
     for (const b of bursts) {
       this.crashEffects.triggerBurst(b);
       if (playAudio) {
-        this.crashAudio.playImpact(b.intensity, phys.glassBroken.windshield || b.intensity > 0.75);
+        this.crashAudio.playImpact(
+          b.intensity,
+          phys.glassBroken.windshield || b.intensity > 0.72,
+          effSlowMo
+        );
       }
     }
     const glassEvents = phys.drainGlassShatterEvents();
     for (const g of glassEvents) {
       this.crashEffects.triggerGlassShatter(g);
       if (playAudio) {
-        this.crashAudio.playPartSnap(Math.min(1.4, g.intensity * 1.1));
+        this.crashAudio.playGlassShatter(Math.min(1.5, g.intensity * 1.08), effSlowMo);
       }
     }
     const sparkEvents = phys.drainScrapeSparkEvents();
     for (const sp of sparkEvents) {
       this.crashEffects.triggerScrapeSpark(sp);
+      if (playAudio && sp.intensity > 0.45) {
+        this.crashAudio.playScrape(sp.intensity * 0.75, effSlowMo);
+      }
     }
     const breakEvents = phys.drainBreakGroupEvents();
     if (breakEvents.length > 0 && entry) {
       this.processBreakGroupEventsFor(entry, phys, breakEvents, playAudio);
+    }
+    const driveAudioEvents = phys.drainDriveAudioEvents();
+    if (playAudio && driveAudioEvents.length > 0) {
+      for (const ev of driveAudioEvents) {
+        if (ev.type === 'shift_up') this.crashAudio.playShiftBrap(ev.intensity);
+        else if (ev.type === 'shift_down') this.crashAudio.playDownshiftBlip(ev.intensity);
+        else if (ev.type === 'bov') this.crashAudio.playBovFlutter(ev.intensity);
+        else if (ev.type === 'backfire') this.crashAudio.playExhaustPop(ev.intensity);
+      }
     }
   }
 
@@ -914,6 +982,7 @@ export class BMWSceneController {
 
     if (presetId === 'chase') {
       this.userOrbitedDuringCrash = false;
+      this.hasPrevFollow = false;
       this.updateCrashChaseCamera(1.0);
     } else if (presetId === 'cockpit' || presetId === 'hood') {
       this.userOrbitedDuringCrash = false;
@@ -1082,7 +1151,7 @@ export class BMWSceneController {
     entry.rigidAnchors.handleBreakGroupEvents(events);
     for (const ev of events) {
       if (playAudio) {
-        this.crashAudio.playPartSnap(ev.intensity);
+        this.crashAudio.playPartSnap(ev.intensity, this.getEffectiveSlowMoScale());
       }
       if (
         ev.group === 'wheel_FL' ||
@@ -1266,18 +1335,43 @@ export class BMWSceneController {
     const wallZ = GRID_MAP_SPEC.wallFrontZ;
     const type = this.physics.impactType;
 
-    // Interactive BeamNG Free-Drive dynamic heading-following chase camera
+    // Interactive BeamNG Free-Drive dynamic velocity-blended drift chase camera
     if (this.physics.phase === 'driving') {
       const p = this.physics.livePose;
       const fwdLen = Math.hypot(p.fx, p.fz) || 1;
       const hx = p.fx / fwdLen;
       const hz = p.fz / fwdLen;
-      const speedKmh = Math.abs(this.physics.carForwardSpeedMs) * 3.6;
-      const distBack = THREE.MathUtils.lerp(6.45, 7.35, THREE.MathUtils.clamp(speedKmh / 200, 0, 1));
-      const camH = THREE.MathUtils.lerp(2.38, 2.65, THREE.MathUtils.clamp(speedKmh / 200, 0, 1));
+      const vMag = Math.hypot(this.physics.driveVx, this.physics.driveVz);
+      const speedKmh = vMag * 3.6;
 
-      _targetCamPos.set(cx - hx * distBack, Math.max(1.85, cy + camH - 0.65), cz - hz * distBack);
-      _targetLookAt.set(cx + hx * 2.2, Math.max(0.35, cy - 0.16), cz + hz * 2.2);
+      // Blend car heading with actual velocity direction when moving forward -> frames drifts dynamically like BeamNG/Forza!
+      let targetDirX = hx;
+      let targetDirZ = hz;
+      if (vMag > 3.5 && this.physics.carForwardSpeedMs > 1.5) {
+        const vxUnit = this.physics.driveVx / vMag;
+        const vzUnit = this.physics.driveVz / vMag;
+        const velWeight = THREE.MathUtils.clamp((vMag - 3.5) / 14, 0, 0.52);
+        targetDirX = hx * (1 - velWeight) + vxUnit * velWeight;
+        targetDirZ = hz * (1 - velWeight) + vzUnit * velWeight;
+        const dLen = Math.hypot(targetDirX, targetDirZ) || 1;
+        targetDirX /= dLen;
+        targetDirZ /= dLen;
+      }
+
+      const dirAlpha = lerpAlpha >= 0.99 ? 1 : Math.min(1, lerpAlpha * 0.72);
+      this.chaseDirX += (targetDirX - this.chaseDirX) * dirAlpha;
+      this.chaseDirZ += (targetDirZ - this.chaseDirZ) * dirAlpha;
+      const cLen = Math.hypot(this.chaseDirX, this.chaseDirZ) || 1;
+      const cdx = this.chaseDirX / cLen;
+      const cdz = this.chaseDirZ / cLen;
+
+      const speedFrac = THREE.MathUtils.clamp(speedKmh / 280, 0, 1);
+      const accelPull = THREE.MathUtils.clamp(this.physics.driveLongG * 0.42, -0.35, 0.55);
+      const distBack = THREE.MathUtils.lerp(6.25, 7.65, speedFrac) + accelPull;
+      const camH = THREE.MathUtils.lerp(2.18, 2.58, speedFrac);
+
+      _targetCamPos.set(cx - cdx * distBack, Math.max(1.75, cy + camH - 0.65), cz - cdz * distBack);
+      _targetLookAt.set(cx + hx * 2.45, Math.max(0.42, cy - 0.08), cz + hz * 2.45);
 
       if (lerpAlpha >= 0.99) {
         this.camera.position.copy(_targetCamPos);
@@ -1286,7 +1380,7 @@ export class BMWSceneController {
         this.camera.position.lerp(_targetCamPos, lerpAlpha);
         this.controls.target.lerp(_targetLookAt, lerpAlpha);
       }
-      const speedFov = THREE.MathUtils.lerp(38, 50, THREE.MathUtils.clamp(speedKmh / 220, 0, 1));
+      const speedFov = THREE.MathUtils.lerp(40, 58, speedFrac);
       const desiredFov = this.computeResponsiveFov(speedFov, this.camera.aspect);
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, desiredFov, lerpAlpha);
       this.camera.updateProjectionMatrix();
@@ -1416,9 +1510,19 @@ export class BMWSceneController {
 
     const rollSpeed = phys.carForwardSpeedMs;
     const cabinPose = phys.livePose;
-    _wheelBasisX.set(cabinPose.rx, cabinPose.ry, cabinPose.rz);
-    _wheelBasisY.set(cabinPose.ux, cabinPose.uy, cabinPose.uz);
-    _wheelBasisZ.set(cabinPose.fx, cabinPose.fy, cabinPose.fz);
+    if (phys.phase === 'driving') {
+      // Keep tires aligned upright on asphalt (yaw-only base) while sprung body rolls & pitches independently above them!
+      const fwdLen = Math.hypot(cabinPose.fx, cabinPose.fz) || 1;
+      const fx = cabinPose.fx / fwdLen;
+      const fz = cabinPose.fz / fwdLen;
+      _wheelBasisX.set(fz, 0, -fx);
+      _wheelBasisY.set(0, 1, 0);
+      _wheelBasisZ.set(fx, 0, fz);
+    } else {
+      _wheelBasisX.set(cabinPose.rx, cabinPose.ry, cabinPose.rz);
+      _wheelBasisY.set(cabinPose.ux, cabinPose.uy, cabinPose.uz);
+      _wheelBasisZ.set(cabinPose.fx, cabinPose.fy, cabinPose.fz);
+    }
     _wheelRotMat.makeBasis(_wheelBasisX, _wheelBasisY, _wheelBasisZ);
     _wheelBaseQuat.setFromRotationMatrix(_wheelRotMat);
     const isUpright = cabinPose.uy > 0.35;
@@ -1438,8 +1542,15 @@ export class BMWSceneController {
       _wheelLocalQuat.setFromEuler(_wheelLocalEuler);
       w.pivot.quaternion.copy(_wheelBaseQuat).multiply(_wheelLocalQuat);
 
-      if (Math.abs(rollSpeed) > 0.05) {
-        w.spinGroup.rotation.x += (rollSpeed / w.radius) * simDt;
+      const spinBonus =
+        phys.phase === 'driving' && !w.isFront
+          ? phys.drivingControls.handbrake && Math.abs(rollSpeed) > 1.5
+            ? -rollSpeed // Handbrake locks rear wheels visually during slides!
+            : phys.driveRearWheelSpin * 16.0
+          : 0;
+      const effRollSpeed = rollSpeed + spinBonus;
+      if (Math.abs(effRollSpeed) > 0.05) {
+        w.spinGroup.rotation.x += (effRollSpeed / w.radius) * simDt;
       }
     }
 
@@ -1550,7 +1661,7 @@ export class BMWSceneController {
   private emitTelemetry(force = false, cachedTelemetry?: CrashTelemetry): void {
     if (!this.onTelemetry) return;
     const now = performance.now();
-    if (!force && now - this.lastTelemetryEmitMs < 65) return;
+    if (!force && now - this.lastTelemetryEmitMs < 16) return;
     this.lastTelemetryEmitMs = now;
     this.onTelemetry(cachedTelemetry ?? this.physics.getTelemetry());
   }
@@ -1605,7 +1716,16 @@ export class BMWSceneController {
 
     // 0. Live BeamNG-Style Soft-Body JBeam Crash Physics Loop (Single-BMW & Coupled Dual-BMW Car-to-Car!)
     if (this.physics.phase !== 'idle') {
-      const simDt = dt * this.slowMoScale;
+      // Trigger cinematic BeamNG Auto Slow-Mo right on physical surface contact!
+      if (this.autoSlowMo && this.physics.hasImpacted && !this.autoSlowMoTriggered) {
+        this.autoSlowMoTriggered = true;
+        this.autoSlowMoElapsed = 0;
+      }
+      if (this.autoSlowMoTriggered) {
+        this.autoSlowMoElapsed += dt;
+      }
+      const effSlowMo = this.getEffectiveSlowMoScale();
+      const simDt = dt * effSlowMo;
       const isC2C = this.isCarToCarMode(this.physics.impactType) && this.opponentEntry !== null;
       const anySimActive =
         this.physics.phase !== 'settled' || (isC2C && this.opponentPhysics.phase !== 'settled');
@@ -1660,9 +1780,35 @@ export class BMWSceneController {
         stillActive = true;
       }
 
-      if (this.state.camera === 'chase' && !this.userOrbitedDuringCrash) {
-        const camAlpha = 1 - Math.exp(-(this.physics.phase === 'driving' ? 8.5 : 5.5) * dt);
-        this.updateCrashChaseCamera(camAlpha);
+      if (this.state.camera === 'chase') {
+        const cx = this.physics.cabinCenterX;
+        const cy = this.physics.cabinCenterY;
+        const cz = this.physics.cabinCenterZ;
+        if (!this.userOrbitedDuringCrash) {
+          const camAlpha = 1 - Math.exp(-(this.physics.phase === 'driving' ? 8.5 : 5.5) * dt);
+          this.updateCrashChaseCamera(camAlpha);
+        } else if (this.hasPrevFollow) {
+          // User orbited in Chase mode: keep orbiting freely around the moving/crashing car without detaching!
+          const dx = cx - this.prevFollowX;
+          const dy = cy - this.prevFollowY;
+          const dz = cz - this.prevFollowZ;
+          this.camera.position.x += dx;
+          this.camera.position.y = Math.max(0.35, this.camera.position.y + dy);
+          this.camera.position.z += dz;
+          this.controls.target.x += dx;
+          this.controls.target.y += dy;
+          this.controls.target.z += dz;
+          // Gently keep orbit center anchored on the car's cabin so it never drifts away
+          const recenter = 1 - Math.exp(-6.0 * dt);
+          this.controls.target.x += (cx - this.controls.target.x) * recenter;
+          this.controls.target.y += (Math.max(0.65, cy) - this.controls.target.y) * recenter;
+          this.controls.target.z += (cz - this.controls.target.z) * recenter;
+          this.controls.update();
+        }
+        this.prevFollowX = cx;
+        this.prevFollowY = cy;
+        this.prevFollowZ = cz;
+        this.hasPrevFollow = true;
       } else if (
         (this.state.camera === 'cockpit' || this.state.camera === 'hood') &&
         !this.userOrbitedDuringCrash
@@ -1672,7 +1818,8 @@ export class BMWSceneController {
       }
     }
 
-    // 0A. Continuous Procedural BMW S58 Inline-6 Engine Audio
+    // 0A. Continuous Procedural BMW S58 Inline-6 Twin-Turbo + Tire Screech + Wind + Steam Audio
+    const effSlowMoAudio = this.getEffectiveSlowMoScale();
     const engineAudioActive =
       !this.isSoftwareGl &&
       (this.physics.phase === 'driving' ||
@@ -1685,7 +1832,23 @@ export class BMWSceneController {
       this.physics.phase === 'accelerating' || this.physics.phase === 'cruising'
         ? 1.0
         : this.physics.drivingControls.throttle;
-    this.crashAudio.updateEngineSound(this.physics.driveRpm, audioThrottle, engineAudioActive);
+    const liveSpeedKmh =
+      this.physics.phase === 'driving'
+        ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
+        : Math.abs(this.physics.carForwardSpeedMs) * 3.6;
+    this.crashAudio.updateContinuousAudio({
+      rpm: this.physics.driveRpm,
+      throttle: audioThrottle,
+      speedKmh: liveSpeedKmh,
+      boostBar:
+        this.physics.phase === 'accelerating' || this.physics.phase === 'cruising'
+          ? Math.max(0.45, this.physics.driveBoostBar)
+          : this.physics.driveBoostBar,
+      tireSlip: this.physics.phase === 'driving' ? this.physics.driveTireSlip : 0,
+      engineSmoke: this.physics.engineSmokeIntensity,
+      slowMoScale: effSlowMoAudio,
+      active: engineAudioActive,
+    });
 
     // 0B. Automatic Post-Crash & Manual Hazard Warning Lights (1.6 Hz authentic European flasher on BOTH BMWs!)
     const hazardsActive = this.state.hazardsOn || this.autoHazardsTriggered;

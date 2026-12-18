@@ -191,13 +191,15 @@ export interface CrashSpeedPreset {
 }
 
 export const CRASH_SPEED_PRESETS: CrashSpeedPreset[] = [
+  { kmh: 10, label: '10 km/h', tag: 'Choc Parking' },
+  { kmh: 30, label: '30 km/h', tag: 'Urbain' },
   { kmh: 50, label: '50 km/h', tag: 'Euro NCAP' },
   { kmh: 64, label: '64 km/h', tag: 'IIHS' },
-  { kmh: 80, label: '80 km/h', tag: 'ADAC' },
-  { kmh: 100, label: '100 km/h', tag: 'Crash Extrême' },
-  { kmh: 130, label: '130 km/h', tag: 'Autoroute' },
-  { kmh: 180, label: '180 km/h', tag: 'BeamNG Extrême' },
-  { kmh: 220, label: '220 km/h', tag: 'Super-Choc' },
+  { kmh: 100, label: '100 km/h', tag: 'Crash Sévère' },
+  { kmh: 150, label: '150 km/h', tag: 'Autoroute +' },
+  { kmh: 200, label: '200 km/h', tag: 'BeamNG Extrême' },
+  { kmh: 250, label: '250 km/h', tag: 'V-Max' },
+  { kmh: 300, label: '300 km/h', tag: 'Destruction Totale' },
 ];
 
 export const SLOW_MO_PRESETS: Array<{ value: number; label: string }> = [

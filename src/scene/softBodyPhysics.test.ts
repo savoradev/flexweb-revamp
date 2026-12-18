@@ -833,6 +833,133 @@ test('Dual-BMW Car-to-Car Collisions (50% Offset Head-On & T-Bone at 64 km/h): m
   assert.ok(tStriker.airbagFront >= 0.95, `Striking BMW must deploy front airbags, got ${tStriker.airbagFront.toFixed(2)}`);
 });
 
+test('Zero pre-impact deformation: car stays 100% rigid right up to exact physical wall contact across 10-300 km/h', () => {
+  for (const spd of [10, 30, 64, 150, 300] as const) {
+    const sim = new SoftBodyCarPhysics();
+    sim.launchCrash(spd, 1.0, 'full', 5);
+    let maxNonRigidCm = 0;
+    let preImpactFrames = 0;
+
+    for (let f = 0; f < 260; f++) {
+      sim.step(1 / 60);
+      const t = sim.getTelemetry();
+      if (!t.hasImpacted) {
+        preImpactFrames++;
+        assert.equal(t.frontalCrushCm, 0, `${spd} km/h must report 0.0cm crush before impact`);
+        const p = sim.livePose;
+        for (const n of sim.nodes) {
+          const oy = n.ry - 0.65;
+          const ex = p.x + p.rx * n.rx + p.ux * oy + p.fx * n.rz;
+          const ey = p.y + p.ry * n.rx + p.uy * oy + p.fy * n.rz;
+          const ez = p.z + p.rz * n.rx + p.uz * oy + p.fz * n.rz;
+          const errCm = Math.hypot(n.x - ex, n.y - ey, n.z - ez) * 100;
+          if (errCm > maxNonRigidCm) maxNonRigidCm = errCm;
+        }
+      } else {
+        break;
+      }
+    }
+
+    assert.ok(preImpactFrames > 0, `${spd} km/h test must sample pre-impact frames`);
+    assert.ok(
+      maxNonRigidCm < 0.05,
+      `${spd} km/h must have ZERO pre-impact deformation (<0.05cm), got ${maxNonRigidCm.toFixed(3)}cm`
+    );
+  }
+});
+
+test('BeamNG 10-300 km/h Concrete Wall Ladder: gentle 10 km/h tap up to 300 km/h extreme pancake with ZERO wall clipping', () => {
+  const wallZ = GRID_MAP_SPEC.wallFrontZ;
+  const results: Array<{ spd: number; crush: number; maxOverWallCm: number; airbag: number; ws: boolean }> = [];
+
+  for (const spd of [10, 30, 150, 250, 300] as const) {
+    const sim = new SoftBodyCarPhysics();
+    sim.launchCrash(spd, 1.0, 'full', 7);
+    let maxCrush = 0;
+    let maxZ = -Infinity;
+
+    for (let f = 0; f < 220; f++) {
+      sim.step(1 / 60);
+      const t = sim.getTelemetry();
+      maxCrush = Math.max(maxCrush, t.frontalCrushCm);
+      for (const n of sim.nodes) {
+        assert.ok(Number.isFinite(n.x) && Number.isFinite(n.y) && Number.isFinite(n.z), `Finite nodes at ${spd} km/h`);
+        if (n.z > maxZ) maxZ = n.z;
+      }
+    }
+
+    const fin = sim.getTelemetry();
+    const maxOverWallCm = (maxZ - wallZ) * 100;
+    results.push({ spd, crush: maxCrush, maxOverWallCm, airbag: fin.airbagFront, ws: sim.glassBroken.windshield });
+    console.log(
+      `[wall ladder ${spd} km/h] crush=${maxCrush.toFixed(1)}cm roof=${fin.roofCrushCm.toFixed(1)}cm ` +
+        `overWall=${maxOverWallCm.toFixed(2)}cm airbag=${fin.airbagFront.toFixed(2)} ws=${sim.glassBroken.windshield}`
+    );
+
+    assert.ok(
+      maxOverWallCm <= 5.0,
+      `Wall ${spd} km/h must NEVER clip through concrete wall (<=5cm), got ${maxOverWallCm.toFixed(1)}cm`
+    );
+  }
+
+  const r10 = results[0];
+  const r30 = results[1];
+  const r150 = results[2];
+  const r250 = results[3];
+  const r300 = results[4];
+
+  assert.ok(r10.crush >= 2 && r10.crush <= 20, `10 km/h bump should stay gentle (2-20cm), got ${r10.crush.toFixed(1)}cm`);
+  assert.equal(r10.airbag, 0, '10 km/h low-speed bump must NOT fire airbags');
+  assert.equal(r10.ws, false, '10 km/h low-speed bump must NOT shatter windshield');
+  assert.ok(r30.crush > r10.crush + 10, `30 km/h crush (${r30.crush.toFixed(1)}cm) must exceed 10 km/h (${r10.crush.toFixed(1)}cm)`);
+  assert.ok(r150.crush >= 145, `150 km/h must deeply crush front structure (>=145cm), got ${r150.crush.toFixed(1)}cm`);
+  assert.ok(r250.crush >= 195, `250 km/h must achieve severe pancake crush (>=195cm), got ${r250.crush.toFixed(1)}cm`);
+  assert.ok(r300.crush >= 210, `300 km/h must achieve catastrophic pancake crush (>=210cm), got ${r300.crush.toFixed(1)}cm`);
+  assert.ok(r300.crush >= r250.crush - 2, `300 km/h crush must be at least as deep as 250 km/h`);
+});
+
+test('Pacejka 4-Wheel Free-Drive Physics: S58 twin-turbo boost, controllable handbrake drift, and BOV/exhaust audio events', () => {
+  const sim = new SoftBodyCarPhysics();
+  sim.startFreeDrive();
+
+  // 1. Accelerate hard for 2.8 s -> boost spools > 0.6 bar, shift-up event fires
+  sim.setDrivingControls({ throttle: 1, brake: 0, steer: 0, handbrake: false });
+  let peakBoost = -1;
+  const audioTypes = new Set<string>();
+  for (let f = 0; f < 170; f++) {
+    sim.step(1 / 60);
+    peakBoost = Math.max(peakBoost, sim.getTelemetry().boostBar);
+    for (const ev of sim.drainDriveAudioEvents()) audioTypes.add(ev.type);
+  }
+  assert.ok(peakBoost >= 0.6, `S58 twin-turbo boost must spool >=0.6 bar under WOT, got ${peakBoost.toFixed(2)} bar`);
+
+  // 2. Lift throttle sharply -> BOV flutter & overrun exhaust backfire pop fire
+  sim.setDrivingControls({ throttle: 0, brake: 0, steer: 0, handbrake: false });
+  for (let f = 0; f < 30; f++) {
+    sim.step(1 / 60);
+    for (const ev of sim.drainDriveAudioEvents()) audioTypes.add(ev.type);
+  }
+  assert.ok(audioTypes.has('bov'), `Sharp lift-off from boost must trigger BOV flutter event (got ${[...audioTypes].join(',')})`);
+  assert.ok(audioTypes.has('backfire'), `High-RPM lift-off must trigger overrun exhaust pop event (got ${[...audioTypes].join(',')})`);
+
+  // 3. Steer + handbrake initiate drift -> measurable drift angle & tire slip
+  sim.setDrivingControls({ throttle: 0.7, brake: 0, steer: 1, handbrake: true });
+  let maxDriftDeg = 0;
+  let maxTireSlip = 0;
+  for (let f = 0; f < 35; f++) {
+    sim.step(1 / 60);
+    const t = sim.getTelemetry();
+    maxDriftDeg = Math.max(maxDriftDeg, Math.abs(t.driftAngleDeg));
+    maxTireSlip = Math.max(maxTireSlip, t.tireSlip);
+  }
+  console.log(
+    `[pacejka drift] peakBoost=${peakBoost.toFixed(2)}bar maxDrift=${maxDriftDeg.toFixed(1)}deg ` +
+      `maxSlip=${maxTireSlip.toFixed(2)} audio=[${[...audioTypes].join(',')}]`
+  );
+  assert.ok(maxDriftDeg >= 8, `Handbrake + steer must initiate real drift angle (>=8 deg), got ${maxDriftDeg.toFixed(1)} deg`);
+  assert.ok(maxTireSlip >= 0.35, `Drift must generate tire slip for screech/smoke (>=0.35), got ${maxTireSlip.toFixed(2)}`);
+});
+
 
 
 
