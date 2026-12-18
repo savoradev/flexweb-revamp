@@ -655,11 +655,6 @@ export function patchMaterialForJBeamGpuSkinning(
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-          {
-            vec3 mfCell = floor(vJBeamRestPos * 520.0);
-            float mfVal = fract(sin(dot(mfCell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
-            roughnessFactor = clamp(roughnessFactor + (mfVal - 0.5) * 0.018, 0.04, 0.95);
-          }
           if (uJBeamActive > 0.5 && vJBeamSoot > 0.02) {
             roughnessFactor = mix(roughnessFactor, 0.94, clamp(vJBeamSoot, 0.0, 0.92));
           }`
@@ -674,21 +669,19 @@ export function patchMaterialForJBeamGpuSkinning(
         .replace(
           '#include <opaque_fragment>',
           `{
-            vec3 jbViewDir = normalize(vViewPosition);
-            float jbNdv = clamp(dot(normalize(normal), jbViewDir), 0.0, 1.0);
-            float jbFresnel = pow(1.0 - jbNdv, 2.8);
-            // Physically gated sunlit metallic lacquer depth (shimmers ONLY inside bright highlights, ZERO shadow-side speckles!)
-            float jbLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
-            float jbHighlightGate = smoothstep(0.28, 0.95, jbLuma);
-            vec3 jbFlakeCell = floor(vJBeamRestPos * 680.0);
-            float jbFlakeA = fract(sin(dot(jbFlakeCell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
-            float jbFlakeB = fract(sin(dot(jbFlakeCell + 17.3, vec3(269.5, 183.3, 113.5))) * 29143.1731);
-            float jbShimmer = 0.5 + 0.5 * sin(dot(jbViewDir, vec3(13.0, 21.0, 17.0)) + jbFlakeB * 6.2831);
-            float jbSootMask = uJBeamActive > 0.5 ? (1.0 - clamp(vJBeamSoot * 1.15, 0.0, 1.0)) : 1.0;
-            float jbGlint = smoothstep(0.86, 0.995, jbFlakeA) * jbShimmer * jbHighlightGate * jbSootMask * metalnessFactor;
-            // Rich multi-layer BMW Individual metallic candy-coat contour depth + fine sunlit metallic sheen
+            float jbNdv = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
+            float jbInv = 1.0 - jbNdv;
+            float jbFresnel = jbInv * jbInv * jbInv;
             outgoingLight *= mix(1.0, 0.88, jbFresnel * 0.45);
-            outgoingLight += (diffuseColor.rgb * 1.15 + vec3(0.14, 0.13, 0.11)) * jbGlint * 0.16;
+            float jbLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
+            if (jbLuma > 0.28) {
+              float jbHighlightGate = smoothstep(0.28, 0.95, jbLuma);
+              vec3 jbFlakeCell = floor(vJBeamRestPos * 640.0);
+              float jbFlakeA = fract(sin(dot(jbFlakeCell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+              float jbSootMask = uJBeamActive > 0.5 ? (1.0 - clamp(vJBeamSoot * 1.15, 0.0, 1.0)) : 1.0;
+              float jbGlint = smoothstep(0.86, 0.995, jbFlakeA) * jbHighlightGate * jbSootMask * metalnessFactor;
+              outgoingLight += (diffuseColor.rgb * 1.15 + vec3(0.14, 0.13, 0.11)) * jbGlint * 0.16;
+            }
           }
           #include <opaque_fragment>`
         );

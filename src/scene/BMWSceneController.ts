@@ -294,7 +294,8 @@ export class BMWSceneController {
 
     this.scene = new THREE.Scene();
 
-    this.maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    // 4x AF preserves crisp tarmac/paint detail while cutting GPU texture bandwidth up to 4x during video recording
+    this.maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
 
     // One-time GPU bake (<3ms) of seamless 1024x1024 volumetric cumulus/cirrus atlas shared by BOTH skybox & PMREM reflections!
     this.cloudRenderTarget = bakeSeamlessCloudTexture(this.renderer, this.maxAniso);
@@ -2339,9 +2340,9 @@ export class BMWSceneController {
     } else {
       const targetCap =
         q === 'low'
-          ? 1.0
+          ? 0.85
           : q === 'medium'
-            ? Math.min(dpr, 1.1)
+            ? Math.min(dpr, 1.05)
             : q === 'ultra'
               ? Math.min(dpr, 2.0)
               : Math.min(dpr, 1.25);
@@ -2764,11 +2765,18 @@ export class BMWSceneController {
     this.frameId = window.requestAnimationFrame((now) => {
       if (this.disposed) return;
       this.renderDirty = false;
+      if (document.hidden) {
+        this.lastTickMs = now;
+        this.renderBusy = false;
+        this.requestRender();
+        return;
+      }
       const rawFrameMs = this.lastTickMs > 0 ? now - this.lastTickMs : 16.6;
-      const dt = Math.min(0.05, Math.max(0.001, rawFrameMs / 1000));
+      // Cap sim dt at 25ms to prevent physics substep "spiral of death" when screen-recording drops a frame
+      const dt = Math.min(0.025, Math.max(0.001, rawFrameMs / 1000));
       this.lastTickMs = now;
 
-      // Adaptive resolution scaling: only active when Resolution = Auto & Graphics = Auto
+      // Fast adaptive resolution scaling: only active when Resolution = Auto & Graphics = Auto
       if (
         !this.isSoftwareGl &&
         this.resolutionScale === 'auto' &&
@@ -2776,13 +2784,23 @@ export class BMWSceneController {
         rawFrameMs > 2 &&
         rawFrameMs < 120
       ) {
-        this.emaFrameMs = this.emaFrameMs * 0.92 + rawFrameMs * 0.08;
-        if (now - this.lastDprAdjustMs > 1200) {
+        this.emaFrameMs = this.emaFrameMs * 0.88 + rawFrameMs * 0.12;
+        if (now - this.lastDprAdjustMs > 600) {
           let nextDpr = this.currentPixelRatio;
-          if (this.emaFrameMs > 23 && this.currentPixelRatio > 0.85) {
-            nextDpr = this.currentPixelRatio > 1.05 ? 1.0 : 0.85;
+          if (this.emaFrameMs > 21 && this.currentPixelRatio > 0.72) {
+            nextDpr =
+              this.currentPixelRatio > 1.05
+                ? 1.0
+                : this.currentPixelRatio > 0.88
+                  ? 0.85
+                  : 0.72;
           } else if (this.emaFrameMs < 13.5 && this.currentPixelRatio < this.maxPixelRatio) {
-            nextDpr = this.currentPixelRatio < 0.95 ? 1.0 : this.maxPixelRatio;
+            nextDpr =
+              this.currentPixelRatio < 0.8
+                ? 0.85
+                : this.currentPixelRatio < 0.95
+                  ? 1.0
+                  : this.maxPixelRatio;
           }
           if (nextDpr !== this.currentPixelRatio) {
             this.currentPixelRatio = nextDpr;

@@ -77,26 +77,67 @@ const INITIAL_TELEMETRY: CrashTelemetry = {
   tcsActive: false,
 };
 
+const PREFS_STORAGE_KEY = 'flexweb-crash-prefs-v1';
+
+interface SavedPrefs {
+  state?: Partial<ShowroomState>;
+  dockOpen?: boolean;
+  crashSpeedKmh?: number;
+  impactType?: ImpactType;
+  slowMo?: number;
+  autoSlowMo?: boolean;
+  audioMuted?: boolean;
+  graphicsQuality?: GraphicsQualityId;
+  resolutionScale?: ResolutionScaleId;
+}
+
+function loadSavedPrefs(): SavedPrefs {
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as SavedPrefs;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
+  const initialPrefsRef = useRef<SavedPrefs | null>(null);
+  if (initialPrefsRef.current === null) {
+    initialPrefsRef.current = loadSavedPrefs();
+  }
+  const saved = initialPrefsRef.current;
+
+  const initialShowroomState: ShowroomState = {
+    ...DEFAULT_SHOWROOM_STATE,
+    ...(saved.state ?? {}),
+    doorsOpen: false,
+    wheelSpin: false,
+    steerDeg: 0,
+  };
+
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<BMWSceneController | null>(null);
 
-  const [state, setState] = useState<ShowroomState>(DEFAULT_SHOWROOM_STATE);
-  const [dockOpen, setDockOpen] = useState(true);
+  const [state, setState] = useState<ShowroomState>(initialShowroomState);
+  const [dockOpen, setDockOpen] = useState<boolean>(saved.dockOpen ?? true);
   const [guiHidden, setGuiHidden] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityId>('auto');
-  const [resolutionScale, setResolutionScale] = useState<ResolutionScaleId>('auto');
-  const [webglError, setWebglError] = useState<string | null>(null);
-  const [modelLoading, setModelLoading] = useState<boolean>(
-    DEFAULT_SHOWROOM_STATE.carModel === 'bmw-m4-gltf'
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQualityId>(
+    saved.graphicsQuality ?? 'auto'
   );
+  const [resolutionScale, setResolutionScale] = useState<ResolutionScaleId>(
+    saved.resolutionScale ?? 'auto'
+  );
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [modelLoading, setModelLoading] = useState<boolean>(true);
 
-  const [crashSpeedKmh, setCrashSpeedKmh] = useState<number>(64);
-  const [impactType, setImpactType] = useState<ImpactType>('full');
-  const [slowMo, setSlowMo] = useState<number>(1);
-  const [autoSlowMo, setAutoSlowMo] = useState<boolean>(false);
-  const [audioMuted, setAudioMuted] = useState<boolean>(false);
+  const [crashSpeedKmh, setCrashSpeedKmh] = useState<number>(saved.crashSpeedKmh ?? 64);
+  const [impactType, setImpactType] = useState<ImpactType>(saved.impactType ?? 'full');
+  const [slowMo, setSlowMo] = useState<number>(saved.slowMo ?? 1);
+  const [autoSlowMo, setAutoSlowMo] = useState<boolean>(saved.autoSlowMo ?? false);
+  const [audioMuted, setAudioMuted] = useState<boolean>(saved.audioMuted ?? false);
   const [showJBeam, setShowJBeam] = useState<boolean>(false);
   const [telemetry, setTelemetry] = useState<CrashTelemetry>(INITIAL_TELEMETRY);
   const [vehicles, setVehicles] = useState<SpawnedVehicleInfo[]>([]);
@@ -107,6 +148,50 @@ export default function App() {
     handbrake: false,
   });
 
+  // Persist user settings in localStorage so refreshing never loses setup
+  useEffect(() => {
+    try {
+      const payload: SavedPrefs = {
+        state: {
+          carModel: state.carModel,
+          paint: state.paint,
+          caliper: state.caliper,
+          studio: state.studio,
+          camera: state.camera,
+          lightMode: state.lightMode,
+          hazardsOn: state.hazardsOn,
+        },
+        dockOpen,
+        crashSpeedKmh,
+        impactType,
+        slowMo,
+        autoSlowMo,
+        audioMuted,
+        graphicsQuality,
+        resolutionScale,
+      };
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  }, [
+    state.carModel,
+    state.paint,
+    state.caliper,
+    state.studio,
+    state.camera,
+    state.lightMode,
+    state.hazardsOn,
+    dockOpen,
+    crashSpeedKmh,
+    impactType,
+    slowMo,
+    autoSlowMo,
+    audioMuted,
+    graphicsQuality,
+    resolutionScale,
+  ]);
+
   // Mount Three.js WebGLRenderer & scene exactly once
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -115,7 +200,7 @@ export default function App() {
     try {
       const controller = new BMWSceneController(
         mount,
-        DEFAULT_SHOWROOM_STATE,
+        initialShowroomState,
         (msg) => setWebglError(msg),
         (t) => setTelemetry(t),
         (loading) => setModelLoading(loading),
@@ -139,6 +224,24 @@ export default function App() {
         }
       );
       controllerRef.current = controller;
+      if (saved.impactType && saved.impactType !== 'full') {
+        controller.setImpactType(saved.impactType);
+      }
+      if (saved.slowMo && saved.slowMo !== 1) {
+        controller.setSlowMo(saved.slowMo);
+      }
+      if (saved.autoSlowMo) {
+        controller.setAutoSlowMo(true);
+      }
+      if (saved.audioMuted) {
+        controller.setAudioMuted(true);
+      }
+      if (saved.graphicsQuality && saved.graphicsQuality !== 'auto') {
+        controller.setGraphicsQuality(saved.graphicsQuality);
+      }
+      if (saved.resolutionScale && saved.resolutionScale !== 'auto') {
+        controller.setResolutionScale(saved.resolutionScale);
+      }
     } catch (err) {
       setWebglError(
         err instanceof Error
