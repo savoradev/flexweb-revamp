@@ -220,6 +220,8 @@ export class BMWSceneController {
   private showJBeam = false;
   private hazardClock = 0;
   private autoHazardsTriggered = false;
+  private autoHazardsDismissed = false;
+  private suppressManualHazards = false;
   private fleet: FleetVehicle[] = [];
   private activeVehicleId = 'car-1';
   private nextVehicleSeq = 1;
@@ -1265,6 +1267,7 @@ export class BMWSceneController {
     this.activeEntry.rigidAnchors.reset();
     this.activeEntry.rig.airbags.setDeploy(0, 0);
     this.autoHazardsTriggered = false;
+    this.autoHazardsDismissed = false;
     this.autoSlowMoTriggered = false;
     this.autoSlowMoElapsed = 0;
     this.chaseDirX = 0;
@@ -1351,6 +1354,7 @@ export class BMWSceneController {
       this.resetWheelPosesFor(this.activeEntry);
     }
     this.autoHazardsTriggered = false;
+    this.autoHazardsDismissed = false;
     this.autoSlowMoTriggered = false;
     this.autoSlowMoElapsed = 0;
     this.chaseDirX = 0;
@@ -1592,7 +1596,18 @@ export class BMWSceneController {
       this.updateVehicleLighting();
     }
     if (prev.hazardsOn !== next.hazardsOn) {
-      this.activeEntry?.rig.hazardLights.setState(next.hazardsOn || this.autoHazardsTriggered);
+      if (this.autoHazardsTriggered && !this.autoHazardsDismissed) {
+        this.autoHazardsDismissed = true;
+        this.autoHazardsTriggered = false;
+        this.opponentAutoHazards = false;
+        this.suppressManualHazards = next.hazardsOn;
+        this.activeEntry?.rig.hazardLights.setState(false);
+        this.opponentEntry?.rig.hazardLights.setState(false);
+        this.requestRender();
+      } else {
+        this.suppressManualHazards = false;
+        this.activeEntry?.rig.hazardLights.setState(next.hazardsOn);
+      }
     }
     if (prev.studio !== next.studio) {
       const nextEnv = createAutomotiveStudioEnvironment(
@@ -2144,7 +2159,7 @@ export class BMWSceneController {
           this.opponentAutoHazards = true;
           if (this.isSoftwareGl) entry.rig.hazardLights.setState(true);
         }
-      } else if (!this.autoHazardsTriggered) {
+      } else if (!this.autoHazardsTriggered && !this.autoHazardsDismissed) {
         this.autoHazardsTriggered = true;
         if (this.isSoftwareGl) entry.rig.hazardLights.setState(true);
       }
@@ -2699,7 +2714,8 @@ export class BMWSceneController {
     });
 
     // 0B. Automatic Post-Crash & Manual Hazard Warning Lights (~1.3 Hz authentic automotive flasher)
-    const hazardsActive = this.state.hazardsOn || this.autoHazardsTriggered;
+    const hazardsActive =
+      this.autoHazardsTriggered || (this.state.hazardsOn && !this.suppressManualHazards);
     const oppHazardsActive =
       this.isCarToCarMode(this.physics.impactType) &&
       this.opponentEntry !== null &&

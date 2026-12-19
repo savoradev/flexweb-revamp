@@ -1931,7 +1931,7 @@ export class CrashEffectsSystem {
   private readonly trimGeo: THREE.BufferGeometry;
   private readonly trimMat: THREE.MeshStandardMaterial;
 
-  private readonly sparkCount = 110;
+  private readonly sparkCount = 260;
   private readonly sparks: DebrisPiece[] = [];
   private readonly sparkMesh: THREE.InstancedMesh;
   private readonly sparkGeo: THREE.BufferGeometry;
@@ -2127,12 +2127,12 @@ export class CrashEffectsSystem {
     this.trimMesh.instanceMatrix.needsUpdate = true;
     if (this.trimMesh.instanceColor) this.trimMesh.instanceColor.needsUpdate = true;
 
-    // 2. High-energy incandescent golden-white & hot-amber additive spark streaks aligned to velocity vector
-    this.sparkGeo = new THREE.BoxGeometry(0.0054, 0.0054, 0.19);
+    // 2. High-energy incandescent white-gold & hot-amber additive spark streaks aligned to velocity vector
+    this.sparkGeo = new THREE.BoxGeometry(0.013, 0.013, 0.44);
     this.sparkMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color('#ffffff'),
       transparent: true,
-      opacity: 0.98,
+      opacity: 1.0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -2143,7 +2143,7 @@ export class CrashEffectsSystem {
     this.sparkMesh.visible = false;
     this.group.add(this.sparkMesh);
 
-    const sparkPalette = ['#fff8dc', '#ffe296', '#ffbc48', '#fff4cc', '#ff9d2e'];
+    const sparkPalette = ['#ffffff', '#fff3a8', '#ffd166', '#ffaa33', '#ff7e1a'];
     for (let i = 0; i < this.sparkCount; i++) {
       this.sparks.push({
         active: false,
@@ -2647,21 +2647,21 @@ export class CrashEffectsSystem {
 
     // 2. High-energy incandescent golden-white metallic sparks (bursting radially & skipping off concrete!)
     let sSpawned = 0;
-    const sTarget = Math.min(58, Math.round(28 + scale * 26));
+    const sTarget = Math.min(130, Math.round(64 + scale * 58));
     for (let i = 0; i < this.sparkCount && sSpawned < sTarget; i++) {
       const s = this.sparks[i];
       if (s.active) continue;
       sSpawned++;
       s.active = true;
       s.settled = false;
-      s.x = event.x + (this.rand() - 0.5) * 1.25;
-      s.y = Math.max(0.14, event.y - 0.08 + (this.rand() - 0.45) * 0.48);
-      s.z = event.z - 0.06;
-      s.vx = (this.rand() - 0.5) * 21 * scale;
-      s.vy = 1.8 + this.rand() * 9.2 * scale;
-      s.vz = -(2.4 + this.rand() * 11.5 * scale);
+      s.x = event.x + (this.rand() - 0.5) * 1.45;
+      s.y = Math.max(0.14, event.y - 0.08 + (this.rand() - 0.45) * 0.56);
+      s.z = event.z - 0.08;
+      s.vx = (this.rand() - 0.5) * 23 * scale;
+      s.vy = 2.2 + this.rand() * 10.5 * scale;
+      s.vz = -(2.8 + this.rand() * 12.5 * scale);
       s.age = 0;
-      s.life = 0.38 + this.rand() * 0.52;
+      s.life = 0.55 + this.rand() * 0.65;
     }
 
     // 3. Warm sunlit volumetric concrete impact dust & coolant vapor plume billowing low along ground
@@ -2722,7 +2722,7 @@ export class CrashEffectsSystem {
 
   public triggerScrapeSpark(event: ScrapeSparkEvent): void {
     const scale = Math.max(0.4, Math.min(1.5, event.intensity));
-    const count = Math.max(2, Math.round(3 + scale * 3));
+    const count = Math.max(6, Math.round(8 + scale * 8));
     this.sparkMesh.visible = true;
     let spawned = 0;
     for (let i = 0; i < this.sparkCount && spawned < count; i++) {
@@ -2731,14 +2731,14 @@ export class CrashEffectsSystem {
       spawned++;
       s.active = true;
       s.settled = false;
-      s.x = event.x + (this.rand() - 0.5) * 0.22;
-      s.y = Math.max(0.05, event.y + this.rand() * 0.08);
-      s.z = event.z + (this.rand() - 0.5) * 0.22;
-      s.vx = event.vx + (this.rand() - 0.5) * 5.2 * scale;
-      s.vy = Math.max(0.8, event.vy) + this.rand() * 3.6 * scale;
-      s.vz = event.vz + (this.rand() - 0.5) * 5.2 * scale;
+      s.x = event.x + (this.rand() - 0.5) * 0.28;
+      s.y = Math.max(0.05, event.y + this.rand() * 0.12);
+      s.z = event.z + (this.rand() - 0.5) * 0.28;
+      s.vx = event.vx + (this.rand() - 0.5) * 6.5 * scale;
+      s.vy = Math.max(1.2, event.vy) + this.rand() * 4.5 * scale;
+      s.vz = event.vz + (this.rand() - 0.5) * 6.5 * scale;
       s.age = 0;
-      s.life = 0.22 + this.rand() * 0.34;
+      s.life = 0.34 + this.rand() * 0.44;
     }
   }
 
@@ -2875,7 +2875,11 @@ export class CrashEffectsSystem {
         this.dummy.position.set(s.x, s.y, s.z);
         this.dummy.rotation.order = 'YXZ';
         this.dummy.rotation.set(pitch, Math.atan2(s.vx, s.vz), 0);
-        this.dummy.scale.set(fade * 0.86, fade * 0.86, 0.42 + Math.min(1.65, spd * 0.13) * fade);
+        this.dummy.scale.set(
+          Math.max(0.25, fade) * 1.15,
+          Math.max(0.25, fade) * 1.15,
+          0.75 + Math.min(2.6, spd * 0.18) * fade
+        );
         this.dummy.updateMatrix();
         this.sparkMesh.setMatrixAt(i, this.dummy.matrix);
       }
