@@ -718,29 +718,35 @@ function upgradeGltfMaterial(
       mesh.material = materials.windshieldGlass;
       return;
     }
-    // 5. Headlight crystal covers & DRLs
+    // 5. Headlight crystal covers, iconic hexagonal angel-eye DRL signature & projectors
     if (/^ARm4_headlightglass/.test(nodeName)) {
       mesh.material = materials.headlightLens;
       return;
     }
-    if (
-      matName === 'ARm4_runninglight' ||
-      matName === 'ARm4_lowbeam' ||
-      matName === 'ARm4_highbeam' ||
-      matName === 'ARm4_headsignal_L' ||
-      matName === 'ARm4_headsignal_L_alt.001' ||
-      (/^ARm4_headlight_/.test(nodeName) && /signal|light/i.test(matName))
-    ) {
+    if (matName === 'ARm4_runninglight') {
       mesh.material = materials.drlBlade;
       return;
     }
-    // 6. Taillights & smoked lenses
+    if (matName === 'ARm4_lowbeam' || matName === 'ARm4_highbeam') {
+      mesh.material = materials.headlightOptic;
+      return;
+    }
     if (
-      matName === 'ARm4_taillight_alt.001' ||
+      matName === 'ARm4_headsignal_L' ||
+      matName === 'ARm4_headsignal_L_alt.001' ||
       matName === 'ARm4_tailsignal_L' ||
-      matName === 'ARm4_chmsl' ||
-      (/^ARm4_(taillight|trunklight)/.test(nodeName) && /signal|light|rgb/i.test(matName))
+      matName === 'ARm4_signal_L' ||
+      matName === 'ARm4_signal_R'
     ) {
+      mesh.material = materials.turnSignalAmber;
+      return;
+    }
+    if (matName === 'ARm4_rev.001') {
+      mesh.material = materials.reverseLight;
+      return;
+    }
+    // 6. Taillights: ONLY the 3D GTS/CS OLED signature blades glow crimson inside dark smoked glass!
+    if (matName === 'ARm4_taillight_alt.001' || matName === 'ARm4_chmsl') {
       mesh.material = materials.taillightBlade;
       return;
     }
@@ -802,32 +808,41 @@ function upgradeGltfMaterial(
       mesh.material = materials.windshieldGlass;
       return;
     }
-    // 4. Headlights & DRLs
+    // 4. Headlights: iconic split-level DRL signature bars vs main projectors
     if (/^inmx7m60i_headlightglass/.test(nodeName)) {
       mesh.material = materials.headlightLens;
       return;
     }
+    if (matName === 'inmx7m60i_running_l' || matName === 'inmx7m60i_running_r') {
+      mesh.material = materials.drlBlade;
+      return;
+    }
     if (
-      matName === 'inmx7m60i_running_l' ||
-      matName === 'inmx7m60i_running_r' ||
       matName === 'inmx7m60i_highbeam' ||
       matName === 'inmx7m60i_headlight' ||
       matName === 'inmx7m60i_headlight2' ||
       matName === 'inmx7m60i_fog'
     ) {
-      mesh.material = materials.drlBlade;
+      mesh.material = materials.headlightOptic;
       return;
     }
-    // 5. Taillights & smoked tail lenses
+    if (matName === 'inmx7m60i_signalL' || matName === 'inmx7m60i_signalR') {
+      mesh.material = materials.turnSignalAmber;
+      return;
+    }
+    // 5. Taillights: ONLY the 3D sculpted L-bar LED tubes glow crimson; passive reflectors stay dark glossy ruby
     if (
       matName === 'inmx7m60i_taillight' ||
       matName === 'inmx7m60i_taillight2' ||
       matName === 'inmx7m60i_taillight3' ||
       matName === 'inmx7m60i_rearlights' ||
-      matName === 'inmx7m60i_chmsl' ||
-      matName === 'inmx7m60i_red'
+      matName === 'inmx7m60i_chmsl'
     ) {
       mesh.material = materials.taillightBlade;
+      return;
+    }
+    if (matName === 'inmx7m60i_red') {
+      mesh.material = materials.reflectorRed;
       return;
     }
     if (/^inmx7m60i_(ltailglass|rtailglass|gateglass)$/.test(nodeName)) {
@@ -863,7 +878,7 @@ function upgradeGltfMaterial(
       return;
     }
   } else {
-    // Default G82 2024 BMW M4
+    // Default G82 2024 BMW M4 LCI
     if (matName === 'M4_2024_paint') {
       mesh.material = materials.paint;
       return;
@@ -885,16 +900,35 @@ function upgradeGltfMaterial(
       mesh.material = materials.taillightLens;
       return;
     }
+    // G82 2024 LCI Laserlight 3D fiber-optic taillight signature blades (mesh names end with _taillight_2025_0, _LS5_0, _RS3_0)
     if (
       matName === 'M4_2024_fogred' ||
       /taillight/i.test(matName) ||
-      (/^M4_2024_taillight/i.test(nodeName) && /led|light|red|running|brake|glow/i.test(matName))
+      /_taillight_2025_|_LS5_|_RS3_/i.test(mesh.name) ||
+      (/^M4_2024_tail/i.test(nodeName) && /led|light|red|running|brake|glow/i.test(matName))
     ) {
       mesh.material = materials.taillightBlade;
       return;
     }
-    if (/^M4_2024_LED_/.test(nodeName) || /running|signal/i.test(matName)) {
+    // G82 iconic vertical twin-fang DRL signature blades vs main projectors
+    if (/^M4_2024_LED_/.test(nodeName) && /running/i.test(mesh.name)) {
       mesh.material = materials.drlBlade;
+      return;
+    }
+    if (/^M4_2024_LED_/.test(nodeName) && /signal/i.test(mesh.name)) {
+      mesh.material = materials.turnSignalAmber;
+      return;
+    }
+    if (/lowhighbeam/i.test(mesh.name)) {
+      mesh.material = materials.headlightOptic;
+      return;
+    }
+    if (/^M4_2024_LED_/.test(nodeName) || /running/i.test(matName)) {
+      mesh.material = materials.drlBlade;
+      return;
+    }
+    if (/signal/i.test(matName)) {
+      mesh.material = materials.turnSignalAmber;
       return;
     }
     if (matName === 'M4_2024_glass') {

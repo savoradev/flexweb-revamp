@@ -226,26 +226,25 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     toneMapped: false,
   });
 
-  // Crisp sculpted ruby taillight housing & inner LED blades (vivid pure-red LED emission, zero hazy glow blob!)
+  // Dark smoked clear polycarbonate taillight outer cover (ZERO emissive so ONLY the inner 3D LED/OLED signature blades glow!)
   const taillightLens = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#c80012'),
-    emissive: new THREE.Color('#ff0012'),
-    emissiveIntensity: 3.4,
+    color: new THREE.Color('#220306'),
+    emissive: new THREE.Color('#000000'),
+    emissiveIntensity: 0.0,
     metalness: 0.06,
-    roughness: 0.04,
+    roughness: 0.03,
     clearcoat: 1.0,
     clearcoatRoughness: 0.02,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.28,
     depthWrite: false,
-    envMapIntensity: 1.1,
-    toneMapped: false,
+    envMapIntensity: 1.5,
   });
 
-  // Vivid pure-crimson glowing LED rear light tubes (toneMapped: false guarantees razor-sharp bright LED red!)
+  // Vivid pure-crimson glowing 3D OLED / Laserlight LED signature tubes (toneMapped: false for razor-sharp glowing BMW signature!)
   const taillightBlade = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#ff0616'),
-    emissive: new THREE.Color('#ff000f'),
+    color: new THREE.Color('#ff1424'),
+    emissive: new THREE.Color('#ff0614'),
     emissiveIntensity: 8.5,
     roughness: 0.08,
     toneMapped: false,
@@ -432,31 +431,30 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
 
   const syncLightIntensities = (mode: LightMode, headlightDamage: number) => {
     const alive = headlightDamage > 0.72 ? 0 : Math.max(0, 1 - headlightDamage * 1.15);
-    const brakeBoost = isBraking ? 7.5 : 0;
-    const lensBrakeBoost = isBraking ? 1.65 : 0;
+    const brakeBoost = isBraking ? 8.5 : 0;
     if (mode === 'off') {
       drlBlade.emissiveIntensity = 0.02 * alive;
       headlightOptic.emissiveIntensity = 0.02 * alive;
-      taillightBlade.emissiveIntensity = isBraking ? 10.5 : 0.08;
-      taillightLens.emissiveIntensity = isBraking ? 2.2 : 0.02;
+      taillightBlade.emissiveIntensity = isBraking ? 11.0 : 0.06;
+      taillightLens.emissiveIntensity = 0.0;
       turnSignalAmber.emissiveIntensity = 0.0;
       ambientAccent.emissiveIntensity = 0.1;
     } else if (mode === 'drl') {
-      drlBlade.emissiveIntensity = 6.2 * alive;
-      headlightOptic.emissiveIntensity = 0.4 * alive;
+      drlBlade.emissiveIntensity = 7.2 * alive;
+      headlightOptic.emissiveIntensity = 0.12 * alive;
       taillightBlade.emissiveIntensity = 7.8 + brakeBoost;
-      taillightLens.emissiveIntensity = 3.4 + lensBrakeBoost * 1.5;
+      taillightLens.emissiveIntensity = 0.0;
       turnSignalAmber.emissiveIntensity = 0.0;
       ambientAccent.emissiveIntensity = 1.0;
     } else {
-      drlBlade.emissiveIntensity = 8.8 * alive;
-      headlightOptic.emissiveIntensity = 8.0 * alive;
+      drlBlade.emissiveIntensity = 9.2 * alive;
+      headlightOptic.emissiveIntensity = 8.4 * alive;
       taillightBlade.emissiveIntensity = 10.5 + brakeBoost;
-      taillightLens.emissiveIntensity = 5.4 + lensBrakeBoost * 1.8;
+      taillightLens.emissiveIntensity = 0.0;
       turnSignalAmber.emissiveIntensity = 0.0;
       ambientAccent.emissiveIntensity = 1.6;
     }
-    reverseLight.emissiveIntensity = isReversing ? 5.2 : 0.12;
+    reverseLight.emissiveIntensity = isReversing ? 5.2 : 0.08;
     headlightLens.opacity = headlightDamage > 0.3 ? Math.min(0.62, 0.20 + headlightDamage * 0.36) : 0.16;
     headlightLens.roughness = headlightDamage > 0.3 ? 0.02 + headlightDamage * 0.42 : 0.015;
   };
