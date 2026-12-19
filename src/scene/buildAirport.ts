@@ -322,14 +322,14 @@ export function buildAirportScene(
   const termBaseSpec = byBoxId.get('terminal-base')!;
   const termRoofSpec = byBoxId.get('terminal-roof')!;
   const termBaseGeo = new THREE.BoxGeometry(termBaseSpec.sx, termBaseSpec.sy, termBaseSpec.sz);
-  const termGlassGeo = new THREE.BoxGeometry(termBaseSpec.sx + 2, 8, termBaseSpec.sz - 8);
+  const termGlassGeo = new THREE.BoxGeometry(termBaseSpec.sx + 0.5, 8, termBaseSpec.sz - 8);
   const termRoofGeo = new THREE.BoxGeometry(termRoofSpec.sx, termRoofSpec.sy, termRoofSpec.sz);
   const termBase = new THREE.Mesh(termBaseGeo, concreteMat);
   termBase.position.set(termBaseSpec.cx, termBaseSpec.cy, termBaseSpec.cz);
   termBase.castShadow = true;
   termBase.receiveShadow = true;
   const termGlass = new THREE.Mesh(termGlassGeo, glassMat);
-  termGlass.position.set(termBaseSpec.cx - 1, termBaseSpec.cy + 1.5, termBaseSpec.cz);
+  termGlass.position.set(termBaseSpec.cx - 0.15, termBaseSpec.cy + 1.5, termBaseSpec.cz);
   const termRoof = new THREE.Mesh(termRoofGeo, steelMat);
   termRoof.position.set(termRoofSpec.cx, termRoofSpec.cy, termRoofSpec.cz);
   termRoof.castShadow = true;
@@ -352,10 +352,10 @@ export function buildAirportScene(
   const cabSpec = byCylId.get('atc-cab')!;
   const roofSpec = byCylId.get('atc-roof')!;
   const mastSpec = byCylId.get('atc-mast')!;
-  const towerShaftGeo = new THREE.CylinderGeometry(shaftSpec.rTop, shaftSpec.rBot, shaftSpec.yMax - shaftSpec.yMin, 8);
-  const towerCabGeo = new THREE.CylinderGeometry(cabSpec.rTop, cabSpec.rBot, cabSpec.yMax - cabSpec.yMin, 8);
-  const towerRoofGeo = new THREE.CylinderGeometry(roofSpec.rTop, roofSpec.rBot, roofSpec.yMax - roofSpec.yMin, 8);
-  const mastGeo = new THREE.CylinderGeometry(mastSpec.rTop, mastSpec.rBot, mastSpec.yMax - mastSpec.yMin, 6);
+  const towerShaftGeo = new THREE.CylinderGeometry(shaftSpec.rTop, shaftSpec.rBot, shaftSpec.yMax - shaftSpec.yMin, 12);
+  const towerCabGeo = new THREE.CylinderGeometry(cabSpec.rTop, cabSpec.rBot, cabSpec.yMax - cabSpec.yMin, 12);
+  const towerRoofGeo = new THREE.CylinderGeometry(roofSpec.rTop, roofSpec.rBot, roofSpec.yMax - roofSpec.yMin, 12);
+  const mastGeo = new THREE.CylinderGeometry(mastSpec.rTop, mastSpec.rBot, mastSpec.yMax - mastSpec.yMin, 8);
   const beaconGeo = new THREE.SphereGeometry(0.9, 8, 8);
   const beaconMat = new THREE.MeshBasicMaterial({ color: '#ff1e2e' });
 
@@ -374,7 +374,7 @@ export function buildAirportScene(
   disposables.push(towerShaftGeo, towerCabGeo, towerRoofGeo, mastGeo, beaconGeo, beaconMat);
 
   // Two large Maintenance Hangars
-  const hangarDoorGeo = new THREE.BoxGeometry(1.5, 14, 54);
+  const hangarDoorGeo = new THREE.BoxGeometry(0.6, 14, 54);
   disposables.push(hangarDoorGeo);
   for (const box of AIRPORT_BOX_COLLIDERS) {
     if (box.kind !== 'hangar') continue;
@@ -384,7 +384,7 @@ export function buildAirportScene(
     h.castShadow = true;
     h.receiveShadow = true;
     const door = new THREE.Mesh(hangarDoorGeo, steelMat);
-    door.position.set(box.cx - box.sx * 0.5 - 0.5, 7, box.cz);
+    door.position.set(box.cx - box.sx * 0.5 - 0.15, 7, box.cz);
     group.add(h, door);
     disposables.push(hangarGeo);
   }
@@ -478,8 +478,8 @@ export function buildAirportScene(
   group.add(sockPole, windsockCone);
   disposables.push(sockPoleGeo, sockPoleMat, sockConeGeo, sockConeMat);
 
-  // 9. Instanced Distant Low-Poly Horizon Hills / Mountains Ring (1 draw call, exact match with AIRPORT_HILLS!)
-  const hillGeo = new THREE.ConeGeometry(1, 1, 6);
+  // 9. Instanced Distant Horizon Hills / Mountains Ring (1 draw call, smooth 16-seg cone matches AIRPORT_HILLS math!)
+  const hillGeo = new THREE.ConeGeometry(1, 1, 16);
   const hillMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.95, metalness: 0 });
   const hills = new THREE.InstancedMesh(hillGeo, hillMat, AIRPORT_HILLS.length);
   for (let i = 0; i < AIRPORT_HILLS.length; i++) {

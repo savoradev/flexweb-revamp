@@ -207,7 +207,28 @@ class JetAudioEngine {
   }
 }
 
-interface FxParticle {
+interface FxBillboard {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  expandMul: number;
+  angle: number;
+  spin: number;
+  drag: number;
+  buoyancy: number;
+  seed: number;
+  r: number;
+  g: number;
+  b: number;
+}
+
+interface FxSolid {
   x: number;
   y: number;
   z: number;
@@ -222,256 +243,808 @@ interface FxParticle {
   rz: number;
   wrx: number;
   wry: number;
-  isDebris: boolean;
   color: THREE.Color;
 }
 
-/** Ultra-lightweight 3-draw-call InstancedMesh pool for A320 fireballs, smoke plumes, sparks & debris. */
+function createFlameTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, S, S);
+
+  // Outer irregular turbulent flame envelope
+  const lobes = [
+    { x: 64, y: 68, r: 50, a: 0.52 },
+    { x: 54, y: 58, r: 36, a: 0.42 },
+    { x: 76, y: 60, r: 34, a: 0.4 },
+    { x: 64, y: 42, r: 32, a: 0.48 },
+    { x: 60, y: 30, r: 22, a: 0.36 },
+    { x: 72, y: 34, r: 20, a: 0.32 },
+  ];
+  for (const l of lobes) {
+    const g = ctx.createRadialGradient(l.x, l.y, 1, l.x, l.y, l.r);
+    g.addColorStop(0, `rgba(255,255,255,${l.a})`);
+    g.addColorStop(0.38, `rgba(255,235,200,${l.a * 0.72})`);
+    g.addColorStop(0.75, `rgba(255,190,130,${l.a * 0.28})`);
+    g.addColorStop(1, 'rgba(255,140,80,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(l.x, l.y, l.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // White-hot plasma core
+  const core = ctx.createRadialGradient(64, 70, 2, 64, 68, 28);
+  core.addColorStop(0, 'rgba(255,255,255,1)');
+  core.addColorStop(0.5, 'rgba(255,255,255,0.65)');
+  core.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(64, 68, 28, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createSmokeTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, S, S);
+
+  // Billowy multi-lobed cloud puff with subtle 3D top-left shading
+  const puffs = [
+    { x: 64, y: 66, r: 44, shade: 205, a: 0.42 },
+    { x: 46, y: 58, r: 30, shade: 235, a: 0.36 },
+    { x: 82, y: 60, r: 29, shade: 175, a: 0.34 },
+    { x: 56, y: 42, r: 28, shade: 250, a: 0.35 },
+    { x: 74, y: 44, r: 26, shade: 215, a: 0.32 },
+    { x: 44, y: 78, r: 27, shade: 165, a: 0.3 },
+    { x: 80, y: 79, r: 26, shade: 140, a: 0.32 },
+    { x: 62, y: 84, r: 28, shade: 155, a: 0.28 },
+    { x: 64, y: 56, r: 26, shade: 245, a: 0.34 },
+  ];
+  for (const p of puffs) {
+    const g = ctx.createRadialGradient(p.x - p.r * 0.14, p.y - p.r * 0.14, 2, p.x, p.y, p.r);
+    g.addColorStop(0, `rgba(${p.shade},${p.shade},${p.shade},${p.a})`);
+    g.addColorStop(0.55, `rgba(${Math.round(p.shade * 0.85)},${Math.round(p.shade * 0.85)},${Math.round(p.shade * 0.85)},${p.a * 0.55})`);
+    g.addColorStop(1, `rgba(${Math.round(p.shade * 0.6)},${Math.round(p.shade * 0.6)},${Math.round(p.shade * 0.6)},0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createScorchTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, S, S);
+
+  // Feathered elliptical soot cloud
+  const base = ctx.createRadialGradient(64, 64, 6, 64, 64, 58);
+  base.addColorStop(0, 'rgba(18,16,15,0.88)');
+  base.addColorStop(0.45, 'rgba(22,20,18,0.52)');
+  base.addColorStop(0.8, 'rgba(20,18,16,0.16)');
+  base.addColorStop(1, 'rgba(20,18,16,0)');
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, S, S);
+
+  // Parallel scraping / gouge skid streaks along Z
+  const lanes = [34, 48, 63, 79, 92];
+  for (let i = 0; i < lanes.length; i++) {
+    const lx = lanes[i];
+    const g = ctx.createLinearGradient(0, 6, 0, 122);
+    g.addColorStop(0, 'rgba(8,8,10,0)');
+    g.addColorStop(0.25, `rgba(8,8,10,${i % 2 === 0 ? 0.55 : 0.32})`);
+    g.addColorStop(0.75, `rgba(12,10,8,${i % 2 === 0 ? 0.45 : 0.25})`);
+    g.addColorStop(1, 'rgba(8,8,10,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(lx - (i === 2 ? 7 : 3), 6, i === 2 ? 14 : 6, 116);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createGroundGlowTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0, 'rgba(255,190,85,0.68)');
+  g.addColorStop(0.35, 'rgba(255,110,20,0.34)');
+  g.addColorStop(0.7, 'rgba(200,45,5,0.1)');
+  g.addColorStop(1, 'rgba(160,20,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const FIRE_VERT = /* glsl */ `
+  attribute float aSize;
+  attribute float aAngle;
+  attribute float aLife;
+  uniform float uScale;
+  varying float vAngle;
+  varying float vLife;
+  void main() {
+    vAngle = aAngle;
+    vLife = aLife;
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+    float dist = max(1.0, -mvPos.z);
+    gl_PointSize = clamp(aSize * uScale / dist, 2.0, 280.0);
+  }
+`;
+
+const FIRE_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
+  varying float vAngle;
+  varying float vLife;
+  void main() {
+    vec2 uv = gl_PointCoord - 0.5;
+    float ca = cos(vAngle);
+    float sa = sin(vAngle);
+    uv = mat2(ca, -sa, sa, ca) * uv + 0.5;
+    vec4 tex = texture2D(uMap, uv);
+    if (tex.a < 0.02) discard;
+
+    // Physical blackbody ramp: white-hot core -> bright amber -> deep crimson -> fading ember
+    vec3 c0 = vec3(1.0, 0.97, 0.80);
+    vec3 c1 = vec3(1.0, 0.56, 0.11);
+    vec3 c2 = vec3(0.84, 0.16, 0.04);
+    vec3 c3 = vec3(0.22, 0.04, 0.01);
+    vec3 col;
+    if (vLife < 0.25) {
+      col = mix(c0, c1, vLife / 0.25);
+    } else if (vLife < 0.65) {
+      col = mix(c1, c2, (vLife - 0.25) / 0.40);
+    } else {
+      col = mix(c2, c3, (vLife - 0.65) / 0.35);
+    }
+    // Brighter interior core using texture alpha density
+    col = mix(col, c0, smoothstep(0.68, 0.98, tex.a) * (1.0 - vLife) * 0.65);
+
+    float fadeIn = smoothstep(0.0, 0.08, vLife);
+    float fadeOut = 1.0 - smoothstep(0.32, 1.0, vLife);
+    float alpha = tex.a * fadeIn * fadeOut * 0.88;
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+const SMOKE_VERT = /* glsl */ `
+  attribute float aSize;
+  attribute float aAngle;
+  attribute float aLife;
+  attribute vec3 aColor;
+  uniform float uScale;
+  varying float vAngle;
+  varying float vLife;
+  varying vec3 vColor;
+  void main() {
+    vAngle = aAngle;
+    vLife = aLife;
+    vColor = aColor;
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+    float dist = max(1.0, -mvPos.z);
+    gl_PointSize = clamp(aSize * uScale / dist, 2.0, 300.0);
+  }
+`;
+
+const SMOKE_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
+  varying float vAngle;
+  varying float vLife;
+  varying vec3 vColor;
+  void main() {
+    vec2 uv = gl_PointCoord - 0.5;
+    float ca = cos(vAngle);
+    float sa = sin(vAngle);
+    uv = mat2(ca, -sa, sa, ca) * uv + 0.5;
+    vec4 tex = texture2D(uMap, uv);
+    if (tex.a < 0.02) discard;
+
+    // Preserve subtle 3D cloud shading from texture RGB + gentle warm darkening at base
+    vec3 col = vColor * (0.68 + tex.rgb * 0.58);
+    float fadeIn = smoothstep(0.0, 0.14, vLife);
+    float fadeOut = 1.0 - smoothstep(0.38, 1.0, vLife);
+    float alpha = tex.a * fadeIn * fadeOut * 0.66;
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+/** Ultra-fast 6-draw-call soft volumetric VFX pool (zero extra dynamic lights!). */
 class CrashFxPool {
-  private readonly fireInst: THREE.InstancedMesh;
-  private readonly smokeInst: THREE.InstancedMesh;
+  private readonly fireMax = 180;
+  private readonly smokeMax = 260;
+  private readonly sparkMax = 180;
+  private readonly debrisMax = 90;
+  private readonly scorchMax = 280;
+  private readonly glowMax = 6;
+
+  private readonly fireList: FxBillboard[] = [];
+  private readonly smokeList: FxBillboard[] = [];
+  private readonly sparkList: FxSolid[] = [];
+  private readonly debrisList: FxSolid[] = [];
+
+  private readonly fireGeo: THREE.BufferGeometry;
+  private readonly fireMat: THREE.ShaderMaterial;
+  private readonly firePoints: THREE.Points;
+  private readonly firePos = new Float32Array(this.fireMax * 3);
+  private readonly fireSize = new Float32Array(this.fireMax);
+  private readonly fireAngle = new Float32Array(this.fireMax);
+  private readonly fireLife = new Float32Array(this.fireMax);
+
+  private readonly smokeGeo: THREE.BufferGeometry;
+  private readonly smokeMat: THREE.ShaderMaterial;
+  private readonly smokePoints: THREE.Points;
+  private readonly smokePos = new Float32Array(this.smokeMax * 3);
+  private readonly smokeSize = new Float32Array(this.smokeMax);
+  private readonly smokeAngle = new Float32Array(this.smokeMax);
+  private readonly smokeLife = new Float32Array(this.smokeMax);
+  private readonly smokeCol = new Float32Array(this.smokeMax * 3);
+
   private readonly sparkInst: THREE.InstancedMesh;
+  private readonly debrisInst: THREE.InstancedMesh;
   private readonly scorchInst: THREE.InstancedMesh;
-  private readonly fireList: FxParticle[] = [];
-  private readonly smokeList: FxParticle[] = [];
-  private readonly sparkList: FxParticle[] = [];
-  private readonly fireMax = 64;
-  private readonly smokeMax = 96;
-  private readonly sparkMax = 144;
-  private readonly scorchMax = 220;
+  private readonly glowInst: THREE.InstancedMesh;
+
   private scorchCount = 0;
   private scorchCursor = 0;
   private readonly dummy = new THREE.Object3D();
+  private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpZ = new THREE.Vector3(0, 0, 1);
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpBufSize = new THREE.Vector2();
+  private readonly tmpColor = new THREE.Color();
   private readonly disposables: Array<{ dispose: () => void }> = [];
 
   constructor(scene: THREE.Scene) {
-    const icoGeo = new THREE.IcosahedronGeometry(1, 0);
-    const boxGeo = new THREE.BoxGeometry(0.45, 0.14, 1.0);
-    const scorchGeo = new THREE.PlaneGeometry(3.6, 5.2);
-    scorchGeo.rotateX(-Math.PI / 2);
-    const fireMat = new THREE.MeshBasicMaterial({
+    const flameTex = createFlameTexture();
+    const smokeTex = createSmokeTexture();
+    const scorchTex = createScorchTexture();
+    const glowTex = createGroundGlowTexture();
+
+    // 1. Soft additive volumetric fire billboards (1 draw call)
+    this.fireGeo = new THREE.BufferGeometry();
+    this.fireGeo.setAttribute('position', new THREE.BufferAttribute(this.firePos, 3));
+    this.fireGeo.setAttribute('aSize', new THREE.BufferAttribute(this.fireSize, 1));
+    this.fireGeo.setAttribute('aAngle', new THREE.BufferAttribute(this.fireAngle, 1));
+    this.fireGeo.setAttribute('aLife', new THREE.BufferAttribute(this.fireLife, 1));
+    this.fireGeo.setDrawRange(0, 0);
+    this.fireMat = new THREE.ShaderMaterial({
+      vertexShader: FIRE_VERT,
+      fragmentShader: FIRE_FRAG,
+      uniforms: {
+        uMap: { value: flameTex },
+        uScale: { value: 600 },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.firePoints = new THREE.Points(this.fireGeo, this.fireMat);
+    this.firePoints.frustumCulled = false;
+    this.firePoints.renderOrder = 3;
+    scene.add(this.firePoints);
+
+    // 2. Soft billowing turbulent smoke & dirt billboards (1 draw call)
+    this.smokeGeo = new THREE.BufferGeometry();
+    this.smokeGeo.setAttribute('position', new THREE.BufferAttribute(this.smokePos, 3));
+    this.smokeGeo.setAttribute('aSize', new THREE.BufferAttribute(this.smokeSize, 1));
+    this.smokeGeo.setAttribute('aAngle', new THREE.BufferAttribute(this.smokeAngle, 1));
+    this.smokeGeo.setAttribute('aLife', new THREE.BufferAttribute(this.smokeLife, 1));
+    this.smokeGeo.setAttribute('aColor', new THREE.BufferAttribute(this.smokeCol, 3));
+    this.smokeGeo.setDrawRange(0, 0);
+    this.smokeMat = new THREE.ShaderMaterial({
+      vertexShader: SMOKE_VERT,
+      fragmentShader: SMOKE_FRAG,
+      uniforms: {
+        uMap: { value: smokeTex },
+        uScale: { value: 600 },
+      },
+      transparent: true,
+      depthWrite: false,
+    });
+    this.smokePoints = new THREE.Points(this.smokeGeo, this.smokeMat);
+    this.smokePoints.frustumCulled = false;
+    this.smokePoints.renderOrder = 2;
+    scene.add(this.smokePoints);
+
+    // 3. Velocity-aligned thin incandescent spark streaks (1 draw call)
+    const sparkGeo = new THREE.BoxGeometry(0.08, 0.08, 1.45);
+    const sparkMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.95,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const smokeMat = new THREE.MeshBasicMaterial({
+    this.sparkInst = new THREE.InstancedMesh(sparkGeo, sparkMat, this.sparkMax);
+    this.sparkInst.renderOrder = 4;
+
+    // 4. Flat spinning metallic airframe shards (1 draw call)
+    const debrisGeo = new THREE.BoxGeometry(0.75, 0.09, 1.15);
+    const debrisMat = new THREE.MeshStandardMaterial({
+      color: '#cbd5e1',
+      roughness: 0.52,
+      metalness: 0.58,
+    });
+    this.debrisInst = new THREE.InstancedMesh(debrisGeo, debrisMat, this.debrisMax);
+
+    // 5. Feathered textured ground scorch & mud furrow decals (1 draw call)
+    const scorchGeo = new THREE.PlaneGeometry(4.4, 7.6);
+    scorchGeo.rotateX(-Math.PI / 2);
+    const scorchMat = new THREE.MeshBasicMaterial({
+      map: scorchTex,
       color: '#ffffff',
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.78,
       depthWrite: false,
     });
-    const sparkMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
-    const scorchMat = new THREE.MeshBasicMaterial({
-      color: '#121316',
-      transparent: true,
-      opacity: 0.52,
-      depthWrite: false,
-    });
-
-    this.fireInst = new THREE.InstancedMesh(icoGeo, fireMat, this.fireMax);
-    this.smokeInst = new THREE.InstancedMesh(icoGeo, smokeMat, this.smokeMax);
-    this.sparkInst = new THREE.InstancedMesh(boxGeo, sparkMat, this.sparkMax);
     this.scorchInst = new THREE.InstancedMesh(scorchGeo, scorchMat, this.scorchMax);
-    for (const inst of [this.fireInst, this.smokeInst, this.sparkInst, this.scorchInst]) {
+
+    // 6. Additive ground fire glow decals (zero dynamic lights!)
+    const glowGeo = new THREE.PlaneGeometry(24, 24);
+    glowGeo.rotateX(-Math.PI / 2);
+    const glowMat = new THREE.MeshBasicMaterial({
+      map: glowTex,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.glowInst = new THREE.InstancedMesh(glowGeo, glowMat, this.glowMax);
+    this.glowInst.renderOrder = 1;
+
+    for (const inst of [this.sparkInst, this.debrisInst, this.scorchInst, this.glowInst]) {
       inst.count = 0;
       inst.frustumCulled = false;
       scene.add(inst);
     }
-    this.disposables.push(icoGeo, boxGeo, scorchGeo, fireMat, smokeMat, sparkMat, scorchMat);
+
+    this.disposables.push(
+      flameTex, smokeTex, scorchTex, glowTex,
+      this.fireGeo, this.fireMat,
+      this.smokeGeo, this.smokeMat,
+      sparkGeo, sparkMat,
+      debrisGeo, debrisMat,
+      scorchGeo, scorchMat,
+      glowGeo, glowMat
+    );
   }
 
   public spawnEvent(ev: CrashBurstEvent): void {
+    const isGrass = ev.surface === 'grass';
     if (ev.kind === 'scrape') {
-      const k = Math.max(0.6, Math.min(1.6, ev.intensity));
-      this.dummy.position.set(ev.x, 0.05, ev.z);
-      this.dummy.rotation.set(0, Math.random() * Math.PI, 0);
-      this.dummy.scale.set(0.85 * k, 1, 1.05 * k);
+      const k = Math.max(0.6, Math.min(1.65, ev.intensity));
+      const yaw = ev.dirX !== undefined && ev.dirZ !== undefined ? Math.atan2(ev.dirX, ev.dirZ) : Math.random() * Math.PI;
+      this.dummy.position.set(ev.x, 0.045, ev.z);
+      this.dummy.rotation.set(0, yaw, 0);
+      this.dummy.scale.set(0.88 * k, 1, 1.05 * k);
       this.dummy.updateMatrix();
       const idx = this.scorchCursor;
       this.scorchCursor = (this.scorchCursor + 1) % this.scorchMax;
       if (this.scorchCount < this.scorchMax) this.scorchCount++;
       this.scorchInst.setMatrixAt(idx, this.dummy.matrix);
+      this.tmpColor.set(isGrass ? '#2f2419' : '#141518');
+      this.scorchInst.setColorAt(idx, this.tmpColor);
       this.scorchInst.count = this.scorchCount;
       this.scorchInst.instanceMatrix.needsUpdate = true;
+      if (this.scorchInst.instanceColor) this.scorchInst.instanceColor.needsUpdate = true;
       return;
     }
-    if (ev.kind === 'explosion') {
-      const k = Math.max(0.6, Math.min(1.8, ev.intensity));
-      for (let i = 0; i < 16; i++) {
-        this.push(this.fireList, this.fireMax, {
-          x: ev.x + (Math.random() - 0.5) * 4.5,
-          y: Math.max(0.8, ev.y + Math.random() * 2.5),
-          z: ev.z + (Math.random() - 0.5) * 4.5,
-          vx: (Math.random() - 0.5) * 16 * k + ev.nx * 5,
-          vy: (3 + Math.random() * 14) * k,
-          vz: (Math.random() - 0.5) * 16 * k + ev.nz * 5,
-          life: 0,
-          maxLife: 0.48 + Math.random() * 0.45,
-          size: (2.2 + Math.random() * 3.6) * k,
-          rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0, isDebris: false,
-          color: new THREE.Color(i % 3 === 0 ? '#fff09c' : i % 2 === 0 ? '#ff7a14' : '#e02a14'),
-        });
-      }
-      for (let i = 0; i < 18; i++) {
+
+    if (ev.kind === 'dust') {
+      const k = Math.max(0.45, Math.min(1.5, ev.intensity));
+      const count = Math.round(4 + k * 5);
+      for (let i = 0; i < count; i++) {
+        const tone = Math.random();
+        const r = isGrass ? 0.42 + tone * 0.14 : 0.72 + tone * 0.16;
+        const g = isGrass ? 0.34 + tone * 0.11 : 0.74 + tone * 0.14;
+        const b = isGrass ? 0.24 + tone * 0.09 : 0.76 + tone * 0.14;
         this.push(this.smokeList, this.smokeMax, {
-          x: ev.x + (Math.random() - 0.5) * 6,
-          y: Math.max(1.0, ev.y + Math.random() * 3.5),
-          z: ev.z + (Math.random() - 0.5) * 6,
-          vx: (Math.random() - 0.5) * 9,
-          vy: (5 + Math.random() * 9) * k,
-          vz: (Math.random() - 0.5) * 9,
+          x: ev.x + (Math.random() - 0.5) * 4.0,
+          y: Math.max(0.5, ev.y + Math.random() * 1.4),
+          z: ev.z + (Math.random() - 0.5) * 4.0,
+          vx: (Math.random() - 0.5) * 10 * k + 1.8,
+          vy: (2.2 + Math.random() * 5.2) * k,
+          vz: (Math.random() - 0.5) * 10 * k,
           life: 0,
-          maxLife: 2.2 + Math.random() * 1.8,
-          size: (2.6 + Math.random() * 3.8) * k,
-          rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0, isDebris: false,
-          color: new THREE.Color(i % 2 === 0 ? '#1f2329' : '#3a3f48'),
+          maxLife: 1.15 + Math.random() * 1.1,
+          size: (2.4 + Math.random() * 3.0) * k,
+          expandMul: 2.6,
+          angle: Math.random() * Math.PI * 2,
+          spin: (Math.random() - 0.5) * 1.4,
+          drag: 1.55,
+          buoyancy: 0.7,
+          seed: Math.random(),
+          r, g, b,
         });
       }
+      return;
+    }
+
+    if (ev.kind === 'explosion') {
+      const k = Math.max(0.6, Math.min(1.85, ev.intensity));
+      // Intense billowing fireball core
       for (let i = 0; i < 24; i++) {
+        this.push(this.fireList, this.fireMax, {
+          x: ev.x + (Math.random() - 0.5) * 5.5,
+          y: Math.max(0.9, ev.y + Math.random() * 3.0),
+          z: ev.z + (Math.random() - 0.5) * 5.5,
+          vx: (Math.random() - 0.5) * 18 * k + ev.nx * 5,
+          vy: (2.5 + Math.random() * 13) * k,
+          vz: (Math.random() - 0.5) * 18 * k + ev.nz * 5,
+          life: 0,
+          maxLife: 0.65 + Math.random() * 0.75,
+          size: (4.8 + Math.random() * 5.4) * k,
+          expandMul: 1.9,
+          angle: Math.random() * Math.PI * 2,
+          spin: (Math.random() - 0.5) * 2.2,
+          drag: 1.65,
+          buoyancy: 5.5,
+          seed: Math.random(),
+          r: 1, g: 1, b: 1,
+        });
+      }
+      // Dense rolling dark fuel smoke mushroom + warm fire-lit base clouds
+      for (let i = 0; i < 26; i++) {
+        const litBase = i < 7;
+        const v = 0.08 + Math.random() * 0.14;
+        this.push(this.smokeList, this.smokeMax, {
+          x: ev.x + (Math.random() - 0.5) * 7.5,
+          y: Math.max(1.2, ev.y + Math.random() * 4.2),
+          z: ev.z + (Math.random() - 0.5) * 7.5,
+          vx: (Math.random() - 0.5) * 11 * k + 1.8,
+          vy: (4.0 + Math.random() * 9.5) * k,
+          vz: (Math.random() - 0.5) * 11 * k,
+          life: 0,
+          maxLife: 3.4 + Math.random() * 2.6,
+          size: (5.2 + Math.random() * 5.8) * k,
+          expandMul: 3.0,
+          angle: Math.random() * Math.PI * 2,
+          spin: (Math.random() - 0.5) * 0.9,
+          drag: 0.85,
+          buoyancy: 2.8,
+          seed: Math.random(),
+          r: litBase ? 0.52 : v,
+          g: litBase ? 0.24 : v,
+          b: litBase ? 0.1 : v + 0.02,
+        });
+      }
+      // Fast glowing sparks
+      for (let i = 0; i < 22; i++) {
         this.push(this.sparkList, this.sparkMax, {
           x: ev.x + (Math.random() - 0.5) * 2.5,
           y: Math.max(0.5, ev.y + 0.5),
           z: ev.z + (Math.random() - 0.5) * 2.5,
-          vx: (Math.random() - 0.5) * 32 * k + ev.nx * 10,
-          vy: (6 + Math.random() * 20) * k,
-          vz: (Math.random() - 0.5) * 32 * k + ev.nz * 10,
+          vx: (Math.random() - 0.5) * 38 * k + ev.nx * 10,
+          vy: (6 + Math.random() * 22) * k,
+          vz: (Math.random() - 0.5) * 38 * k + ev.nz * 10,
           life: 0,
-          maxLife: 0.7 + Math.random() * 0.9,
-          size: i % 3 === 0 ? 1.4 : 0.7,
-          rx: Math.random() * 6, ry: Math.random() * 6, rz: Math.random() * 6,
-          wrx: (Math.random() - 0.5) * 14, wry: (Math.random() - 0.5) * 14,
-          isDebris: i % 3 === 0,
-          color: new THREE.Color(i % 3 === 0 ? '#94a3b8' : i % 2 === 0 ? '#ffef8a' : '#ff9119'),
+          maxLife: 0.45 + Math.random() * 0.55,
+          size: 0.75 + Math.random() * 0.75,
+          rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0,
+          color: new THREE.Color(i % 2 === 0 ? '#fff5b0' : '#ff981f'),
         });
       }
-    } else if (ev.kind === 'debris') {
+      // Spinning metallic shards
+      for (let i = 0; i < 12; i++) {
+        this.push(this.debrisList, this.debrisMax, {
+          x: ev.x + (Math.random() - 0.5) * 3.0,
+          y: Math.max(0.5, ev.y + 0.6),
+          z: ev.z + (Math.random() - 0.5) * 3.0,
+          vx: (Math.random() - 0.5) * 28 * k + ev.nx * 8,
+          vy: (5 + Math.random() * 18) * k,
+          vz: (Math.random() - 0.5) * 28 * k + ev.nz * 8,
+          life: 0,
+          maxLife: 1.8 + Math.random() * 1.4,
+          size: 0.9 + Math.random() * 1.35,
+          rx: Math.random() * 6, ry: Math.random() * 6, rz: Math.random() * 6,
+          wrx: (Math.random() - 0.5) * 14, wry: (Math.random() - 0.5) * 14,
+          color: new THREE.Color(i % 3 === 0 ? '#f1f5f9' : i % 2 === 0 ? '#94a3b8' : '#334155'),
+        });
+      }
+      return;
+    }
+
+    if (ev.kind === 'debris') {
       const k = Math.max(0.5, Math.min(1.5, ev.intensity));
       for (let i = 0; i < 14; i++) {
-        this.push(this.sparkList, this.sparkMax, {
-          x: ev.x + (Math.random() - 0.5) * 2.2,
+        this.push(this.debrisList, this.debrisMax, {
+          x: ev.x + (Math.random() - 0.5) * 2.4,
           y: Math.max(0.5, ev.y),
-          z: ev.z + (Math.random() - 0.5) * 2.2,
+          z: ev.z + (Math.random() - 0.5) * 2.4,
           vx: (Math.random() - 0.5) * 24 * k + ev.nx * 6,
           vy: (4 + Math.random() * 14) * k,
           vz: (Math.random() - 0.5) * 24 * k + ev.nz * 6,
           life: 0,
-          maxLife: 1.4 + Math.random() * 1.1,
-          size: 1.1 + Math.random() * 1.2,
+          maxLife: 1.6 + Math.random() * 1.2,
+          size: 1.0 + Math.random() * 1.3,
           rx: Math.random() * 6, ry: Math.random() * 6, rz: Math.random() * 6,
           wrx: (Math.random() - 0.5) * 12, wry: (Math.random() - 0.5) * 12,
-          isDebris: true,
           color: new THREE.Color(i % 2 === 0 ? '#cbd5e1' : '#475569'),
         });
       }
-    } else {
-      const count = Math.round(6 + ev.intensity * 6);
-      for (let i = 0; i < count; i++) {
-        this.push(this.sparkList, this.sparkMax, {
-          x: ev.x + (Math.random() - 0.5) * 1.1,
-          y: Math.max(0.15, ev.y),
-          z: ev.z + (Math.random() - 0.5) * 1.1,
-          vx: (Math.random() - 0.5) * 18 + ev.nx * 7,
-          vy: 2.5 + Math.random() * 9 + ev.ny * 4,
-          vz: (Math.random() - 0.5) * 18 + ev.nz * 7,
-          life: 0,
-          maxLife: 0.35 + Math.random() * 0.4,
-          size: 0.55 + Math.random() * 0.65,
-          rx: Math.random() * 6, ry: Math.random() * 6, rz: Math.random() * 6,
-          wrx: (Math.random() - 0.5) * 12, wry: (Math.random() - 0.5) * 12,
-          isDebris: false,
-          color: new THREE.Color(i % 2 === 0 ? '#fff29c' : '#ff9f1c'),
-        });
-      }
+      return;
+    }
+
+    // High-speed grinding spark shower
+    const count = Math.round(7 + ev.intensity * 7);
+    for (let i = 0; i < count; i++) {
+      this.push(this.sparkList, this.sparkMax, {
+        x: ev.x + (Math.random() - 0.5) * 1.2,
+        y: Math.max(0.15, ev.y),
+        z: ev.z + (Math.random() - 0.5) * 1.2,
+        vx: (Math.random() - 0.5) * 20 + ev.nx * 7,
+        vy: 2.2 + Math.random() * 9.5 + ev.ny * 4,
+        vz: (Math.random() - 0.5) * 20 + ev.nz * 7,
+        life: 0,
+        maxLife: 0.28 + Math.random() * 0.34,
+        size: 0.55 + Math.random() * 0.75,
+        rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0,
+        color: new THREE.Color(i % 2 === 0 ? '#fff6b8' : '#ffaa28'),
+      });
     }
   }
 
-  public emitPlume(x: number, y: number, z: number, intensity: number): void {
+  public emitPlume(x: number, y: number, z: number, intensity: number, windMul = 1.0): void {
+    const k = Math.max(0.55, intensity);
+    // Layered rising soft flame tongues
     this.push(this.fireList, this.fireMax, {
-      x: x + (Math.random() - 0.5) * 2.2,
-      y: y + (Math.random() - 0.5) * 0.6,
-      z: z + (Math.random() - 0.5) * 2.2,
-      vx: (Math.random() - 0.5) * 3.5,
-      vy: 3.5 + Math.random() * 5.0,
-      vz: (Math.random() - 0.5) * 3.5,
+      x: x + (Math.random() - 0.5) * 2.6,
+      y: y + Math.random() * 0.8,
+      z: z + (Math.random() - 0.5) * 2.6,
+      vx: (Math.random() - 0.5) * 3.0 + 1.0 * windMul,
+      vy: 3.8 + Math.random() * 5.2,
+      vz: (Math.random() - 0.5) * 3.0 + 0.4 * windMul,
       life: 0,
-      maxLife: 0.38 + Math.random() * 0.28,
-      size: (1.5 + Math.random() * 1.8) * Math.max(0.6, intensity),
-      rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0, isDebris: false,
-      color: new THREE.Color(Math.random() > 0.4 ? '#ff7518' : '#ffd166'),
+      maxLife: 0.48 + Math.random() * 0.42,
+      size: (3.2 + Math.random() * 2.6) * k,
+      expandMul: 1.15,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 1.8,
+      drag: 1.1,
+      buoyancy: 4.5,
+      seed: Math.random(),
+      r: 1, g: 1, b: 1,
     });
+    // Dense towering black smoke column (with occasional fire-lit warm underbelly!)
+    const lit = Math.random() < 0.22;
+    const tone = 0.08 + Math.random() * 0.14;
     this.push(this.smokeList, this.smokeMax, {
-      x: x + (Math.random() - 0.5) * 2.8,
-      y: y + 1.4,
-      z: z + (Math.random() - 0.5) * 2.8,
-      vx: (Math.random() - 0.5) * 4.0 + 1.2,
-      vy: 5.5 + Math.random() * 4.5,
-      vz: (Math.random() - 0.5) * 4.0,
+      x: x + (Math.random() - 0.5) * 3.4,
+      y: y + 1.8 + Math.random() * 1.2,
+      z: z + (Math.random() - 0.5) * 3.4,
+      vx: (Math.random() - 0.5) * 3.6 + 2.2 * windMul,
+      vy: 5.5 + Math.random() * 5.0,
+      vz: (Math.random() - 0.5) * 3.6 + 0.8 * windMul,
       life: 0,
-      maxLife: 2.4 + Math.random() * 1.6,
-      size: 2.2 + Math.random() * 2.2,
-      rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0, isDebris: false,
-      color: new THREE.Color(Math.random() > 0.5 ? '#1f242b' : '#3a4048'),
+      maxLife: 3.6 + Math.random() * 2.4,
+      size: (4.4 + Math.random() * 3.2) * k,
+      expandMul: 3.1,
+      angle: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 0.75,
+      drag: 0.55,
+      buoyancy: 2.4,
+      seed: Math.random(),
+      r: lit ? 0.56 : tone,
+      g: lit ? 0.24 : tone,
+      b: lit ? 0.08 : tone + 0.02,
     });
+    // Occasional rising burning ember spark
+    if (Math.random() < 0.45) {
+      this.push(this.sparkList, this.sparkMax, {
+        x: x + (Math.random() - 0.5) * 2.4,
+        y: y + 0.8,
+        z: z + (Math.random() - 0.5) * 2.4,
+        vx: (Math.random() - 0.5) * 5.0 + 1.5,
+        vy: 5.0 + Math.random() * 6.5,
+        vz: (Math.random() - 0.5) * 5.0,
+        life: 0,
+        maxLife: 0.7 + Math.random() * 0.6,
+        size: 0.42,
+        rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0,
+        color: new THREE.Color('#ffbd55'),
+      });
+    }
   }
 
-  private push(list: FxParticle[], max: number, p: FxParticle): void {
+  public syncFireGlows(sources: ReadonlyArray<{ x: number; z: number; intensity: number }>, timeSec: number): void {
+    const count = Math.min(this.glowMax, sources.length);
+    for (let i = 0; i < count; i++) {
+      const s = sources[i];
+      const pulse = 0.9 + 0.16 * Math.sin(timeSec * 14.0 + i * 2.3);
+      const sz = Math.max(0.4, s.intensity) * pulse;
+      this.dummy.position.set(s.x, 0.09, s.z);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.set(sz, 1, sz);
+      this.dummy.updateMatrix();
+      this.glowInst.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.glowInst.count = count;
+    if (count > 0) this.glowInst.instanceMatrix.needsUpdate = true;
+  }
+
+  private push<T>(list: T[], max: number, p: T): void {
     if (list.length >= max) list.shift();
     list.push(p);
   }
 
-  public update(dt: number): void {
-    this.stepGroup(this.fireList, this.fireInst, dt, -2.5, 1.6, true);
-    this.stepGroup(this.smokeList, this.smokeInst, dt, -1.8, 3.0, true);
-    this.stepGroup(this.sparkList, this.sparkInst, dt, 16.0, 0.2, false);
-  }
+  public update(dt: number, camera: THREE.PerspectiveCamera, renderer: THREE.WebGLRenderer): void {
+    const drawH = renderer.getDrawingBufferSize(this.tmpBufSize).y || 720;
+    const uScale = (drawH * 0.5) / Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+    this.fireMat.uniforms.uScale.value = uScale;
+    this.smokeMat.uniforms.uScale.value = uScale;
 
-  private stepGroup(
-    list: FxParticle[],
-    inst: THREE.InstancedMesh,
-    dt: number,
-    gravity: number,
-    expandMul: number,
-    fadeShrink: boolean
-  ): void {
-    let w = 0;
-    for (let i = 0; i < list.length; i++) {
-      const p = list[i];
+    // Update volumetric fire billboards
+    let wf = 0;
+    for (let i = 0; i < this.fireList.length; i++) {
+      const p = this.fireList[i];
       p.life += dt;
       if (p.life >= p.maxLife) continue;
-      p.vy -= gravity * dt;
+      const dragExp = Math.exp(-p.drag * dt);
+      p.vx *= dragExp;
+      p.vz *= dragExp;
+      p.vy += p.buoyancy * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      if (!fadeShrink && p.y < 0.12) {
-        p.y = 0.12;
-        p.vy = -p.vy * (p.isDebris ? 0.35 : 0.42);
-        p.vx *= 0.7;
-        p.vz *= 0.7;
+      p.angle += p.spin * dt;
+      const t = p.life / p.maxLife;
+      const i3 = wf * 3;
+      this.firePos[i3] = p.x;
+      this.firePos[i3 + 1] = p.y;
+      this.firePos[i3 + 2] = p.z;
+      this.fireSize[wf] = p.size * (0.55 + t * p.expandMul);
+      this.fireAngle[wf] = p.angle;
+      this.fireLife[wf] = t;
+      this.fireList[wf] = p;
+      wf++;
+    }
+    this.fireList.length = wf;
+    this.fireGeo.setDrawRange(0, wf);
+    if (wf > 0) {
+      (this.fireGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (this.fireGeo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+      (this.fireGeo.getAttribute('aAngle') as THREE.BufferAttribute).needsUpdate = true;
+      (this.fireGeo.getAttribute('aLife') as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    // Update billowing smoke & dust billboards
+    let ws = 0;
+    for (let i = 0; i < this.smokeList.length; i++) {
+      const p = this.smokeList[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) continue;
+      const dragExp = Math.exp(-p.drag * dt);
+      p.vx *= dragExp;
+      p.vz *= dragExp;
+      p.vy = p.vy * dragExp + p.buoyancy * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.angle += p.spin * dt;
+      const t = p.life / p.maxLife;
+      const i3 = ws * 3;
+      this.smokePos[i3] = p.x;
+      this.smokePos[i3 + 1] = p.y;
+      this.smokePos[i3 + 2] = p.z;
+      this.smokeSize[ws] = p.size * (0.45 + Math.sqrt(t) * p.expandMul);
+      this.smokeAngle[ws] = p.angle;
+      this.smokeLife[ws] = t;
+      this.smokeCol[i3] = p.r;
+      this.smokeCol[i3 + 1] = p.g;
+      this.smokeCol[i3 + 2] = p.b;
+      this.smokeList[ws] = p;
+      ws++;
+    }
+    this.smokeList.length = ws;
+    this.smokeGeo.setDrawRange(0, ws);
+    if (ws > 0) {
+      (this.smokeGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (this.smokeGeo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+      (this.smokeGeo.getAttribute('aAngle') as THREE.BufferAttribute).needsUpdate = true;
+      (this.smokeGeo.getAttribute('aLife') as THREE.BufferAttribute).needsUpdate = true;
+      (this.smokeGeo.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    // Update velocity-aligned spark streaks
+    let wk = 0;
+    for (let i = 0; i < this.sparkList.length; i++) {
+      const p = this.sparkList[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) continue;
+      p.vy -= 18.0 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      if (p.y < 0.08) {
+        p.y = 0.08;
+        p.vy = -p.vy * 0.36;
+        p.vx *= 0.68;
+        p.vz *= 0.68;
+      }
+      const t = p.life / p.maxLife;
+      const spd = Math.hypot(p.vx, p.vy, p.vz);
+      this.dummy.position.set(p.x, p.y, p.z);
+      if (spd > 0.2) {
+        this.tmpDir.set(p.vx / spd, p.vy / spd, p.vz / spd);
+        this.tmpQuat.setFromUnitVectors(this.tmpZ, this.tmpDir);
+        this.dummy.quaternion.copy(this.tmpQuat);
+      } else {
+        this.dummy.rotation.set(0, 0, 0);
+      }
+      const sc = p.size * (1 - t * 0.55);
+      const stretch = Math.min(3.0, Math.max(0.45, spd * 0.085));
+      this.dummy.scale.set(sc, sc, sc * stretch);
+      this.dummy.updateMatrix();
+      this.sparkInst.setMatrixAt(wk, this.dummy.matrix);
+      this.sparkInst.setColorAt(wk, p.color);
+      this.sparkList[wk] = p;
+      wk++;
+    }
+    this.sparkList.length = wk;
+    this.sparkInst.count = wk;
+    if (wk > 0) {
+      this.sparkInst.instanceMatrix.needsUpdate = true;
+      if (this.sparkInst.instanceColor) this.sparkInst.instanceColor.needsUpdate = true;
+    }
+
+    // Update spinning metallic debris shards
+    let wd = 0;
+    for (let i = 0; i < this.debrisList.length; i++) {
+      const p = this.debrisList[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) continue;
+      p.vy -= 15.0 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      if (p.y < 0.1) {
+        p.y = 0.1;
+        p.vy = -p.vy * 0.28;
+        p.vx *= 0.65;
+        p.vz *= 0.65;
       }
       p.rx += p.wrx * dt;
       p.ry += p.wry * dt;
-
       const t = p.life / p.maxLife;
-      const sc = fadeShrink
-        ? p.size * (0.45 + t * expandMul) * (1 - t * t)
-        : p.size * (1 - t * 0.65);
-
+      const sc = p.size * (1 - t * 0.35);
       this.dummy.position.set(p.x, p.y, p.z);
       this.dummy.rotation.set(p.rx, p.ry, p.rz);
-      this.dummy.scale.setScalar(Math.max(0.01, sc));
+      this.dummy.scale.setScalar(Math.max(0.05, sc));
       this.dummy.updateMatrix();
-      inst.setMatrixAt(w, this.dummy.matrix);
-      inst.setColorAt(w, p.color);
-      list[w] = p;
-      w++;
+      this.debrisInst.setMatrixAt(wd, this.dummy.matrix);
+      this.debrisInst.setColorAt(wd, p.color);
+      this.debrisList[wd] = p;
+      wd++;
     }
-    list.length = w;
-    inst.count = w;
-    if (w > 0) {
-      inst.instanceMatrix.needsUpdate = true;
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    this.debrisList.length = wd;
+    this.debrisInst.count = wd;
+    if (wd > 0) {
+      this.debrisInst.instanceMatrix.needsUpdate = true;
+      if (this.debrisInst.instanceColor) this.debrisInst.instanceColor.needsUpdate = true;
     }
   }
 
@@ -479,16 +1052,21 @@ class CrashFxPool {
     this.fireList.length = 0;
     this.smokeList.length = 0;
     this.sparkList.length = 0;
-    this.fireInst.count = 0;
-    this.smokeInst.count = 0;
+    this.debrisList.length = 0;
+    this.fireGeo.setDrawRange(0, 0);
+    this.smokeGeo.setDrawRange(0, 0);
     this.sparkInst.count = 0;
+    this.debrisInst.count = 0;
     this.scorchInst.count = 0;
+    this.glowInst.count = 0;
     this.scorchCount = 0;
     this.scorchCursor = 0;
   }
 
   public dispose(): void {
-    for (const inst of [this.fireInst, this.smokeInst, this.sparkInst, this.scorchInst]) {
+    this.firePoints.parent?.remove(this.firePoints);
+    this.smokePoints.parent?.remove(this.smokePoints);
+    for (const inst of [this.sparkInst, this.debrisInst, this.scorchInst, this.glowInst]) {
       inst.parent?.remove(inst);
     }
     for (const d of this.disposables) d.dispose();
@@ -972,27 +1550,37 @@ export class AirportSceneController {
     }
 
     if (this.physics.engineFire) {
+      const glows: Array<{ x: number; z: number; intensity: number }> = [
+        { x: this.physics.x, z: this.physics.z, intensity: Math.max(0.85, this.physics.fireIntensity * 1.15) },
+      ];
       this.fxEmitTimer += dt;
-      if (this.fxEmitTimer >= 0.085) {
+      const shouldEmit = this.fxEmitTimer >= 0.068;
+      if (shouldEmit) {
         this.fxEmitTimer = 0;
-        this.fxPool.emitPlume(this.physics.x, Math.max(1.2, this.physics.y + 0.8), this.physics.z, this.physics.fireIntensity);
-        for (const dp of this.physics.detachedParts) {
-          if (
-            dp.active &&
-            (dp.id === 'engineL' || dp.id === 'engineR' || dp.id === 'wingL' || dp.id === 'wingR')
-          ) {
-            this.fxPool.emitPlume(
-              dp.x,
-              Math.max(0.8, dp.y + 0.4),
-              dp.z,
-              dp.id === 'wingL' || dp.id === 'wingR' ? 0.88 : 0.72
-            );
-          }
+        this.fxPool.emitPlume(
+          this.physics.x,
+          Math.max(1.2, this.physics.y + 0.8),
+          this.physics.z,
+          Math.max(0.95, this.physics.fireIntensity * 1.2)
+        );
+      }
+      for (const dp of this.physics.detachedParts) {
+        if (!dp.active) continue;
+        const isFuel = dp.id === 'wingL' || dp.id === 'wingR';
+        const isEng = dp.id === 'engineL' || dp.id === 'engineR';
+        if (!isFuel && !isEng) continue;
+        const inten = isFuel ? 0.96 : 0.78;
+        glows.push({ x: dp.x, z: dp.z, intensity: inten * 0.85 });
+        if (shouldEmit) {
+          this.fxPool.emitPlume(dp.x, Math.max(0.75, dp.y + 0.35), dp.z, inten, 1.0);
         }
       }
+      this.fxPool.syncFireGlows(glows, this.simTime);
+    } else {
+      this.fxPool.syncFireGlows([], this.simTime);
     }
 
-    this.fxPool.update(dt);
+    this.fxPool.update(dt, this.camera, this.renderer);
     this.audio.update(this.physics.n1, this.physics.airspeedMs, this.physics.stallWarning, dt);
 
     this.syncAircraftTransform();

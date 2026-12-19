@@ -245,3 +245,70 @@ test('A320 fuselage splits progressively into nose, mid cabin, and tail sections
   assert.ok(t.detachedCount >= 9, `Expected >=9 broken pieces including nose/tail splits, got ${t.detachedCount}`);
   assert.ok(scrapeEvents >= 1, `Expected ground scorch scrape events while wreckage slides, got ${scrapeEvents}`);
 });
+
+test('Airport sphere/segment collisions catch thin poles, jet bridges, and diagonal AABB corners accurately', async () => {
+  const { resolvePointAirportCollision, resolveSegmentAirportCollision } = await import('./flightPhysics');
+  const hit = { hit: false, pen: 0, nx: 0, ny: 1, nz: 0, kind: 'ground' as const, id: 'ground' };
+
+  // High-speed segment jumping straight across windsock pole at (-48, 5, 15) must still register hit
+  const hitPole = resolveSegmentAirportCollision(-49.2, 5, 15, -46.8, 5, 15, hit, 0.45);
+  assert.equal(hitPole, true);
+  assert.equal(hit.id, 'windsock-pole');
+
+  // Jet bridge at (198, 5.2, 720, sx=28, sy=3.6, sz=3.6) caught cleanly by swept wing/fuselage segment
+  const hitBridge = resolveSegmentAirportCollision(198, 5.2, 717, 198, 5.2, 723, hit, 0.5);
+  assert.equal(hitBridge, true);
+  assert.equal(hit.kind, 'bridge');
+
+  // Hangar corner sphere check produces smooth diagonal normal (not snapped strictly to X or Z axis)
+  const hitCorner = resolvePointAirportCollision(181.6, 10, 272.6, hit, 1.0);
+  assert.equal(hitCorner, true);
+  assert.equal(hit.id, 'hangar-1');
+  assert.ok(Math.abs(hit.nx) > 0.25 && Math.abs(hit.nz) > 0.25, `Expected diagonal corner normal, got (${hit.nx.toFixed(2)}, ${hit.nz.toFixed(2)})`);
+
+  // Horizon hill cone returns outward slope normal with perpendicular penetration
+  const hill = AIRPORT_HILLS[0];
+  const sx = hill.cx - hill.radius * 0.4;
+  const surfY = hill.baseY + hill.height * 0.6;
+  const hitHill = resolvePointAirportCollision(sx, surfY - 2.0, hill.cz, hit, 1.0);
+  assert.equal(hitHill, true);
+  assert.equal(hit.kind, 'hill');
+  assert.ok(hit.pen > 1.0 && hit.pen < 3.0, `Expected perpendicular hill penetration < vertical depth, got ${hit.pen.toFixed(2)}`);
+});
+
+test('A320 grass wing-first crash breaks struck wing first and emits grass dust + aligned scrape trails', () => {
+  const sim = new AircraftFlightPhysics();
+  sim.resetToFinalApproach();
+  sim.x = -180; // Grass airfield west of runway
+  sim.y = 6.0;
+  sim.z = 220;
+  sim.vx = -22;
+  sim.vy = -12;
+  sim.vz = 52;
+  sim.roll = -66 * (Math.PI / 180); // Left wing hits grass steeply
+
+  let dustCount = 0;
+  let alignedScrapes = 0;
+  for (let i = 0; i < 60 * 3; i++) {
+    sim.step(1 / 60);
+    for (const ev of sim.consumeCrashEvents()) {
+      if (ev.kind === 'dust' && ev.surface === 'grass') dustCount++;
+      if (ev.kind === 'scrape' && ev.dirX !== undefined && ev.dirZ !== undefined) alignedScrapes++;
+    }
+  }
+  const t = sim.getTelemetry();
+  console.log(
+    `[A320 grass wing crash] crashed=${t.crashed} parts=${t.detachedCount} wingL=${sim.brokenParts.has('wingL')} dust=${dustCount} scrapes=${alignedScrapes}`
+  );
+  assert.equal(t.crashed, true);
+  assert.equal(sim.brokenParts.has('wingL'), true, 'Struck left wing must shear off on steep grass slam');
+  assert.ok(dustCount >= 1, `Expected grass dust bursts on off-runway crash, got ${dustCount}`);
+  assert.ok(alignedScrapes >= 1, `Expected direction-aligned ground scorch furrows, got ${alignedScrapes}`);
+  for (const dp of sim.detachedParts) {
+    if (dp.active) {
+      assert.ok(Number.isFinite(dp.x) && Number.isFinite(dp.y) && Number.isFinite(dp.z));
+      assert.ok(dp.y >= 0.0, `Detached part ${dp.id} sank underground: y=${dp.y.toFixed(2)}`);
+    }
+  }
+});
+

@@ -348,11 +348,13 @@ export class A320SoftBodyLattice {
     impY: number,
     impZ: number,
     radiusM = 6.5,
-    damageBoost = 0.32
+    damageBoost = 0.32,
+    onlyRegion?: SoftBodyRegion
   ): void {
     this.active = true;
     const rSq = radiusM * radiusM;
     for (let i = 0; i < this.nodeCount; i++) {
+      if (onlyRegion && this.nodeRegions[i] !== onlyRegion) continue;
       const i3 = i * 3;
       const dx = this.pos[i3] - bx;
       const dy = this.pos[i3 + 1] - by;
