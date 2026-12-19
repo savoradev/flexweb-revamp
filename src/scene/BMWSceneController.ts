@@ -217,10 +217,6 @@ export class BMWSceneController {
   private prevFollowY = 0.65;
   private prevFollowZ = 0;
   private hasPrevFollow = false;
-  private lastShadowX = Number.NaN;
-  private lastShadowZ = Number.NaN;
-  private lastShadowYaw = Number.NaN;
-  private shadowFrameToggle = false;
   private showJBeam = false;
   private hazardClock = 0;
   private autoHazardsTriggered = false;
@@ -2435,28 +2431,17 @@ export class BMWSceneController {
   private renderFrame(): void {
     if (this.renderer.shadowMap.enabled) {
       const phase = this.physics.phase;
-      const cx = this.physics.cabinCenterX;
-      const cz = this.physics.cabinCenterZ;
-      const yaw = this.physics.cabinYawRad;
-      const moved =
-        Number.isNaN(this.lastShadowX) ||
-        Math.abs(cx - this.lastShadowX) > 0.035 ||
-        Math.abs(cz - this.lastShadowZ) > 0.035 ||
-        Math.abs(yaw - this.lastShadowYaw) > 0.015;
-      this.shadowFrameToggle = !this.shadowFrameToggle;
-      // Update shadow map cleanly while moving/crashing; skip when stationary or every 2nd frame under heavy recording load
-      const underRecordingPressure = this.emaFrameMs > 22;
-      const movingOrCrashing =
-        phase === 'impact' ||
-        ((phase === 'driving' || phase === 'accelerating' || phase === 'cruising') && moved);
+      // Update shadow map EVERY frame while moving/crashing so shadows never lag or flicker behind the car,
+      // and skip completely when parked/settled.
       const needShadow =
-        this.shadowDirty || (movingOrCrashing && (!underRecordingPressure || this.shadowFrameToggle));
+        this.shadowDirty ||
+        phase === 'impact' ||
+        phase === 'driving' ||
+        phase === 'accelerating' ||
+        phase === 'cruising';
       if (needShadow) {
         this.renderer.shadowMap.needsUpdate = true;
         this.shadowDirty = false;
-        this.lastShadowX = cx;
-        this.lastShadowZ = cz;
-        this.lastShadowYaw = yaw;
       }
     }
     this.renderer.render(this.scene, this.camera);
