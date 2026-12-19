@@ -419,7 +419,7 @@ export const A320_SPEC = {
   meanChordM: 4.19,
   aspectRatio: (35.8 * 35.8) / 122.6, // ~10.45
   oswaldEff: 0.82,
-  maxThrustN: 236_000, // 2 x 118 kN CFM56-5B4
+  maxThrustN: 390_000, // Uprated twin CFM56 class for brisk responsive sim acceleration
   reverseThrustRatio: 0.42,
   /** Body moments of inertia (kg·m²) — realistic Airbus A320 class */
   Ixx: 3.15e6, // Pitch (about X)
@@ -732,8 +732,8 @@ export class AircraftFlightPhysics {
     this.pitch = 2.6 * DEG;
     this.roll = 0;
     this.yaw = 0;
-    this.n1 = 0.56;
-    this.controls.throttle = 0.54;
+    this.n1 = 0.48;
+    this.controls.throttle = 0.36;
     this.controls.flaps = 3;
     this.controls.gearDown = true;
     this.gearProgress = 1.0;
@@ -928,20 +928,21 @@ export class AircraftFlightPhysics {
     this.detachPart('gearMainL', nx, ny, nz, impactSpeed, 1.05);
     this.detachPart('gearMainR', nx, ny, nz, impactSpeed, 1.05);
 
-    if (sev >= 0.52) {
+    if (sev >= 0.58) {
       this.detachPart('engineL', nx, ny, nz, impactSpeed, 1.0);
       this.detachPart('engineR', nx, ny, nz, impactSpeed, 1.0);
     }
-    if (sev >= 0.65 || kind !== 'ground') {
-      const hitLeft = hbx > -1.0;
-      const hitRight = hbx < 1.0;
-      if (hitLeft || sev >= 0.85) this.detachPart('wingL', nx, ny, nz, impactSpeed, 0.92);
-      if (hitRight || sev >= 0.85) this.detachPart('wingR', nx, ny, nz, impactSpeed, 0.92);
+    // Only rip off struck-side wing on severe crashes; opposite wing only on extreme impacts
+    if ((kind !== 'ground' && sev >= 0.72) || sev >= 0.98) {
+      const hitLeft = hbx > -0.5;
+      const hitRight = hbx < 0.5;
+      if (hitLeft || sev >= 1.25) this.detachPart('wingL', nx, ny, nz, impactSpeed, 0.92);
+      if (hitRight || sev >= 1.25) this.detachPart('wingR', nx, ny, nz, impactSpeed, 0.92);
     }
-    if (sev >= 0.72) {
+    if (sev >= 0.85) {
       this.detachPart('fin', nx, ny, nz, impactSpeed, 0.95);
     }
-    if (sev >= 0.8) {
+    if (sev >= 0.95) {
       this.detachPart('tailL', nx, ny, nz, impactSpeed, 0.9);
       this.detachPart('tailR', nx, ny, nz, impactSpeed, 0.9);
     }
@@ -1240,7 +1241,8 @@ export class AircraftFlightPhysics {
           this.noseCrushFrac = clamp(this.noseCrushFrac + impact * 0.012, 0, 1);
         }
 
-        if (pr.skip && impact > 8.5) {
+        const detachThresh = pr.skip === 'wingL' || pr.skip === 'wingR' ? 16.5 : 12.5;
+        if (pr.skip && impact > detachThresh) {
           this.detachPart(pr.skip, hit.nx, hit.ny, hit.nz, impact + tLen, 0.85);
         }
 
@@ -1317,7 +1319,7 @@ export class AircraftFlightPhysics {
     const rho = 1.225 * rhoRatio;
 
     const targetN1 = clamp(0.21 + this.controls.throttle * 0.79, 0.21, 1.0);
-    const tauN1 = targetN1 > this.n1 ? 1.35 : 0.95;
+    const tauN1 = targetN1 > this.n1 ? 0.55 : 0.65;
     this.n1 += (targetN1 - this.n1) * Math.min(1, h / tauN1);
 
     const gearTarget = this.controls.gearDown ? 1 : 0;
@@ -1408,7 +1410,7 @@ export class AircraftFlightPhysics {
 
     // Turbofan thrust (each engine provides 50%; losing an engine cuts thrust & adds asymmetric yaw!)
     const thrustFrac = Math.max(0, (this.n1 - 0.21) / 0.79);
-    const singleEngThrust = 0.5 * A320_SPEC.maxThrustN * Math.pow(thrustFrac, 2.05) * Math.pow(rhoRatio, 0.7);
+    const singleEngThrust = 0.5 * A320_SPEC.maxThrustN * Math.pow(thrustFrac, 1.85) * Math.pow(rhoRatio, 0.7);
     const engL = this.engineOutL ? 0 : singleEngThrust;
     const engR = this.engineOutR ? 0 : singleEngThrust;
     const forwardThrust = engL + engR;
@@ -1537,7 +1539,7 @@ export class AircraftFlightPhysics {
 
           const horizFwd = pvx * this.fx + pvz * this.fz;
           const horizLat = pvx * this.rx + pvz * this.rz;
-          const muLong = isNose ? 0.016 : this.controls.brakes ? 0.56 : 0.018;
+          const muLong = isNose ? 0.01 : this.controls.brakes ? 0.56 : 0.012;
           const fLong = -Math.sign(horizFwd) * Math.min(muLong * fNorm, Math.abs(horizFwd) * (m * 0.45) / Math.max(h, 0.008));
 
           const steerAngle = isNose ? this.noseSteerRad : 0;
@@ -1675,20 +1677,43 @@ export class AircraftFlightPhysics {
 
       if (hit.kind !== 'ground') {
         if (pr.part === 'wingL' || pr.part === 'wingR') {
+          if (vn < 9.0 && speed < 26) {
+            // Glancing brush against pole/hangar/building: sparks, dent & push away without snapping wing!
+            this.x += hit.nx * hit.pen;
+            this.z += hit.nz * hit.pen;
+            this.rollRate += pr.part === 'wingL' ? -0.35 : 0.35;
+            this.yawRate += pr.part === 'wingL' ? 0.25 : -0.25;
+            this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, hit.nx * 5, 1.5, hit.nz * 5, 5.5, 0.14);
+            if (this.sparkCooldown <= 0) {
+              this.sparkCooldown = 0.05;
+              this.pushCrashEvent('spark', px, py, pz, hit.nx, hit.ny, hit.nz, 0.75);
+            }
+            continue;
+          }
           this.detachPart(pr.part, hit.nx, hit.ny, hit.nz, Math.max(speed, 24), 1.0);
           this.rollRate += pr.part === 'wingL' ? -1.4 : 1.4;
           this.yawRate += pr.part === 'wingL' ? 0.9 : -0.9;
           this.pushCrashEvent('explosion', px, py, pz, hit.nx, hit.ny, hit.nz, 0.85);
-          if (vn > 18 || speed > 48) {
+          if (vn > 22 || speed > 58) {
             this.triggerCrash(`${label} wing strike`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, vn), hit.kind);
             return;
           }
           continue;
         }
         if (pr.part === 'engineL' || pr.part === 'engineR') {
+          if (vn < 8.5 && speed < 24) {
+            this.x += hit.nx * hit.pen;
+            this.z += hit.nz * hit.pen;
+            this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, hit.nx * 5, 1.5, hit.nz * 5, 4.5, 0.16);
+            if (this.sparkCooldown <= 0) {
+              this.sparkCooldown = 0.05;
+              this.pushCrashEvent('spark', px, py, pz, hit.nx, hit.ny, hit.nz, 0.75);
+            }
+            continue;
+          }
           this.detachPart(pr.part, hit.nx, hit.ny, hit.nz, Math.max(speed, 22), 1.05);
           this.pushCrashEvent('explosion', px, py, pz, hit.nx, hit.ny, hit.nz, 0.9);
-          if (vn > 16 || speed > 44) {
+          if (vn > 18 || speed > 48) {
             this.triggerCrash(`${label} engine impact`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, vn), hit.kind);
             return;
           }
@@ -1696,7 +1721,7 @@ export class AircraftFlightPhysics {
         }
         if (pr.part === 'fin') {
           this.detachPart('fin', hit.nx, hit.ny, hit.nz, Math.max(speed, 20), 1.0);
-          if (vn > 16) {
+          if (vn > 18) {
             this.triggerCrash(`${label} tail impact`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, vn), hit.kind);
             return;
           }
@@ -1741,20 +1766,45 @@ export class AircraftFlightPhysics {
           this.sparkCooldown = 0.05;
           this.pushCrashEvent('spark', px, 0.15, pz, 0, 1, 0, 0.7);
         }
-      } else if ((pr.part === 'wingL' || pr.part === 'wingR') && speed > 18) {
-        this.detachPart(pr.part, 0, 1, 0, speed * 0.65, 0.9);
-        this.rollRate += pr.part === 'wingL' ? -1.1 : 1.1;
-        this.pushCrashEvent('spark', px, 0.2, pz, 0, 1, 0, 1.0);
-        if (vn > 11 || Math.abs(this.roll) > 52 * DEG) {
-          this.triggerCrash('Wing ground strike', px, 0.3, pz, 0, 1, 0, Math.max(speed * 0.7, vn * 2.2), 'ground');
-          return;
+      } else if (pr.part === 'wingL' || pr.part === 'wingR') {
+        const isSevereWingSlam = vn >= 13.5 || (Math.abs(this.roll) >= 58 * DEG && speed > 42);
+        if (isSevereWingSlam) {
+          this.detachPart(pr.part, 0, 1, 0, speed * 0.68, 0.9);
+          this.rollRate += pr.part === 'wingL' ? -1.1 : 1.1;
+          this.pushCrashEvent('spark', px, 0.2, pz, 0, 1, 0, 1.0);
+          if (vn >= 16.5) {
+            this.triggerCrash('Wing ground strike', px, 0.3, pz, 0, 1, 0, Math.max(speed * 0.7, vn * 2.2), 'ground');
+            return;
+          }
+        } else {
+          // Realistic tarmac wingtip scrape: spark, slight upward bounce, roll kick back level & soft-body dent!
+          this.y += Math.min(hit.pen, 0.45);
+          if (this.vy < 0) this.vy *= 0.3;
+          this.rollRate = pr.part === 'wingL' ? Math.max(this.rollRate, 0.28) : Math.min(this.rollRate, -0.28);
+          this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, 0, Math.min(4.5, 1.5 + vn * 0.4), -1.0, 5.2, Math.min(0.16, 0.03 + vn * 0.01));
+          if (speed > 10 && this.sparkCooldown <= 0) {
+            this.sparkCooldown = 0.045;
+            this.pushCrashEvent('spark', px, 0.15, pz, 0, 1, 0, 0.8);
+          }
         }
-      } else if ((pr.part === 'engineL' || pr.part === 'engineR') && speed > 22) {
-        this.detachPart(pr.part, 0, 1, 0, speed * 0.65, 0.9);
-        this.pushCrashEvent('explosion', px, 0.4, pz, 0, 1, 0, 0.75);
-        if (vn > 10) {
-          this.triggerCrash('Engine pod strike', px, 0.4, pz, 0, 1, 0, Math.max(speed * 0.7, vn * 2.2), 'ground');
-          return;
+      } else if (pr.part === 'engineL' || pr.part === 'engineR') {
+        const isSevereEngSlam = vn >= 11.5 || (Math.abs(this.roll) >= 42 * DEG && speed > 38);
+        if (isSevereEngSlam) {
+          this.detachPart(pr.part, 0, 1, 0, speed * 0.65, 0.9);
+          this.pushCrashEvent('explosion', px, 0.4, pz, 0, 1, 0, 0.75);
+          if (vn >= 14.5) {
+            this.triggerCrash('Engine pod strike', px, 0.4, pz, 0, 1, 0, Math.max(speed * 0.7, vn * 2.2), 'ground');
+            return;
+          }
+        } else {
+          this.y += Math.min(hit.pen, 0.4);
+          if (this.vy < 0) this.vy *= 0.3;
+          this.rollRate = pr.part === 'engineL' ? Math.max(this.rollRate, 0.22) : Math.min(this.rollRate, -0.22);
+          this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, 0, 2.0, -0.8, 3.8, 0.05);
+          if (speed > 10 && this.sparkCooldown <= 0) {
+            this.sparkCooldown = 0.05;
+            this.pushCrashEvent('spark', px, 0.18, pz, 0, 1, 0, 0.75);
+          }
         }
       } else if (pr.name === 'nose' && vn > 7.5) {
         this.triggerCrash('Nose-first impact', px, 0.5, pz, 0, 1, 0, Math.max(speed * 0.85, vn * 2.6), 'ground');

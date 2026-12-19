@@ -58,7 +58,7 @@ test('A320 final approach touchdown compresses oleo struts and brakes cleanly wi
     if (!tNow.onGround) {
       // Gentle flare below 45 ft
       sim.controls.pitch = tNow.altitudeFt < 45 ? 0.45 : tNow.vsFpm < -850 ? 0.25 : -0.05;
-      sim.controls.throttle = tNow.altitudeFt < 25 ? 0.05 : 0.42;
+      sim.controls.throttle = tNow.altitudeFt < 25 ? 0.05 : 0.28;
     } else {
       touched = true;
       sim.controls.throttle = 0;
@@ -191,4 +191,29 @@ test('A320 soft-body lattice permanently crumples aluminum frames on crash and r
   console.log(
     `[A320 softbody] deform=${crashedT.maxDeformM.toFixed(2)}m nodes=${crashedT.crushedNodes}/${sim.softBody.nodeCount} dmg=${crashedT.airframeDamagePct}%`
   );
+});
+
+test('A320 accelerates briskly at TO/GA (>100 kt in 10 s)', () => {
+  const sim = new AircraftFlightPhysics();
+  sim.controls.throttle = 1.0;
+  sim.controls.flaps = 1;
+  for (let i = 0; i < 60 * 10; i++) sim.step(1 / 60);
+  const t = sim.getTelemetry();
+  console.log(`[A320 accel 10s] ias=${t.airspeedKt.toFixed(1)}kt z=${sim.z.toFixed(0)}m n1=${t.n1Pct.toFixed(0)}%`);
+  assert.ok(t.airspeedKt > 100, `Expected >100 kt after 10 s TO/GA, got ${t.airspeedKt.toFixed(1)} kt`);
+  assert.equal(t.crashed, false);
+});
+
+test('A320 gentle wingtip ground scrape sparks without snapping off the wing', () => {
+  const sim = new AircraftFlightPhysics();
+  sim.resetToFinalApproach();
+  sim.y = 4.6;
+  sim.vy = -0.6;
+  sim.vz = 58; // ~112 kt
+  sim.roll = -16 * (Math.PI / 180); // Left wing dipped onto tarmac
+  for (let i = 0; i < 30; i++) sim.step(1 / 60);
+  const t = sim.getTelemetry();
+  console.log(`[A320 wing scrape] crashed=${t.crashed} wingLBroken=${sim.brokenParts.has('wingL')} dmg=${t.airframeDamagePct}%`);
+  assert.equal(sim.brokenParts.has('wingL'), false, 'Gentle wingtip ground scrape must not tear off the wing');
+  assert.equal(t.crashed, false, `Gentle wingtip ground scrape must not trigger fatal crash: ${t.crashReason}`);
 });
