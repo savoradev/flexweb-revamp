@@ -26,11 +26,15 @@ export type ImpactType =
   | 'ramp'
   | 'stunt-jump'
   | 'half-ramp'
+  | 'mega-ramp'
+  | 'double-wedge'
   | 'pillars'
   | 'blocks'
   | 'wedge'
   | 'bollard'
   | 'split-wall'
+  | 'narrow-gate'
+  | 'step-drop'
   | 'bumps';
 
 export interface CarModelSpec {
@@ -156,6 +160,20 @@ export const IMPACT_TYPE_PRESETS: ImpactTypePreset[] = [
     category: 'beamng',
   },
   {
+    id: 'mega-ramp',
+    label: 'Mega Ramp',
+    tag: 'Extreme Air 4.2m',
+    description: 'Giant steep launch ramp for massive airtime & roof slams',
+    category: 'beamng',
+  },
+  {
+    id: 'double-wedge',
+    label: 'Double Ramp',
+    tag: 'Whip-Roll Kickers',
+    description: 'Alternating left-right kicker ramps for violent whip-rolls',
+    category: 'beamng',
+  },
+  {
     id: 'pillars',
     label: 'Concrete Pillars',
     tag: 'Multi-Impact Slalom',
@@ -188,6 +206,20 @@ export const IMPACT_TYPE_PRESETS: ImpactTypePreset[] = [
     label: 'V-Funnel Wall',
     tag: 'Twin Steel Crusher',
     description: 'Twin angled steel walls that crush both front corners inward',
+    category: 'beamng',
+  },
+  {
+    id: 'narrow-gate',
+    label: 'Narrow Gate',
+    tag: 'Side Shearer',
+    description: 'Tight concrete gate that shears both fenders, mirrors & doors',
+    category: 'beamng',
+  },
+  {
+    id: 'step-drop',
+    label: 'Stair Drop',
+    tag: '5-Step Concrete Slam',
+    description: 'Stepped concrete ledges that slam suspension & chassis repeatedly',
     category: 'beamng',
   },
   {
@@ -394,12 +426,16 @@ export const PERMANENT_OBSTACLE_LANES: Record<ImpactType, number> = {
   'stunt-jump': 76,
   'half-ramp': 94,
   bollard: 112,
+  'mega-ramp': 130,
+  'narrow-gate': 148,
   bumps: -22,
   ramp: -40,
   pillars: -58,
   blocks: -76,
   wedge: -94,
   'split-wall': -112,
+  'step-drop': -130,
+  'double-wedge': -148,
   'side-mdb': 0,
   'c2c-headon': 0,
   'c2c-tbone': 0,

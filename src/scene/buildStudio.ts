@@ -12,7 +12,9 @@ import {
   BARRIER_SPEC,
   MdbTrolleyState,
   OBSTACLE_SPEC,
+  sampleDoubleWedgeHeight,
   sampleHalfRampHeight,
+  sampleMegaRampHeight,
   sampleRampHeight,
   sampleStuntJumpHeight,
 } from './softBodyPhysics';
@@ -1363,6 +1365,8 @@ export function buildAutomotiveStudio(
   sideLaneGuideGeo.rotateX(-Math.PI / 2);
   disposables.push(sideLaneGuideGeo);
   for (const laneX of [
+    PERMANENT_OBSTACLE_LANES['double-wedge'],
+    PERMANENT_OBSTACLE_LANES['step-drop'],
     PERMANENT_OBSTACLE_LANES['split-wall'],
     PERMANENT_OBSTACLE_LANES.wedge,
     PERMANENT_OBSTACLE_LANES.blocks,
@@ -1375,6 +1379,8 @@ export function buildAutomotiveStudio(
     PERMANENT_OBSTACLE_LANES['stunt-jump'],
     PERMANENT_OBSTACLE_LANES['half-ramp'],
     PERMANENT_OBSTACLE_LANES.bollard,
+    PERMANENT_OBSTACLE_LANES['mega-ramp'],
+    PERMANENT_OBSTACLE_LANES['narrow-gate'],
   ]) {
     const isSusp = laneX === PERMANENT_OBSTACLE_LANES.bumps;
     const halfW = isSusp ? 3.2 : 2.6;
@@ -1689,6 +1695,87 @@ export function buildAutomotiveStudio(
       splitWallGroup.add(tMesh);
     }
     group.add(splitWallGroup);
+
+    // (5) Mega Launch Ramp 4.2m tall (x = +130m)
+    const mrSpec = OBSTACLE_SPEC['mega-ramp'];
+    const megaRampGroup = new THREE.Group();
+    megaRampGroup.name = 'Obstacle_MegaRamp';
+    megaRampGroup.position.x = PERMANENT_OBSTACLE_LANES['mega-ramp'];
+    megaRampGroup.add(
+      buildRampMesh(
+        -mrSpec.halfW,
+        mrSpec.halfW,
+        mrSpec.zStartOffset,
+        mrSpec.length,
+        sampleMegaRampHeight,
+        redSteelMat
+      )
+    );
+    const mrLipGeo = new THREE.BoxGeometry(mrSpec.halfW * 2, 0.12, 0.6);
+    disposables.push(mrLipGeo);
+    const mrLip = new THREE.Mesh(mrLipGeo, hazardYellowMat);
+    mrLip.position.set(0, mrSpec.maxHeight - 0.06, frontZ + mrSpec.zStartOffset + mrSpec.length - 0.3);
+    megaRampGroup.add(mrLip);
+    group.add(megaRampGroup);
+
+    // (6) Double Alternating Whip-Roll Kickers (x = -148m)
+    const dwGroup = new THREE.Group();
+    dwGroup.name = 'Obstacle_DoubleWedge';
+    dwGroup.position.x = PERMANENT_OBSTACLE_LANES['double-wedge'];
+    for (const k of OBSTACLE_SPEC['double-wedge'].kickers) {
+      dwGroup.add(
+        buildRampMesh(
+          k.xMin,
+          k.xMax,
+          k.zStartOff,
+          k.length,
+          (_x, z, wz) => sampleDoubleWedgeHeight(0.5 * (k.xMin + k.xMax), z, wz),
+          safetyOrangeMat
+        )
+      );
+    }
+    group.add(dwGroup);
+
+    // (7) Narrow Concrete Side-Shearing Gate (x = +148m)
+    const ngSpec = OBSTACLE_SPEC['narrow-gate'];
+    const narrowGateGroup = new THREE.Group();
+    narrowGateGroup.name = 'Obstacle_NarrowGate';
+    narrowGateGroup.position.x = PERMANENT_OBSTACLE_LANES['narrow-gate'];
+    const blockW = ngSpec.outerHalfW - ngSpec.gapHalfW;
+    const ngGeo = new THREE.BoxGeometry(blockW, ngSpec.height, ngSpec.depth);
+    const ngStripeGeo = new THREE.BoxGeometry(blockW + 0.04, 0.28, ngSpec.depth + 0.04);
+    disposables.push(ngGeo, ngStripeGeo);
+    for (const side of [-1, 1] as const) {
+      const cx = side * (ngSpec.gapHalfW + blockW * 0.5);
+      const cz = frontZ + ngSpec.zStartOffset + ngSpec.depth * 0.5;
+      const ngMesh = new THREE.Mesh(ngGeo, concreteMat);
+      ngMesh.position.set(cx, ngSpec.height * 0.5, cz);
+      ngMesh.castShadow = true;
+      ngMesh.receiveShadow = true;
+      narrowGateGroup.add(ngMesh);
+
+      const stripe = new THREE.Mesh(ngStripeGeo, hazardYellowMat);
+      stripe.position.set(cx, ngSpec.height * 0.55, cz);
+      narrowGateGroup.add(stripe);
+    }
+    group.add(narrowGateGroup);
+
+    // (8) 5-Step Concrete Stair-Drop Slabs (x = -130m)
+    const sdSpec = OBSTACLE_SPEC['step-drop'];
+    const stepDropGroup = new THREE.Group();
+    stepDropGroup.name = 'Obstacle_StepDrop';
+    stepDropGroup.position.x = PERMANENT_OBSTACLE_LANES['step-drop'];
+    for (let i = 0; i < sdSpec.steps.length; i++) {
+      const st = sdSpec.steps[i];
+      const stGeo = new THREE.BoxGeometry(sdSpec.halfW * 2, st.height, st.length);
+      disposables.push(stGeo);
+      const stMesh = new THREE.Mesh(stGeo, i % 2 === 0 ? concreteMat : steelDarkMat);
+      stMesh.position.set(0, st.height * 0.5, frontZ + sdSpec.zStartOffset + st.zOff + st.length * 0.5);
+      stMesh.castShadow = true;
+      stMesh.receiveShadow = true;
+      stepDropGroup.add(stMesh);
+    }
+    group.add(stepDropGroup);
   }
 
   // 4. Soft Grounded Radial Contact Shadow beneath chassis (tracks car cleanly, no per-tire shadows)

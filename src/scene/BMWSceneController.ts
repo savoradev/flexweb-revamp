@@ -2217,16 +2217,30 @@ export class BMWSceneController {
     this.headlightSpotR.visible = this.headlightSpotR.intensity > 0.05;
     this.headlightFillSpot.visible = this.headlightFillSpot.intensity > 0.05;
 
-    // ZERO external taillight glow cone or floating lens puff — ONLY the sculpted 3D crimson-red LED lenses illuminate!
-    this.taillightGlowLight.intensity = 0;
-    this.taillightGlowLight.visible = false;
+    // Vivid crimson rear LED spill light & tight signature glow halos (brighter at dusk/night and when braking!)
+    const isBrakingNow = this.physics.phase === 'driving' && this.physics.driveIsBraking;
+    const tailBase = mode === 'full' ? 28 : mode === 'drl' ? 16 : isBrakingNow ? 36 : 0;
+    const tailBoost = isBrakingNow ? 1.85 : 1.0;
+    const tailNight = isNight ? 1.4 : isDusk ? 1.05 : 0.35;
+    const tailIntensity = tailBase * tailBoost * tailNight;
+    this.taillightGlowLight.intensity = tailIntensity;
+    this.taillightGlowLight.visible = tailIntensity > 0.2;
 
+    const showTailHalo = mode !== 'off' || isBrakingNow;
     this.headlightSpriteL.visible = false;
     this.headlightSpriteR.visible = false;
-    this.taillightSpriteL.visible = false;
-    this.taillightSpriteR.visible = false;
+    this.taillightSpriteL.visible = showTailHalo;
+    this.taillightSpriteR.visible = showTailHalo;
+    if (showTailHalo) {
+      const haloScale = (isBrakingNow ? 1.38 : mode === 'full' ? 1.15 : 0.92) * (isNight ? 1.15 : isDusk ? 1.0 : 0.72);
+      const haloOpacity = Math.min(0.92, (isBrakingNow ? 0.85 : mode === 'full' ? 0.68 : 0.50) * (isNight ? 1.1 : isDusk ? 0.95 : 0.55));
+      (this.taillightSpriteL.material as THREE.SpriteMaterial).opacity = haloOpacity;
+      (this.taillightSpriteR.material as THREE.SpriteMaterial).opacity = haloOpacity;
+      this.taillightSpriteL.scale.set(haloScale, haloScale * 0.52, 1);
+      this.taillightSpriteR.scale.set(haloScale, haloScale * 0.52, 1);
+    }
 
-    if (!anyHeadlightOn) return;
+    if (!anyHeadlightOn && !this.taillightGlowLight.visible && !showTailHalo) return;
 
     const isSuv = this.activeModelId === 'bmw-x7-m60i';
     const yLift = isSuv ? 0.24 : 0;
@@ -2248,6 +2262,13 @@ export class BMWSceneController {
     this.headlightSpotL.position.set(0.68, hlY, 2.24);
     this.headlightSpotR.position.set(-0.68, hlY, 2.24);
     this.headlightFillSpot.position.set(0, hlY + 0.02, 2.12);
+
+    const tlY = isSuv ? 1.08 : 0.85;
+    const tlZ = isSuv ? -2.36 : -2.26;
+    const tlX = isSuv ? 0.68 : 0.62;
+    this.taillightGlowLight.position.set(0, tlY - 0.06, tlZ - 0.14);
+    this.taillightSpriteL.position.set(tlX, tlY, tlZ);
+    this.taillightSpriteR.position.set(-tlX, tlY, tlZ);
   }
 
   private syncVisualsFromPhysics(
