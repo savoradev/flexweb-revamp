@@ -217,6 +217,10 @@ export class BMWSceneController {
   private prevFollowY = 0.65;
   private prevFollowZ = 0;
   private hasPrevFollow = false;
+  private lastShadowX = Number.NaN;
+  private lastShadowZ = Number.NaN;
+  private lastShadowYaw = Number.NaN;
+  private shadowFrameToggle = false;
   private showJBeam = false;
   private hazardClock = 0;
   private autoHazardsTriggered = false;
@@ -2387,7 +2391,7 @@ export class BMWSceneController {
           : q === 'medium'
             ? Math.min(dpr, 0.95)
             : q === 'high'
-              ? Math.min(dpr, 1.25)
+              ? Math.min(dpr, 1.0)
               : q === 'ultra'
                 ? Math.min(dpr, 2.0)
                 : Math.min(dpr, 1.0);
@@ -2431,16 +2435,28 @@ export class BMWSceneController {
   private renderFrame(): void {
     if (this.renderer.shadowMap.enabled) {
       const phase = this.physics.phase;
-      // Update shadow map EVERY frame while moving so shadows never lag/strobe, and skip completely when parked/settled!
-      const needShadow =
-        this.shadowDirty ||
+      const cx = this.physics.cabinCenterX;
+      const cz = this.physics.cabinCenterZ;
+      const yaw = this.physics.cabinYawRad;
+      const moved =
+        Number.isNaN(this.lastShadowX) ||
+        Math.abs(cx - this.lastShadowX) > 0.035 ||
+        Math.abs(cz - this.lastShadowZ) > 0.035 ||
+        Math.abs(yaw - this.lastShadowYaw) > 0.015;
+      this.shadowFrameToggle = !this.shadowFrameToggle;
+      // Update shadow map cleanly while moving/crashing; skip when stationary or every 2nd frame under heavy recording load
+      const underRecordingPressure = this.emaFrameMs > 22;
+      const movingOrCrashing =
         phase === 'impact' ||
-        phase === 'driving' ||
-        phase === 'accelerating' ||
-        phase === 'cruising';
+        ((phase === 'driving' || phase === 'accelerating' || phase === 'cruising') && moved);
+      const needShadow =
+        this.shadowDirty || (movingOrCrashing && (!underRecordingPressure || this.shadowFrameToggle));
       if (needShadow) {
         this.renderer.shadowMap.needsUpdate = true;
         this.shadowDirty = false;
+        this.lastShadowX = cx;
+        this.lastShadowZ = cz;
+        this.lastShadowYaw = yaw;
       }
     }
     this.renderer.render(this.scene, this.camera);
@@ -2820,6 +2836,10 @@ export class BMWSceneController {
       const dt = Math.min(0.025, Math.max(0.001, rawFrameMs / 1000));
       this.lastTickMs = now;
 
+      if (!this.isSoftwareGl && rawFrameMs > 2 && rawFrameMs < 120) {
+        this.emaFrameMs = this.emaFrameMs * 0.85 + rawFrameMs * 0.15;
+      }
+
       // Fast adaptive resolution scaling: only active when Resolution = Auto & Graphics = Auto
       if (
         !this.isSoftwareGl &&
@@ -2828,7 +2848,6 @@ export class BMWSceneController {
         rawFrameMs > 2 &&
         rawFrameMs < 120
       ) {
-        this.emaFrameMs = this.emaFrameMs * 0.85 + rawFrameMs * 0.15;
         if (now - this.lastDprAdjustMs > 400) {
           let nextDpr = this.currentPixelRatio;
           if (this.emaFrameMs > 19.5 && this.currentPixelRatio > 0.65) {

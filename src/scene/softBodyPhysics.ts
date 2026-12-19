@@ -4738,7 +4738,7 @@ export class SoftBodyCarPhysics {
         const dx = nb.x - na.x;
         const dy = nb.y - na.y;
         const dz = nb.z - na.z;
-        const dist = Math.hypot(dx, dy, dz);
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (dist < 1e-5) continue;
 
         const invDist = 1 / dist;
@@ -4898,8 +4898,8 @@ export class SoftBodyCarPhysics {
         const vy = nb.y - np.y;
         const vz = nb.z - np.z;
 
-        const lu = Math.hypot(ux, uy, uz);
-        const lv = Math.hypot(vx, vy, vz);
+        const lu = Math.sqrt(ux * ux + uy * uy + uz * uz);
+        const lv = Math.sqrt(vx * vx + vy * vy + vz * vz);
         if (lu < 0.04 || lv < 0.04) continue;
 
         const invLu = 1 / lu;
@@ -5544,7 +5544,7 @@ export class SoftBodyCarPhysics {
             const pz = na.z + t * abz;
             const dx = px - pcx;
             const dz = pz - pcz;
-            const dist = Math.hypot(dx, dz);
+            const dist = Math.sqrt(dx * dx + dz * dz);
 
             // Detect direct penetration OR a structural span attempting to cross behind the pole center while straddling x=0
             const straddlesPoleX = (na.x - pcx) * (nb.x - pcx) <= 0;
@@ -5639,9 +5639,10 @@ export class SoftBodyCarPhysics {
               const dx = nb.x - na.x;
               const dy = nb.y - na.y;
               const dz = nb.z - na.z;
-              const d = Math.hypot(dx, dy, dz);
+              const dSq = dx * dx + dy * dy + dz * dz;
               const maxL = b.initLen * (b.broken ? 1.48 : 1.18);
-              if (d > maxL && d > 1e-5) {
+              if (dSq > maxL * maxL && dSq > 1e-10) {
+                const d = Math.sqrt(dSq);
                 const wSum = na.invMass + nb.invMass;
                 if (wSum <= 1e-8) continue;
                 const excess = d - maxL;
