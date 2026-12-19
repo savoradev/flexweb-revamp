@@ -7,6 +7,11 @@ import {
   GearStrutState,
   PART_SPECS,
 } from './flightPhysics';
+import { A320SoftBodyLattice, SoftBodyRegion } from './aircraftSoftBody';
+import {
+  AircraftGpuSkinningState,
+  bindAircraftSoftBodyAttributes,
+} from './aircraftGpuSkinning';
 
 /**
  * Loads & performance-optimizes the user-uploaded Airbus A320 model
@@ -52,9 +57,9 @@ export interface AircraftRig {
   ) => void;
   syncDetachedParts: (
     detached: readonly DetachedPartState[],
-    fireIntensity: number,
-    noseCrushFrac: number
+    fireIntensity: number
   ) => void;
+  syncSoftBody: (lattice: A320SoftBodyLattice) => void;
   resetParts: () => void;
   dispose: () => void;
 }
@@ -78,11 +83,6 @@ interface SavedTransform {
   inPartPos: THREE.Vector3;
   inPartQuat: THREE.Quaternion;
   inPartScale: THREE.Vector3;
-}
-
-interface CrushableMesh {
-  geo: THREE.BufferGeometry;
-  origPos: Float32Array;
 }
 
 type SplitRegion = BreakupPartId | 'fuse';
@@ -184,6 +184,7 @@ function buildSplitGeometries(
 
 export async function loadAirbusA320(
   maxAniso: number,
+  lattice: A320SoftBodyLattice,
   onProgress?: (pct: number) => void
 ): Promise<AircraftRig> {
   const loader = new GLTFLoader();
@@ -199,6 +200,9 @@ export async function loadAirbusA320(
       reject
     );
   });
+
+  const sbSkinning = new AircraftGpuSkinningState(lattice);
+  const softBodyMatCache = new Map<THREE.Material, THREE.Material>();
 
   const root = new THREE.Group();
   root.name = 'Airbus_A320_Root';
@@ -255,9 +259,22 @@ export async function loadAirbusA320(
     gearMainR: false,
   };
   const partIsDetached = new Set<BreakupPartId>();
-  const crushableMeshes: CrushableMesh[] = [];
   const scorchMats = new Map<THREE.MeshStandardMaterial, THREE.Color>();
-  const leafAttachQueue: Array<{ obj: THREE.Object3D; part: BreakupPartId }> = [];
+  const leafAttachQueue: Array<{ obj: THREE.Mesh; part: BreakupPartId }> = [];
+
+  const getSoftBodyMat = (mat: THREE.Material | THREE.Material[]): THREE.Material => {
+    const base = Array.isArray(mat) ? mat[0] : mat;
+    let cloned = softBodyMatCache.get(base);
+    if (!cloned) {
+      cloned = base.clone();
+      sbSkinning.patchMaterial(cloned);
+      if (cloned instanceof THREE.MeshStandardMaterial) {
+        scorchMats.set(cloned, cloned.color.clone());
+      }
+      softBodyMatCache.set(base, cloned);
+    }
+    return cloned;
+  };
 
   const gearWorldUpInv = new THREE.Quaternion();
   const tmpMat = new THREE.Matrix4();
@@ -402,21 +419,23 @@ export async function loadAirbusA320(
     }
   });
 
-  // 1. Split merged airframe & engine cowling meshes into real detachable sub-meshes
+  // 1. Split merged airframe & engine cowling meshes into real detachable soft-body-skinned sub-meshes
   for (const srcMesh of sourceMeshesToSplit) {
     tmpMat.multiplyMatrices(bodyInvMat, srcMesh.matrixWorld);
     const regions = buildSplitGeometries(srcMesh, tmpMat);
     const castRec = srcMesh.castShadow;
+    const sbMat = getSoftBodyMat(srcMesh.material);
     for (const [region, geo] of regions.entries()) {
-      const m = new THREE.Mesh(geo, srcMesh.material);
+      const sp = region === 'fuse' ? { px: 0, py: 0, pz: 0 } : PART_SPECS[region];
+      bindAircraftSoftBodyAttributes(geo, lattice, region as SoftBodyRegion, sp.px, sp.py, sp.pz);
+      const m = new THREE.Mesh(geo, sbMat);
       m.name = `${srcMesh.name}_${region}`;
       m.castShadow = castRec;
       m.receiveShadow = castRec;
+      m.customDepthMaterial = sbSkinning.shadowDepthMaterial;
       disposables.push(geo);
       if (region === 'fuse') {
         bodyGroup.add(m);
-        const pAttr = geo.getAttribute('position') as THREE.BufferAttribute;
-        crushableMeshes.push({ geo, origPos: new Float32Array(pAttr.array as Float32Array) });
       } else {
         partGroups[region].add(m);
       }
@@ -426,9 +445,30 @@ export async function loadAirbusA320(
     srcMesh.receiveShadow = false;
   }
 
-  // 2. Reparent all wing/engine/tail/fin leaf meshes permanently into their detachable partGroups
+  // 2. Bake wing/engine/tail/fin leaf meshes into meter-space partGroups & bind per-region GPU soft-body weights
+  const partInvMat = new THREE.Matrix4();
   for (const { obj, part } of leafAttachQueue) {
-    partGroups[part].attach(obj);
+    if (part === 'gearNose' || part === 'gearMainL' || part === 'gearMainR') {
+      partGroups[part].attach(obj);
+      continue;
+    }
+    const grp = partGroups[part];
+    const sp = PART_SPECS[part];
+    partInvMat.copy(grp.matrixWorld).invert();
+    tmpMat.multiplyMatrices(partInvMat, obj.matrixWorld);
+    const bakedGeo = obj.geometry.clone();
+    bakedGeo.applyMatrix4(tmpMat);
+    bindAircraftSoftBodyAttributes(bakedGeo, lattice, part as SoftBodyRegion, sp.px, sp.py, sp.pz);
+    const sbMesh = new THREE.Mesh(bakedGeo, getSoftBodyMat(obj.material));
+    sbMesh.name = `${obj.name}_sb`;
+    sbMesh.castShadow = obj.castShadow;
+    sbMesh.receiveShadow = obj.receiveShadow;
+    sbMesh.customDepthMaterial = sbSkinning.shadowDepthMaterial;
+    grp.add(sbMesh);
+    disposables.push(bakedGeo);
+    obj.visible = false;
+    obj.castShadow = false;
+    obj.receiveShadow = false;
   }
 
   // Lightweight Aviation Navigation, Anti-Collision Beacon & White Strobe Lights (attached to real wings!)
@@ -466,7 +506,6 @@ export async function loadAirbusA320(
 
   let lastCockpitVisible = false;
   let lastFireLevel = -1;
-  let lastNoseCrush = -1;
 
   const updateVisuals = (
     gear: [GearStrutState, GearStrutState, GearStrutState],
@@ -525,8 +564,7 @@ export async function loadAirbusA320(
 
   const syncDetachedParts = (
     detached: readonly DetachedPartState[],
-    fireIntensity: number,
-    noseCrushFrac: number
+    fireIntensity: number
   ): void => {
     // 1. Move any newly detached parts into world-space detachedRoot and sync 6-DOF tumble pose
     for (let i = 0; i < detached.length; i++) {
@@ -560,36 +598,10 @@ export async function loadAirbusA320(
         mat.color.copy(origColor).lerp(tmpSoot, darkT);
       }
     }
+  };
 
-    // 3. Real aluminum nose accordion crumple on frontal impact
-    if (Math.abs(noseCrushFrac - lastNoseCrush) > 0.008) {
-      lastNoseCrush = noseCrushFrac;
-      const f = Math.max(0, Math.min(1, noseCrushFrac));
-      for (const cm of crushableMeshes) {
-        const attr = cm.geo.getAttribute('position') as THREE.BufferAttribute;
-        const arr = attr.array as Float32Array;
-        const orig = cm.origPos;
-        for (let vi = 0; vi < orig.length; vi += 3) {
-          const ox = orig[vi];
-          const oy = orig[vi + 1];
-          const oz = orig[vi + 2];
-          if (oz > 6.5 && f > 0.005) {
-            const t = Math.min(1, (oz - 6.5) / 10.5);
-            const t2 = t * t;
-            const buckle = Math.sin(oz * 2.1 + ox * 3.4) * 0.22 * t * f;
-            arr[vi] = ox * (1 + 0.14 * t2 * f) + buckle * 0.65;
-            arr[vi + 1] = oy + 0.28 * t2 * f + Math.cos(oz * 1.9 + oy * 2.7) * 0.18 * t * f;
-            arr[vi + 2] = oz - 4.4 * t2 * f;
-          } else {
-            arr[vi] = ox;
-            arr[vi + 1] = oy;
-            arr[vi + 2] = oz;
-          }
-        }
-        attr.needsUpdate = true;
-        if (f > 0.01) cm.geo.computeVertexNormals();
-      }
-    }
+  const syncSoftBody = (sb: A320SoftBodyLattice): void => {
+    sbSkinning.upload(sb);
   };
 
   const resetParts = (): void => {
@@ -618,19 +630,15 @@ export async function loadAirbusA320(
     for (const [mat, origColor] of scorchMats.entries()) {
       mat.color.copy(origColor);
     }
-    lastNoseCrush = -1;
-    for (const cm of crushableMeshes) {
-      const attr = cm.geo.getAttribute('position') as THREE.BufferAttribute;
-      (attr.array as Float32Array).set(cm.origPos);
-      attr.needsUpdate = true;
-      cm.geo.computeVertexNormals();
-    }
+    sbSkinning.upload(lattice);
   };
 
   void RAW_GROUND_Y;
 
   const dispose = (): void => {
     for (const d of disposables) d.dispose();
+    for (const mat of softBodyMatCache.values()) mat.dispose();
+    sbSkinning.dispose();
     detachedRoot.clear();
     model.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
@@ -661,6 +669,7 @@ export async function loadAirbusA320(
     cockpitLocalPos,
     updateVisuals,
     syncDetachedParts,
+    syncSoftBody,
     resetParts,
     dispose,
   };

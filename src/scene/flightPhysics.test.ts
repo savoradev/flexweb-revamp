@@ -157,5 +157,38 @@ test('A320 collides with distant Horizon Mountain cone terrain', () => {
   assert.equal(t.crashed, true, 'Flying into a horizon mountain cone must trigger crash');
   assert.match(t.crashReason, /Mountain/, `Expected Mountain collision reason, got "${t.crashReason}"`);
   assert.ok(t.detachedCount >= 5, `Expected breakup on mountain crash, got ${t.detachedCount}`);
-  console.log(`[A320 mountain] x=${sim.x.toFixed(1)}m parts=${t.detachedCount} reason="${t.crashReason}"`);
+  console.log(`[A320 mountain] x=${sim.x.toFixed(1)}m parts=${t.detachedCount} deform=${t.maxDeformM.toFixed(2)}m dmg=${t.airframeDamagePct}% reason="${t.crashReason}"`);
+});
+
+test('A320 soft-body lattice permanently crumples aluminum frames on crash and resets cleanly', () => {
+  const sim = new AircraftFlightPhysics();
+  sim.resetToFinalApproach();
+  sim.x = 240;
+  sim.y = 9.0;
+  sim.z = 570;
+  sim.vx = 0;
+  sim.vy = 0;
+  sim.vz = 75;
+  sim.pitch = 0;
+  for (let i = 0; i < 180; i++) sim.step(1 / 60);
+
+  const crashedT = sim.getTelemetry();
+  assert.equal(crashedT.crashed, true);
+  assert.ok(sim.softBody.active, 'Soft-body lattice must activate on impact');
+  assert.ok(crashedT.maxDeformM > 1.2, `Expected permanent soft-body deformation >1.2m, got ${crashedT.maxDeformM.toFixed(2)}m`);
+  assert.ok(crashedT.crushedNodes >= 8, `Expected >=8 crushed nodes, got ${crashedT.crushedNodes}`);
+  assert.ok(crashedT.airframeDamagePct >= 15, `Expected airframe damage >=15%, got ${crashedT.airframeDamagePct}%`);
+  for (let i = 0; i < sim.softBody.disp.length; i++) {
+    assert.ok(Number.isFinite(sim.softBody.disp[i]), 'All soft-body node displacements must be finite');
+  }
+  // Reset must restore pristine zero deformation
+  sim.resetToRunway();
+  const resetT = sim.getTelemetry();
+  assert.equal(sim.softBody.active, false);
+  assert.equal(resetT.maxDeformM, 0);
+  assert.equal(resetT.crushedNodes, 0);
+  assert.equal(resetT.airframeDamagePct, 0);
+  console.log(
+    `[A320 softbody] deform=${crashedT.maxDeformM.toFixed(2)}m nodes=${crashedT.crushedNodes}/${sim.softBody.nodeCount} dmg=${crashedT.airframeDamagePct}%`
+  );
 });

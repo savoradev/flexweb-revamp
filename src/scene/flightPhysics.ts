@@ -27,6 +27,12 @@
  *      * Hard-landing touchdown sink-rate tracking (fpm, G-load) & structural collapse detection
  */
 
+import {
+  A320SoftBodyLattice,
+  DetachedPoseQuery,
+  SoftBodyRegion,
+} from './aircraftSoftBody';
+
 export type FlapSetting = 0 | 1 | 2 | 3; // 0 = CLEAN, 1 = 1+F, 2 = 2, 3 = FULL
 
 export interface FlightControls {
@@ -85,6 +91,9 @@ export interface FlightTelemetry {
   detachedCount: number;
   engineFire: boolean;
   fireIntensity: number;
+  maxDeformM: number;
+  crushedNodes: number;
+  airframeDamagePct: number;
   touchdownFpm: number | null;
   touchdownG: number;
   runwayOffsetM: number;
@@ -504,6 +513,7 @@ export class AircraftFlightPhysics {
   public engineOutR = false;
   public noseCrushFrac = 0;
   public crashAge = 0;
+  public readonly softBody = new A320SoftBodyLattice();
   public readonly brokenParts = new Set<BreakupPartId>();
   public readonly detachedParts: DetachedPartState[] = ALL_BREAKUP_PARTS.map((id) => ({
     id,
@@ -670,6 +680,7 @@ export class AircraftFlightPhysics {
     this.sparkCooldown = 0;
     this.randSeed = 133791;
     this.brokenParts.clear();
+    this.softBody.reset();
     this.pendingCrashEvents.length = 0;
     for (const dp of this.detachedParts) {
       dp.active = false;
@@ -814,6 +825,9 @@ export class AircraftFlightPhysics {
   ): void {
     if (this.brokenParts.has(id)) return;
     this.brokenParts.add(id);
+    if (id !== 'gearNose' && id !== 'gearMainL' && id !== 'gearMainR') {
+      this.softBody.detachRegion(id as SoftBodyRegion);
+    }
 
     if (id === 'engineL') {
       this.engineOutL = true;
@@ -892,6 +906,23 @@ export class AircraftFlightPhysics {
     const frontalAlign = Math.max(0.25, -(nx * this.fx + ny * this.fy + nz * this.fz));
     this.noseCrushFrac = clamp(Math.max(this.noseCrushFrac, sev * frontalAlign * 0.78), 0, 1);
 
+    // Inject real elasto-plastic soft-body crush impulse into A320 airframe lattice!
+    const dhx = hitX - this.x;
+    const dhy = hitY - this.y;
+    const dhz = hitZ - this.z;
+    const hbx = dhx * this.rx + dhy * this.ry + dhz * this.rz;
+    const hby = dhx * this.ux + dhy * this.uy + dhz * this.uz;
+    const hbz = dhx * this.fx + dhy * this.fy + dhz * this.fz;
+    const lnx = nx * this.rx + ny * this.ry + nz * this.rz;
+    const lny = nx * this.ux + ny * this.uy + nz * this.uz;
+    const lnz = nx * this.fx + ny * this.fy + nz * this.fz;
+    const kick = clamp(impactSpeed * 0.48, 8, 34);
+    this.softBody.applyLocalizedImpulse(hbx, hby, hbz, lnx * kick, lny * kick, lnz * kick, 13.5, clamp(sev * 0.55, 0.25, 0.85));
+    // Also inject secondary belly/wing-box crush during hard landings & heavy slams
+    if (kind === 'ground') {
+      this.softBody.applyLocalizedImpulse(0, -1.8, 12.5, 0, kick * 0.5, -kick * 0.35, 10.5, clamp(sev * 0.38, 0.15, 0.65));
+    }
+
     // Detach real 3D landing gear & major airframe structures
     this.detachPart('gearNose', nx, ny, nz, impactSpeed, 1.1);
     this.detachPart('gearMainL', nx, ny, nz, impactSpeed, 1.05);
@@ -902,8 +933,8 @@ export class AircraftFlightPhysics {
       this.detachPart('engineR', nx, ny, nz, impactSpeed, 1.0);
     }
     if (sev >= 0.65 || kind !== 'ground') {
-      const hitLeft = (hitX - this.x) * this.rx + (hitY - this.y) * this.ry + (hitZ - this.z) * this.rz > -1.0;
-      const hitRight = (hitX - this.x) * this.rx + (hitY - this.y) * this.ry + (hitZ - this.z) * this.rz < 1.0;
+      const hitLeft = hbx > -1.0;
+      const hitRight = hbx < 1.0;
       if (hitLeft || sev >= 0.85) this.detachPart('wingL', nx, ny, nz, impactSpeed, 0.92);
       if (hitRight || sev >= 0.85) this.detachPart('wingR', nx, ny, nz, impactSpeed, 0.92);
     }
@@ -923,7 +954,6 @@ export class AircraftFlightPhysics {
       this.vx += j * nx;
       this.vy += j * ny;
       this.vz += j * nz;
-      // Tangent friction scrub
       const tx = this.vx - (this.vx * nx + this.vy * ny + this.vz * nz) * nx;
       const ty = this.vy - (this.vx * nx + this.vy * ny + this.vz * nz) * ny;
       const tz = this.vz - (this.vx * nx + this.vy * ny + this.vz * nz) * nz;
@@ -935,7 +965,6 @@ export class AircraftFlightPhysics {
       this.vy = Math.max(this.vy, Math.min(8.5, 2.2 + sev * 3.8));
       this.y = Math.max(this.y, 2.15);
     } else {
-      // Clear obstacle slightly along hit normal
       this.x += nx * 1.4;
       this.y += ny * 1.4;
       this.z += nz * 1.4;
@@ -960,6 +989,46 @@ export class AircraftFlightPhysics {
       this.stepSubstep(h);
     }
     this.stepDetachedParts(clampedDt);
+
+    // Step real 52-node elasto-plastic A320 soft-body lattice (plus subtle flight wing aero-flex!)
+    this.softBody.updateAeroFlex(this.gLoad, this.onGround || this.crashed, clampedDt);
+    if (this.softBody.active) {
+      const detachedPoses: Partial<Record<SoftBodyRegion, DetachedPoseQuery>> = {};
+      for (let i = 0; i < this.detachedParts.length; i++) {
+        const dp = this.detachedParts[i];
+        if (!dp.active) continue;
+        if (dp.id === 'gearNose' || dp.id === 'gearMainL' || dp.id === 'gearMainR') continue;
+        const spec = PART_SPECS[dp.id];
+        const cy = Math.cos(dp.yaw);
+        const sy = Math.sin(dp.yaw);
+        const cp = Math.cos(-dp.pitch);
+        const sp = Math.sin(-dp.pitch);
+        const cr = Math.cos(dp.roll);
+        const sr = Math.sin(dp.roll);
+        detachedPoses[dp.id as SoftBodyRegion] = {
+          active: true,
+          px: spec.px, py: spec.py, pz: spec.pz,
+          x: dp.x, y: dp.y, z: dp.z,
+          rx: cy * cr + sy * sp * sr, ry: cp * sr, rz: -sy * cr + cy * sp * sr,
+          ux: -cy * sr + sy * sp * cr, uy: cp * cr, uz: sy * sr + cy * sp * cr,
+          fx: sy * cp, fy: -sp, fz: cy * cp,
+        };
+      }
+      this.softBody.step(
+        clampedDt,
+        {
+          x: this.x, y: this.y, z: this.z,
+          rx: this.rx, ry: this.ry, rz: this.rz,
+          ux: this.ux, uy: this.uy, uz: this.uz,
+          fx: this.fx, fy: this.fy, fz: this.fz,
+        },
+        this.vx,
+        this.vy,
+        this.vz,
+        detachedPoses,
+        resolvePointAirportCollision
+      );
+    }
   }
 
   private stepDetachedParts(dt: number): void {
@@ -1745,6 +1814,9 @@ export class AircraftFlightPhysics {
       detachedCount: this.brokenParts.size,
       engineFire: this.engineFire,
       fireIntensity: this.fireIntensity,
+      maxDeformM: this.softBody.maxDeformM,
+      crushedNodes: this.softBody.crushedNodes,
+      airframeDamagePct: Math.round(this.softBody.avgDamage * 100),
       touchdownFpm: this.touchdownFpm,
       touchdownG: this.touchdownG,
       runwayOffsetM: this.x,

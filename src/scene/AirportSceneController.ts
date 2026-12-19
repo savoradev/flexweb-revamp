@@ -578,7 +578,7 @@ export class AirportSceneController {
     this.controls.update();
 
     this.onLoading(true, 0);
-    loadAirbusA320(maxAniso, (pct) => {
+    loadAirbusA320(maxAniso, this.physics.softBody, (pct) => {
       if (!this.disposed) this.onLoading(true, pct);
     })
       .then((rig) => {
@@ -835,7 +835,8 @@ export class AirportSceneController {
       this.simTime,
       this.cameraMode === 'cockpit'
     );
-    this.aircraft.syncDetachedParts(p.detachedParts, p.fireIntensity, p.noseCrushFrac);
+    this.aircraft.syncDetachedParts(p.detachedParts, p.fireIntensity);
+    this.aircraft.syncSoftBody(p.softBody);
   }
 
   private positionChaseCamera(snap: boolean): void {
