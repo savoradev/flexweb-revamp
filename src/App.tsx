@@ -14,8 +14,53 @@ import {
   StudioId,
 } from './scene/carConfig';
 import { BMWSceneController, SpawnedVehicleInfo } from './scene/BMWSceneController';
+import { AirportCameraMode, AirportSceneController } from './scene/AirportSceneController';
+import { A320_SPEC, FlapSetting, FlightControls, FlightTelemetry } from './scene/flightPhysics';
 import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
 import { ShowroomHUD } from './components/ShowroomHUD';
+import { AirportHUD } from './components/AirportHUD';
+
+type ActiveMapId = 'grid' | 'airport';
+
+const INITIAL_FLIGHT_TELEMETRY: FlightTelemetry = {
+  airspeedKt: 0,
+  airspeedKmh: 0,
+  groundSpeedKt: 0,
+  altitudeM: 0,
+  altitudeFt: 0,
+  vsFpm: 0,
+  headingDeg: 0,
+  pitchDeg: 0,
+  rollDeg: 0,
+  aoaDeg: 0,
+  sideslipDeg: 0,
+  throttlePct: 0,
+  n1Pct: 21,
+  gLoad: 1.0,
+  flaps: 1,
+  gearDown: true,
+  gearProgress: 1,
+  brakesOn: false,
+  spoilersOn: false,
+  reverseActive: false,
+  onGround: true,
+  stallWarning: false,
+  stalled: false,
+  crashed: false,
+  crashReason: '',
+  touchdownFpm: null,
+  touchdownG: 1,
+  runwayOffsetM: 0,
+  gear: [
+    { id: 'nose', bodyX: 0, bodyY: -4.09, bodyZ: 10.78, maxStroke: 0.52, compressionM: 0.18, compressionFrac: 0.34, compressionVel: 0, forceN: 0, onGround: true, worldY: 0 },
+    { id: 'mainL', bodyX: 3.86, bodyY: -4.09, bodyZ: -1.67, maxStroke: 0.58, compressionM: 0.2, compressionFrac: 0.34, compressionVel: 0, forceN: 0, onGround: true, worldY: 0 },
+    { id: 'mainR', bodyX: -3.86, bodyY: -4.09, bodyZ: -1.67, maxStroke: 0.58, compressionM: 0.2, compressionFrac: 0.34, compressionVel: 0, forceN: 0, onGround: true, worldY: 0 },
+  ],
+  worldX: 0,
+  worldY: A320_SPEC.cgHeightRestM,
+  worldZ: 0,
+  onRunway: true,
+};
 
 const INITIAL_TELEMETRY: CrashTelemetry = {
   phase: 'idle',
@@ -89,6 +134,7 @@ interface SavedPrefs {
   audioMuted?: boolean;
   graphicsQuality?: GraphicsQualityId;
   resolutionScale?: ResolutionScaleId;
+  activeMap?: ActiveMapId;
 }
 
 function loadSavedPrefs(): SavedPrefs {
@@ -119,6 +165,14 @@ export default function App() {
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<BMWSceneController | null>(null);
+  const airportRef = useRef<AirportSceneController | null>(null);
+
+  const [activeMap, setActiveMap] = useState<ActiveMapId>(saved.activeMap ?? 'grid');
+  const [flightTelemetry, setFlightTelemetry] = useState<FlightTelemetry>(INITIAL_FLIGHT_TELEMETRY);
+  const [flightLoading, setFlightLoading] = useState<boolean>(false);
+  const [flightLoadingPct, setFlightLoadingPct] = useState<number>(0);
+  const [flightError, setFlightError] = useState<string | null>(null);
+  const [airportCamMode, setAirportCamMode] = useState<AirportCameraMode>('chase');
 
   const [state, setState] = useState<ShowroomState>(initialShowroomState);
   const [dockOpen, setDockOpen] = useState<boolean>(saved.dockOpen ?? true);
@@ -169,6 +223,7 @@ export default function App() {
         audioMuted,
         graphicsQuality,
         resolutionScale,
+        activeMap,
       };
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -190,12 +245,38 @@ export default function App() {
     audioMuted,
     graphicsQuality,
     resolutionScale,
+    activeMap,
   ]);
 
-  // Mount Three.js WebGLRenderer & scene exactly once
+  // Mount ONLY the active 3D controller (Grid Map OR Airport) — zero double WebGL contexts!
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
+
+    if (activeMap === 'airport') {
+      setFlightError(null);
+      setFlightLoading(true);
+      setFlightLoadingPct(0);
+      const airportCtrl = new AirportSceneController({
+        container: mount,
+        studio: state.studio,
+        graphicsQuality,
+        resolutionScale,
+        muted: audioMuted,
+        onTelemetry: (t) => setFlightTelemetry(t),
+        onLoading: (loading, pct) => {
+          setFlightLoading(loading);
+          if (pct !== undefined) setFlightLoadingPct(pct);
+        },
+        onError: (msg) => setFlightError(msg),
+      });
+      airportRef.current = airportCtrl;
+      setAirportCamMode('chase');
+      return () => {
+        airportCtrl.dispose();
+        airportRef.current = null;
+      };
+    }
 
     try {
       const controller = new BMWSceneController(
@@ -254,7 +335,8 @@ export default function App() {
       controllerRef.current?.dispose();
       controllerRef.current = null;
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeMap]);
 
   const handleLaunchCrash = useCallback(
     (speedOverride?: number) => {
@@ -453,6 +535,7 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (activeMap !== 'grid') return;
     const syncDrivingInputs = () => syncMergedDrivingControls();
 
     const driveKeys = new Set([
@@ -567,7 +650,23 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [handleResetCrash, handleToggleJBeam, handleToggleAudioMuted, syncMergedDrivingControls]);
+  }, [activeMap, handleResetCrash, handleToggleJBeam, handleToggleAudioMuted, syncMergedDrivingControls]);
+
+  useEffect(() => {
+    airportRef.current?.setStudio(state.studio);
+  }, [state.studio]);
+
+  useEffect(() => {
+    airportRef.current?.setMuted(audioMuted);
+  }, [audioMuted]);
+
+  useEffect(() => {
+    airportRef.current?.setGraphicsQuality(graphicsQuality);
+  }, [graphicsQuality]);
+
+  useEffect(() => {
+    airportRef.current?.setResolutionScale(resolutionScale);
+  }, [resolutionScale]);
 
   const applyUpdate = useCallback(
     (updater: (prev: ShowroomState) => ShowroomState, cameraTrigger?: CameraPresetId) => {
@@ -652,7 +751,7 @@ export default function App() {
         aria-label="Interactive 3D Soft-Body Vehicle Crash Simulator"
       />
 
-      {webglError && (
+      {webglError && activeMap === 'grid' && (
         <div
           role="alert"
           className="fixed inset-0 z-20 flex items-center justify-center bg-[#0b0d12] p-6 text-center text-slate-200"
@@ -664,52 +763,85 @@ export default function App() {
         </div>
       )}
 
-      <ShowroomHUD
-        state={state}
-        dockOpen={dockOpen}
-        guiHidden={guiHidden}
-        isFullscreen={isFullscreen}
-        graphicsQuality={graphicsQuality}
-        resolutionScale={resolutionScale}
-        modelLoading={modelLoading}
-        crashSpeedKmh={crashSpeedKmh}
-        impactType={impactType}
-        slowMo={slowMo}
-        autoSlowMo={autoSlowMo}
-        audioMuted={audioMuted}
-        showJBeam={showJBeam}
-        telemetry={telemetry}
-        vehicles={vehicles}
-        activeDrivingControls={activeDrivingControls}
-        onToggleDock={() => setDockOpen((v) => !v)}
-        onToggleGuiHidden={handleToggleGuiHidden}
-        onToggleFullscreen={handleToggleFullscreen}
-        onChangeGraphicsQuality={handleChangeGraphicsQuality}
-        onChangeResolutionScale={handleChangeResolutionScale}
-        onChangeCarModel={handleCarModel}
-        onSpawnVehicle={handleSpawnVehicle}
-        onSelectVehicle={handleSelectVehicle}
-        onRemoveVehicle={handleRemoveVehicle}
-        onTouchControlChange={handleTouchControlChange}
-        onChangePaint={handlePaint}
-        onChangeCaliper={handleCaliper}
-        onChangeStudio={handleStudio}
-        onSelectCamera={handleCamera}
-        onToggleDoors={handleToggleDoors}
-        onChangeLightMode={handleLightMode}
-        onToggleHazards={handleToggleHazards}
-        onToggleWheelSpin={handleToggleWheelSpin}
-        onChangeSteer={handleSteer}
-        onChangeCrashSpeed={setCrashSpeedKmh}
-        onChangeImpactType={handleImpactType}
-        onLaunchCrash={() => handleLaunchCrash()}
-        onStartFreeDrive={handleStartFreeDrive}
-        onResetCrash={handleResetCrash}
-        onChangeSlowMo={handleSlowMo}
-        onToggleAutoSlowMo={handleToggleAutoSlowMo}
-        onToggleAudioMuted={handleToggleAudioMuted}
-        onToggleJBeam={handleToggleJBeam}
-      />
+      {activeMap === 'airport' ? (
+        <AirportHUD
+          telemetry={flightTelemetry}
+          studio={state.studio}
+          loading={flightLoading}
+          loadingPct={flightLoadingPct}
+          errorMsg={flightError}
+          muted={audioMuted}
+          guiHidden={guiHidden}
+          isFullscreen={isFullscreen}
+          cameraMode={airportCamMode}
+          onSwitchToGridMap={() => setActiveMap('grid')}
+          onChangeStudio={handleStudio}
+          onToggleMuted={handleToggleAudioMuted}
+          onToggleGuiHidden={handleToggleGuiHidden}
+          onToggleFullscreen={handleToggleFullscreen}
+          onSetCameraMode={(mode) => {
+            setAirportCamMode(mode);
+            airportRef.current?.setCameraMode(mode);
+          }}
+          onSetThrottle={(val) => airportRef.current?.setThrottle(val)}
+          onSetFlaps={(f: FlapSetting) => airportRef.current?.setFlaps(f)}
+          onToggleGear={() => airportRef.current?.toggleGear()}
+          onToggleBrakes={() => airportRef.current?.toggleBrakes()}
+          onToggleSpoilers={() => airportRef.current?.toggleSpoilers()}
+          onToggleReverse={() => airportRef.current?.toggleReverse()}
+          onResetRunway={() => airportRef.current?.resetToRunway()}
+          onFinalApproach={() => airportRef.current?.startFinalApproach()}
+          onTouchPatch={(patch: Partial<FlightControls>) => airportRef.current?.setTouchPatch(patch)}
+        />
+      ) : (
+        <ShowroomHUD
+          state={state}
+          dockOpen={dockOpen}
+          guiHidden={guiHidden}
+          isFullscreen={isFullscreen}
+          graphicsQuality={graphicsQuality}
+          resolutionScale={resolutionScale}
+          modelLoading={modelLoading}
+          crashSpeedKmh={crashSpeedKmh}
+          impactType={impactType}
+          slowMo={slowMo}
+          autoSlowMo={autoSlowMo}
+          audioMuted={audioMuted}
+          showJBeam={showJBeam}
+          telemetry={telemetry}
+          vehicles={vehicles}
+          activeDrivingControls={activeDrivingControls}
+          onToggleDock={() => setDockOpen((v) => !v)}
+          onToggleGuiHidden={handleToggleGuiHidden}
+          onToggleFullscreen={handleToggleFullscreen}
+          onChangeGraphicsQuality={handleChangeGraphicsQuality}
+          onChangeResolutionScale={handleChangeResolutionScale}
+          onChangeCarModel={handleCarModel}
+          onSpawnVehicle={handleSpawnVehicle}
+          onSelectVehicle={handleSelectVehicle}
+          onRemoveVehicle={handleRemoveVehicle}
+          onTouchControlChange={handleTouchControlChange}
+          onChangePaint={handlePaint}
+          onChangeCaliper={handleCaliper}
+          onChangeStudio={handleStudio}
+          onSelectCamera={handleCamera}
+          onToggleDoors={handleToggleDoors}
+          onChangeLightMode={handleLightMode}
+          onToggleHazards={handleToggleHazards}
+          onToggleWheelSpin={handleToggleWheelSpin}
+          onChangeSteer={handleSteer}
+          onChangeCrashSpeed={setCrashSpeedKmh}
+          onChangeImpactType={handleImpactType}
+          onLaunchCrash={() => handleLaunchCrash()}
+          onStartFreeDrive={handleStartFreeDrive}
+          onResetCrash={handleResetCrash}
+          onChangeSlowMo={handleSlowMo}
+          onToggleAutoSlowMo={handleToggleAutoSlowMo}
+          onToggleAudioMuted={handleToggleAudioMuted}
+          onToggleJBeam={handleToggleJBeam}
+          onSwitchToAirport={() => setActiveMap('airport')}
+        />
+      )}
     </main>
   );
 }

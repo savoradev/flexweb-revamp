@@ -16,6 +16,7 @@ import {
   Maximize2,
   Minimize2,
   Palette,
+  Plane,
   Plus,
   RotateCcw,
   RotateCw,
@@ -104,6 +105,7 @@ interface ShowroomHUDProps {
   onToggleAutoSlowMo: () => void;
   onToggleAudioMuted: () => void;
   onToggleJBeam: () => void;
+  onSwitchToAirport: () => void;
 }
 
 export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
@@ -151,6 +153,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onToggleAutoSlowMo,
   onToggleAudioMuted,
   onToggleJBeam,
+  onSwitchToAirport,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>('crash');
   const [spawnMenuOpen, setSpawnMenuOpen] = useState(false);
@@ -234,6 +237,34 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
       {/* Top Row: Clean Top-Right Vehicle Selector, Multi-Car Spawner & Control Switcher */}
       <header className="pointer-events-none flex flex-col items-end gap-2">
         <div className="pointer-events-none flex flex-wrap items-start justify-end gap-2">
+          {/* Map Switcher (Grid Map | Airport) */}
+          <div
+            className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
+            role="group"
+            aria-label="Map switcher"
+          >
+            <button
+              type="button"
+              data-testid="map-grid-btn"
+              aria-pressed="true"
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer ${activeTabBtn}`}
+            >
+              <Grid className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Grid Map</span>
+            </button>
+            <button
+              type="button"
+              data-testid="map-airport-btn"
+              aria-pressed="false"
+              onClick={onSwitchToAirport}
+              title="Switch to Airport Map & Airbus A320 Flight Simulator"
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${inactiveTabBtn}`}
+            >
+              <Plane className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Airport</span>
+            </button>
+          </div>
+
           <div
             className={`pointer-events-auto relative flex items-center gap-2 rounded-xl border px-2.5 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
             role="group"
