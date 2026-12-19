@@ -1125,22 +1125,31 @@ export class AircraftFlightPhysics {
     const firstCrash = !this.crashed;
     this.crashed = true;
     if (firstCrash) this.crashReason = reason;
-    this.engineFire = true;
-    this.fireIntensity = Math.max(this.fireIntensity, 0.78);
     this.touchdownEvent = true;
-    this.lastTouchdownIntensity = clamp(impactSpeed / 24, 0.9, 2.0);
     this.onGround = kind === 'ground';
     const surf: 'asphalt' | 'grass' = kind === 'ground' && !isAirportPavement(hitX, hitZ) ? 'grass' : 'asphalt';
 
-    const sev = clamp(impactSpeed / 40, 0.5, 1.75);
-    this.pushCrashEvent('explosion', hitX, hitY, hitZ, nx, ny, nz, sev, surf);
-    this.pushCrashEvent('debris', hitX, hitY, hitZ, nx, ny, nz, sev, surf);
+    // Strictly proportional severity based on real normal impact speed (never force 0.5 minimum!)
+    const sev = clamp(impactSpeed / 45, 0.2, 1.75);
+    this.lastTouchdownIntensity = clamp(sev * 1.45, 0.45, 2.0);
+
+    // Only ignite roaring fire & big fireball on moderate-to-severe crashes (light taps spark & smoke!)
+    if (sev >= 0.46) {
+      this.engineFire = true;
+      this.fireIntensity = Math.max(this.fireIntensity, clamp(sev * 0.85, 0.4, 1.0));
+      this.pushCrashEvent('explosion', hitX, hitY, hitZ, nx, ny, nz, sev, surf);
+    } else {
+      this.pushCrashEvent(surf === 'grass' ? 'dust' : 'spark', hitX, Math.max(0.25, hitY), hitZ, nx, ny, nz, clamp(sev * 1.6, 0.4, 1.0), surf);
+    }
+    if (sev >= 0.36) {
+      this.pushCrashEvent('debris', hitX, hitY, hitZ, nx, ny, nz, clamp(sev * 0.9, 0.35, 1.5), surf);
+    }
     if (surf === 'grass') {
-      this.pushCrashEvent('dust', hitX, Math.max(0.3, hitY), hitZ, 0, 1, 0, sev, 'grass');
+      this.pushCrashEvent('dust', hitX, Math.max(0.3, hitY), hitZ, 0, 1, 0, clamp(sev * 1.1, 0.35, 1.4), 'grass');
     }
 
-    const frontalAlign = Math.max(0.25, -(nx * this.fx + ny * this.fy + nz * this.fz));
-    this.noseCrushFrac = clamp(Math.max(this.noseCrushFrac, sev * frontalAlign * 0.82), 0, 1);
+    const frontalAlign = Math.max(0.2, -(nx * this.fx + ny * this.fy + nz * this.fz));
+    this.noseCrushFrac = clamp(Math.max(this.noseCrushFrac, sev * frontalAlign * 0.8), 0, 1);
 
     // Local body-frame impact position & normal for directional soft-body crush & structural breakup
     const dhx = hitX - this.x;
@@ -1152,7 +1161,7 @@ export class AircraftFlightPhysics {
     const lnx = nx * this.rx + ny * this.ry + nz * this.rz;
     const lny = nx * this.ux + ny * this.uy + nz * this.uz;
     const lnz = nx * this.fx + ny * this.fy + nz * this.fz;
-    const kick = clamp(impactSpeed * 0.56, 10, 38);
+    const kick = clamp(impactSpeed * 0.52, 4, 38);
     this.softBody.applyLocalizedImpulse(
       hbx,
       hby,
@@ -1160,88 +1169,86 @@ export class AircraftFlightPhysics {
       lnx * kick,
       lny * kick,
       lnz * kick,
-      14.0,
-      clamp(sev * 0.62, 0.28, 0.9)
+      clamp(7.5 + sev * 7.5, 7.5, 14.5),
+      clamp(sev * 0.58, 0.1, 0.9)
     );
-    if (kind === 'ground') {
-      this.softBody.applyLocalizedImpulse(0, -1.8, 12.5, 0, kick * 0.52, -kick * 0.38, 11.0, clamp(sev * 0.42, 0.18, 0.72));
+    if (kind === 'ground' && sev >= 0.42) {
+      this.softBody.applyLocalizedImpulse(0, -1.8, 12.5, 0, kick * 0.42, -kick * 0.3, 9.5, clamp(sev * 0.34, 0.08, 0.65));
     }
 
-    // Immediate landing gear collapse
-    this.detachPart('gearNose', nx, ny, nz, impactSpeed, 1.15);
-    this.detachPart('gearMainL', nx, ny, nz, impactSpeed, 1.1);
-    this.detachPart('gearMainR', nx, ny, nz, impactSpeed, 1.1);
+    // Immediate landing gear collapse on ground slam or moderate/heavy obstacle crash
+    if (kind === 'ground' || sev >= 0.38 || hby < 0.0) {
+      this.detachPart('gearNose', nx, ny, nz, impactSpeed, clamp(0.65 + sev * 0.45, 0.6, 1.2));
+      this.detachPart('gearMainL', nx, ny, nz, impactSpeed, clamp(0.65 + sev * 0.4, 0.6, 1.15));
+      this.detachPart('gearMainR', nx, ny, nz, impactSpeed, clamp(0.65 + sev * 0.4, 0.6, 1.15));
+    }
 
-    // Impact-site-driven progressive structural breakup (Sky Wreck / Wing It inspired!)
+    // Tiered, impact-site-driven progressive breakup (small crashes stay mostly intact!)
     const isNoseHit = hbz > 6.5;
     const isTailHit = hbz < -6.5;
     const isWingLHit = hbx > 4.2;
     const isWingRHit = hbx < -4.2;
 
     if (isWingLHit) {
-      this.detachPart('wingL', nx, ny, nz, impactSpeed, 1.05);
-      this.queueBreak('engineL', 0.04, nx, ny, nz, impactSpeed, 1.05);
-      this.queueBreak('engineR', 0.14, nx, ny, nz, impactSpeed, 0.95);
-      if (sev >= 0.72) this.queueBreak('fuseNose', 0.22, nx, ny, nz, impactSpeed, 1.02);
-      if (sev >= 0.76) this.queueBreak('fuseTail', 0.31, nx, ny, nz, impactSpeed, 1.06);
-      if (sev >= 1.12 || kind !== 'ground') this.queueBreak('wingR', 0.48, nx, ny, nz, impactSpeed, 0.92);
+      if (sev >= 0.36) this.detachPart('wingL', nx, ny, nz, impactSpeed, clamp(0.75 + sev * 0.25, 0.7, 1.1));
+      if (sev >= 0.46) this.queueBreak('engineL', 0.05, nx, ny, nz, impactSpeed, 0.95);
+      if (sev >= 0.68) this.queueBreak('engineR', 0.15, nx, ny, nz, impactSpeed, 0.9);
+      if (sev >= 0.82) this.queueBreak('fuseNose', 0.24, nx, ny, nz, impactSpeed, 0.95);
+      if (sev >= 0.88) this.queueBreak('fuseTail', 0.34, nx, ny, nz, impactSpeed, 1.0);
+      if (sev >= 1.15) this.queueBreak('wingR', 0.48, nx, ny, nz, impactSpeed, 0.9);
     } else if (isWingRHit) {
-      this.detachPart('wingR', nx, ny, nz, impactSpeed, 1.05);
-      this.queueBreak('engineR', 0.04, nx, ny, nz, impactSpeed, 1.05);
-      this.queueBreak('engineL', 0.14, nx, ny, nz, impactSpeed, 0.95);
-      if (sev >= 0.72) this.queueBreak('fuseNose', 0.22, nx, ny, nz, impactSpeed, 1.02);
-      if (sev >= 0.76) this.queueBreak('fuseTail', 0.31, nx, ny, nz, impactSpeed, 1.06);
-      if (sev >= 1.12 || kind !== 'ground') this.queueBreak('wingL', 0.48, nx, ny, nz, impactSpeed, 0.92);
+      if (sev >= 0.36) this.detachPart('wingR', nx, ny, nz, impactSpeed, clamp(0.75 + sev * 0.25, 0.7, 1.1));
+      if (sev >= 0.46) this.queueBreak('engineR', 0.05, nx, ny, nz, impactSpeed, 0.95);
+      if (sev >= 0.68) this.queueBreak('engineL', 0.15, nx, ny, nz, impactSpeed, 0.9);
+      if (sev >= 0.82) this.queueBreak('fuseNose', 0.24, nx, ny, nz, impactSpeed, 0.95);
+      if (sev >= 0.88) this.queueBreak('fuseTail', 0.34, nx, ny, nz, impactSpeed, 1.0);
+      if (sev >= 1.15) this.queueBreak('wingL', 0.48, nx, ny, nz, impactSpeed, 0.9);
     } else if (isTailHit) {
-      this.queueBreak('fuseTail', 0.08, nx, ny, nz, impactSpeed, 1.12);
-      this.queueBreak('fin', 0.14, nx, ny, nz, impactSpeed, 1.0);
-      this.queueBreak('tailL', 0.19, nx, ny, nz, impactSpeed, 0.95);
-      this.queueBreak('tailR', 0.24, nx, ny, nz, impactSpeed, 0.95);
-      if (sev >= 0.62) {
-        this.queueBreak('engineL', 0.18, nx, ny, nz, impactSpeed, 0.95);
-        this.queueBreak('engineR', 0.22, nx, ny, nz, impactSpeed, 0.95);
+      if (sev >= 0.56) this.queueBreak('fuseTail', 0.09, nx, ny, nz, impactSpeed, 1.05);
+      if (sev >= 0.66) this.queueBreak('fin', 0.15, nx, ny, nz, impactSpeed, 0.95);
+      if (sev >= 0.7) {
+        this.queueBreak('tailL', 0.2, nx, ny, nz, impactSpeed, 0.9);
+        this.queueBreak('tailR', 0.25, nx, ny, nz, impactSpeed, 0.9);
       }
-      if (sev >= 0.78 || kind !== 'ground') this.queueBreak('fuseNose', 0.32, nx, ny, nz, impactSpeed, 1.0);
-      if (sev >= 0.98 || kind !== 'ground') {
-        this.queueBreak('wingL', 0.42, nx, ny, nz, impactSpeed, 0.92);
-        this.queueBreak('wingR', 0.49, nx, ny, nz, impactSpeed, 0.92);
+      if (sev >= 0.52) {
+        this.queueBreak('engineL', 0.18, nx, ny, nz, impactSpeed, 0.9);
+        this.queueBreak('engineR', 0.22, nx, ny, nz, impactSpeed, 0.9);
+      }
+      if (sev >= 0.88) this.queueBreak('fuseNose', 0.34, nx, ny, nz, impactSpeed, 0.98);
+      if (sev >= 1.04) {
+        this.queueBreak('wingL', 0.44, nx, ny, nz, impactSpeed, 0.9);
+        this.queueBreak('wingR', 0.5, nx, ny, nz, impactSpeed, 0.9);
       }
     } else if (isNoseHit) {
-      this.queueBreak('fuseNose', 0.09, nx, ny, nz, impactSpeed, 1.12);
-      if (sev >= 0.54) {
-        this.queueBreak('engineL', 0.14, nx, ny, nz, impactSpeed, 1.02);
-        this.queueBreak('engineR', 0.18, nx, ny, nz, impactSpeed, 1.02);
+      if (sev >= 0.56) this.queueBreak('fuseNose', 0.09, nx, ny, nz, impactSpeed, 1.05);
+      if (sev >= 0.46) {
+        this.queueBreak('engineL', 0.14, nx, ny, nz, impactSpeed, 0.95);
+        this.queueBreak('engineR', 0.19, nx, ny, nz, impactSpeed, 0.95);
       }
-      if (sev >= 0.66 || kind !== 'ground') {
-        this.queueBreak('fuseTail', 0.28, nx, ny, nz, impactSpeed, 1.06);
-      }
-      if ((kind !== 'ground' && sev >= 0.68) || sev >= 0.92) {
-        this.queueBreak('wingL', 0.34, nx, ny, nz, impactSpeed, 0.95);
-        this.queueBreak('wingR', 0.41, nx, ny, nz, impactSpeed, 0.95);
+      if (sev >= 0.78) this.queueBreak('fuseTail', 0.28, nx, ny, nz, impactSpeed, 1.02);
+      if (sev >= 0.96) {
+        this.queueBreak('wingL', 0.36, nx, ny, nz, impactSpeed, 0.92);
+        this.queueBreak('wingR', 0.43, nx, ny, nz, impactSpeed, 0.92);
       }
     } else {
-      // Flat / belly slam: engines rip off from drag, hull fractures progressively during skid/bounce
-      if (sev >= 0.54) {
-        this.queueBreak('engineL', 0.06, nx, ny, nz, impactSpeed, 1.0);
-        this.queueBreak('engineR', 0.11, nx, ny, nz, impactSpeed, 1.0);
+      // Flat / belly slam: light = gear only; moderate = engines shear off; severe/catastrophic = fuselage & wings!
+      if (sev >= 0.46) {
+        this.queueBreak('engineL', 0.06, nx, ny, nz, impactSpeed, 0.95);
+        this.queueBreak('engineR', 0.12, nx, ny, nz, impactSpeed, 0.95);
       }
-      if (sev >= 0.66 || kind !== 'ground') {
-        this.queueBreak('fuseNose', 0.2, nx, ny, nz, impactSpeed, 1.02);
-      }
-      if (sev >= 0.72 || kind !== 'ground') {
-        this.queueBreak('fuseTail', 0.29, nx, ny, nz, impactSpeed, 1.06);
-      }
-      if ((kind !== 'ground' && sev >= 0.72) || sev >= 0.94) {
-        this.queueBreak('wingL', 0.38, nx, ny, nz, impactSpeed, 0.92);
-        this.queueBreak('wingR', 0.46, nx, ny, nz, impactSpeed, 0.92);
+      if (sev >= 0.76) this.queueBreak('fuseNose', 0.22, nx, ny, nz, impactSpeed, 1.0);
+      if (sev >= 0.82) this.queueBreak('fuseTail', 0.31, nx, ny, nz, impactSpeed, 1.02);
+      if (sev >= 1.02) {
+        this.queueBreak('wingL', 0.4, nx, ny, nz, impactSpeed, 0.9);
+        this.queueBreak('wingR', 0.47, nx, ny, nz, impactSpeed, 0.9);
       }
     }
-    if (sev >= 0.86 || kind !== 'ground') {
-      this.queueBreak('fin', 0.56, nx, ny, nz, impactSpeed, 0.95);
+    if (sev >= 0.92) {
+      this.queueBreak('fin', 0.56, nx, ny, nz, impactSpeed, 0.92);
     }
-    if (sev >= 0.96 || kind !== 'ground') {
-      this.queueBreak('tailL', 0.64, nx, ny, nz, impactSpeed, 0.9);
-      this.queueBreak('tailR', 0.7, nx, ny, nz, impactSpeed, 0.9);
+    if (sev >= 1.06) {
+      this.queueBreak('tailL', 0.64, nx, ny, nz, impactSpeed, 0.88);
+      this.queueBreak('tailR', 0.7, nx, ny, nz, impactSpeed, 0.88);
     }
 
     // Immediate rigid-body impact deflection + off-center cartwheel torque
@@ -1737,9 +1744,16 @@ export class AircraftFlightPhysics {
           this.noseCrushFrac = clamp(this.noseCrushFrac + impact * 0.014, 0, 1);
         }
 
-        const detachThresh = pr.skip === 'wingL' || pr.skip === 'wingR' ? 15.5 : 11.5;
+        const detachThresh =
+          pr.skip === 'wingL' || pr.skip === 'wingR'
+            ? 21.5
+            : pr.skip === 'fuseNose' || pr.skip === 'fuseTail'
+              ? 18.5
+              : pr.skip === 'engineL' || pr.skip === 'engineR'
+                ? 13.5
+                : 15.0;
         if (pr.skip && impact > detachThresh) {
-          this.detachPart(pr.skip, hit.nx, hit.ny, hit.nz, impact + tLen, 0.88);
+          this.detachPart(pr.skip, hit.nx, hit.ny, hit.nz, impact + tLen * 0.25, 0.88);
         }
 
         if ((tLen > 5.5 || impact > 4.5) && this.sparkCooldown <= 0) {
@@ -2121,7 +2135,7 @@ export class AircraftFlightPhysics {
           0,
           1,
           0,
-          Math.max(sinkMs * 2.2, Math.hypot(this.vx, this.vy, this.vz) * 0.55),
+          sinkMs * 1.32,
           'ground'
         );
         return;
@@ -2237,73 +2251,92 @@ export class AircraftFlightPhysics {
 
       if (hit.kind !== 'ground') {
         if (pr.part === 'wingL' || pr.part === 'wingR') {
-          if (vn < 9.0 && speed < 26) {
+          if (vn < 11.0) {
             this.x += hit.nx * hit.pen;
             this.z += hit.nz * hit.pen;
             this.rollRate += pr.part === 'wingL' ? -0.35 : 0.35;
             this.yawRate += pr.part === 'wingL' ? 0.25 : -0.25;
-            this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, hit.nx * 5, 1.5, hit.nz * 5, 5.5, 0.14);
+            this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, hit.nx * 5, 1.5, hit.nz * 5, 5.5, clamp(vn * 0.015, 0.03, 0.14));
             if (this.sparkCooldown <= 0) {
               this.sparkCooldown = 0.05;
-              this.pushCrashEvent('spark', px, py, pz, hit.nx, hit.ny, hit.nz, 0.75, 'asphalt');
+              this.pushCrashEvent('spark', px, py, pz, hit.nx, hit.ny, hit.nz, clamp(0.45 + vn * 0.04, 0.4, 0.9), 'asphalt');
             }
             continue;
           }
-          this.detachPart(pr.part, hit.nx, hit.ny, hit.nz, Math.max(speed, 24), 1.0);
+          this.detachPart(pr.part, hit.nx, hit.ny, hit.nz, Math.max(vn, 18), 0.95);
           this.rollRate += pr.part === 'wingL' ? -1.4 : 1.4;
           this.yawRate += pr.part === 'wingL' ? 0.9 : -0.9;
-          this.pushCrashEvent('explosion', px, py, pz, hit.nx, hit.ny, hit.nz, 0.85, 'asphalt');
-          if (vn > 22 || speed > 58) {
-            this.triggerCrash(`${label} wing strike`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, vn), hit.kind);
+          this.pushCrashEvent(vn > 18 ? 'explosion' : 'spark', px, py, pz, hit.nx, hit.ny, hit.nz, clamp(vn / 28, 0.5, 1.0), 'asphalt');
+          if (vn >= 24.0) {
+            this.triggerCrash(`${label} wing strike`, px, py, pz, hit.nx, hit.ny, hit.nz, vn, hit.kind);
             return;
           }
           continue;
         }
         if (pr.part === 'engineL' || pr.part === 'engineR') {
-          if (vn < 8.5 && speed < 24) {
+          if (vn < 10.5) {
             this.x += hit.nx * hit.pen;
             this.z += hit.nz * hit.pen;
-            this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, hit.nx * 5, 1.5, hit.nz * 5, 4.5, 0.16);
+            this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, hit.nx * 5, 1.5, hit.nz * 5, 4.5, clamp(vn * 0.018, 0.03, 0.16));
             if (this.sparkCooldown <= 0) {
               this.sparkCooldown = 0.05;
-              this.pushCrashEvent('spark', px, py, pz, hit.nx, hit.ny, hit.nz, 0.75, 'asphalt');
+              this.pushCrashEvent('spark', px, py, pz, hit.nx, hit.ny, hit.nz, clamp(0.45 + vn * 0.04, 0.4, 0.9), 'asphalt');
             }
             continue;
           }
-          this.detachPart(pr.part, hit.nx, hit.ny, hit.nz, Math.max(speed, 22), 1.05);
-          this.pushCrashEvent('explosion', px, py, pz, hit.nx, hit.ny, hit.nz, 0.9, 'asphalt');
-          if (vn > 18 || speed > 48) {
-            this.triggerCrash(`${label} engine impact`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, vn), hit.kind);
+          this.detachPart(pr.part, hit.nx, hit.ny, hit.nz, Math.max(vn, 16), 0.95);
+          this.pushCrashEvent(vn > 17 ? 'explosion' : 'spark', px, py, pz, hit.nx, hit.ny, hit.nz, clamp(vn / 26, 0.5, 1.0), 'asphalt');
+          if (vn >= 22.0) {
+            this.triggerCrash(`${label} engine impact`, px, py, pz, hit.nx, hit.ny, hit.nz, vn, hit.kind);
             return;
           }
           continue;
         }
         if (pr.part === 'fin' || pr.part === 'tailL' || pr.part === 'tailR') {
-          this.detachPart(pr.part, hit.nx, hit.ny, hit.nz, Math.max(speed, 20), 1.0);
-          if (vn > 18) {
-            this.triggerCrash(`${label} tail impact`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, vn), hit.kind);
+          if (vn < 9.5) {
+            this.x += hit.nx * hit.pen;
+            this.z += hit.nz * hit.pen;
+            this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, hit.nx * 4, 1.0, hit.nz * 4, 4.0, clamp(vn * 0.015, 0.02, 0.12));
+            if (this.sparkCooldown <= 0) {
+              this.sparkCooldown = 0.05;
+              this.pushCrashEvent('spark', px, py, pz, hit.nx, hit.ny, hit.nz, 0.65, 'asphalt');
+            }
+            continue;
+          }
+          this.detachPart(pr.part, hit.nx, hit.ny, hit.nz, Math.max(vn, 16), 0.92);
+          if (vn >= 22.0) {
+            this.triggerCrash(`${label} tail impact`, px, py, pz, hit.nx, hit.ny, hit.nz, vn, hit.kind);
             return;
           }
           continue;
         }
         // Frontal / belly / crown / flank / tail collision against building, tower, hangar, jet bridge or mountain!
-        if (vn > 4.2 || speed > 9.5) {
-          this.triggerCrash(`${label} collision`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, 18), hit.kind);
+        if (vn >= 8.5) {
+          this.triggerCrash(`${label} collision`, px, py, pz, hit.nx, hit.ny, hit.nz, vn, hit.kind);
           return;
         }
-        // Low-speed taxi bump pushes gently back off the wall
+        // Light bump / wall graze pushes cleanly off with localized dent & sparks (no whole-plane destruction!)
         this.x += hit.nx * hit.pen;
+        this.y += hit.ny * hit.pen;
         this.z += hit.nz * hit.pen;
         if (vn > 0) {
-          this.vx += hit.nx * vn * 1.15;
-          this.vz += hit.nz * vn * 1.15;
+          this.vx += hit.nx * vn * 1.16;
+          this.vy += hit.ny * vn * 1.16;
+          this.vz += hit.nz * vn * 1.16;
+          if (vn > 2.0) {
+            this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, hit.nx * vn * 0.8, hit.ny * vn * 0.8, hit.nz * vn * 0.8, 5.0, clamp(vn * 0.018, 0.02, 0.14));
+          }
+        }
+        if (speed > 6 && this.sparkCooldown <= 0) {
+          this.sparkCooldown = 0.055;
+          this.pushCrashEvent('spark', px, py, pz, hit.nx, hit.ny, hit.nz, clamp((vn + speed * 0.1) / 14, 0.35, 0.85), 'asphalt');
         }
         continue;
       }
 
       // Ground strikes (gear-up belly slam, inverted crown/fin, wingtip scrape, engine scrape, nose skim, tailstrike)
-      if (pr.name === 'crown' || pr.name === 'finTop' || pr.name === 'tailTipL' || pr.name === 'tailTipR') {
-        if (vn > 5.2 || speed > 28) {
+      if (pr.name === 'crown' || (pr.name === 'finTop' && Math.abs(this.roll) > 45 * DEG)) {
+        if (vn >= 7.5) {
           this.triggerCrash(
             pr.name === 'crown' ? 'Inverted fuselage impact' : 'Inverted tail impact',
             px,
@@ -2312,18 +2345,39 @@ export class AircraftFlightPhysics {
             0,
             1,
             0,
-            Math.max(speed * 0.72, vn * 2.5),
+            vn * 1.45,
             'ground'
           );
           return;
         }
         this.y += hit.pen;
-        if (this.vy < 0) this.vy = -this.vy * 0.14;
+        if (this.vy < 0) this.vy = -this.vy * 0.16;
+        if (speed > 8 && this.sparkCooldown <= 0) {
+          this.sparkCooldown = 0.05;
+          this.pushCrashEvent(surf === 'grass' ? 'dust' : 'spark', px, 0.2, pz, 0, 1, 0, 0.65, surf);
+        }
+      } else if (pr.name === 'tailTipL' || pr.name === 'tailTipR' || pr.name === 'finTop') {
+        const isInverted = Math.abs(this.roll) > 55 * DEG;
+        if (isInverted && vn >= 7.5) {
+          this.triggerCrash('Inverted tail impact', px, 0.35, pz, 0, 1, 0, vn * 1.45, 'ground');
+          return;
+        }
+        this.y += Math.min(hit.pen, 0.35);
+        if (this.vy < 0) this.vy *= 0.45;
+        if (vn > 5.5 && this.sparkCooldown <= 0) {
+          this.sparkCooldown = 0.05;
+          this.pushCrashEvent(surf === 'grass' ? 'dust' : 'spark', px, 0.2, pz, 0, 1, 0, 0.72, surf);
+          this.softBody.applyLocalizedImpulse(pr.bx, pr.by, pr.bz, 0, 2.0, 0.5, 4.0, clamp(vn * 0.012, 0.03, 0.12));
+        }
+        if (vn >= 15.0) {
+          this.triggerCrash('Severe tailstrike', px, 0.4, pz, 0, 1, 0, vn * 1.45, 'ground');
+          return;
+        }
       } else if (
         (pr.name === 'belly' || pr.name === 'flank') &&
         (this.gearProgress < 0.7 || Math.abs(this.roll) > 32 * DEG || Math.abs(this.pitch) > 22 * DEG)
       ) {
-        if (vn > 6.2) {
+        if (vn >= 8.0) {
           this.triggerCrash(
             this.gearProgress < 0.7 ? 'Gear-up belly impact' : 'Belly ground impact',
             px,
@@ -2332,7 +2386,7 @@ export class AircraftFlightPhysics {
             0,
             1,
             0,
-            Math.max(speed * 0.65, vn * 2.4),
+            vn * 1.45,
             'ground'
           );
           return;
@@ -2346,13 +2400,13 @@ export class AircraftFlightPhysics {
           this.pushCrashEvent(surf === 'grass' ? 'dust' : 'spark', px, 0.18, pz, 0, 1, 0, 0.75, surf);
         }
       } else if (pr.part === 'wingL' || pr.part === 'wingR') {
-        const isSevereWingSlam = vn >= 13.5 || (Math.abs(this.roll) >= 58 * DEG && speed > 42);
+        const isSevereWingSlam = vn >= 14.0 || (Math.abs(this.roll) >= 62 * DEG && vn >= 9.5);
         if (isSevereWingSlam) {
-          this.detachPart(pr.part, 0, 1, 0, speed * 0.68, 0.9);
+          this.detachPart(pr.part, 0, 1, 0, Math.max(vn * 1.2, 18), 0.9);
           this.rollRate += pr.part === 'wingL' ? -1.1 : 1.1;
           this.pushCrashEvent(surf === 'grass' ? 'dust' : 'spark', px, 0.2, pz, 0, 1, 0, 1.0, surf);
-          if (vn >= 16.5) {
-            this.triggerCrash('Wing ground strike', px, 0.3, pz, 0, 1, 0, Math.max(speed * 0.7, vn * 2.2), 'ground');
+          if (vn >= 20.0) {
+            this.triggerCrash('Wing ground strike', px, 0.3, pz, 0, 1, 0, vn * 1.4, 'ground');
             return;
           }
         } else {
@@ -2367,12 +2421,12 @@ export class AircraftFlightPhysics {
           }
         }
       } else if (pr.part === 'engineL' || pr.part === 'engineR') {
-        const isSevereEngSlam = vn >= 11.5 || (Math.abs(this.roll) >= 42 * DEG && speed > 38);
+        const isSevereEngSlam = vn >= 12.5 || (Math.abs(this.roll) >= 48 * DEG && vn >= 8.5);
         if (isSevereEngSlam) {
-          this.detachPart(pr.part, 0, 1, 0, speed * 0.65, 0.9);
-          this.pushCrashEvent('explosion', px, 0.4, pz, 0, 1, 0, 0.75, surf);
-          if (vn >= 14.5) {
-            this.triggerCrash('Engine pod strike', px, 0.4, pz, 0, 1, 0, Math.max(speed * 0.7, vn * 2.2), 'ground');
+          this.detachPart(pr.part, 0, 1, 0, Math.max(vn * 1.2, 16), 0.9);
+          this.pushCrashEvent(vn >= 15 ? 'explosion' : 'spark', px, 0.4, pz, 0, 1, 0, clamp(vn / 22, 0.45, 0.85), surf);
+          if (vn >= 18.0) {
+            this.triggerCrash('Engine pod strike', px, 0.4, pz, 0, 1, 0, vn * 1.4, 'ground');
             return;
           }
         } else {
@@ -2386,8 +2440,8 @@ export class AircraftFlightPhysics {
           }
         }
       } else if (pr.name === 'nose') {
-        if (vn > 6.8) {
-          this.triggerCrash('Nose-first impact', px, 0.5, pz, 0, 1, 0, Math.max(speed * 0.85, vn * 2.6), 'ground');
+        if (vn >= 9.0) {
+          this.triggerCrash('Nose-first impact', px, 0.5, pz, 0, 1, 0, vn * 1.55, 'ground');
           return;
         }
         // Shallow nose skim bounces cleanly with sparks/dust & nose radome denting!
@@ -2400,11 +2454,14 @@ export class AircraftFlightPhysics {
           this.pushCrashEvent(surf === 'grass' ? 'dust' : 'spark', px, 0.2, pz, 0, 1, 0, 0.85, surf);
         }
       } else if (pr.name === 'tail' && vn > 5.5) {
-        this.detachPart('tailL', 0, 1, 0, speed * 0.5, 0.8);
-        this.detachPart('tailR', 0, 1, 0, speed * 0.5, 0.8);
-        this.pushCrashEvent(surf === 'grass' ? 'dust' : 'spark', px, 0.25, pz, 0, 1, 0, 0.95, surf);
-        if (vn > 11) {
-          this.triggerCrash('Severe tailstrike', px, 0.4, pz, 0, 1, 0, Math.max(speed * 0.7, vn * 2.0), 'ground');
+        this.pushCrashEvent(surf === 'grass' ? 'dust' : 'spark', px, 0.25, pz, 0, 1, 0, 0.9, surf);
+        this.softBody.applyLocalizedImpulse(0, 0.8, -19.0, 0, 2.5, 1.5, 4.5, clamp(vn * 0.015, 0.04, 0.18));
+        if (vn >= 10.5) {
+          this.detachPart('tailL', 0, 1, 0, Math.max(vn, 14), 0.8);
+          this.detachPart('tailR', 0, 1, 0, Math.max(vn, 14), 0.8);
+        }
+        if (vn >= 15.0) {
+          this.triggerCrash('Severe tailstrike', px, 0.4, pz, 0, 1, 0, vn * 1.45, 'ground');
           return;
         }
       }

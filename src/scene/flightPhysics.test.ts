@@ -80,11 +80,11 @@ test('A320 final approach touchdown compresses oleo struts and brakes cleanly wi
   assert.equal(t.crashed, false, `Normal flare landing should not crash: ${t.crashReason}`);
 });
 
-test('A320 hard vertical impact (>12.5 m/s sink) triggers real multi-part breakup, fire, and finite tumbling', () => {
+test('A320 hard vertical impact (>18 m/s severe slam) triggers multi-part breakup, fire, and finite tumbling', () => {
   const sim = new AircraftFlightPhysics();
   sim.resetToFinalApproach();
   sim.y = 18;
-  sim.vy = -16; // Hard slam (~3,150 fpm)
+  sim.vy = -22; // Severe vertical slam (~4,300 fpm)
   sim.controls.pitch = 0;
   for (let i = 0; i < 60 * 5; i++) sim.step(1 / 60);
   const t = sim.getTelemetry();
@@ -311,4 +311,39 @@ test('A320 grass wing-first crash breaks struck wing first and emits grass dust 
     }
   }
 });
+
+test('A320 light hangar wall graze bounces and dents without destroying the plane', () => {
+  const sim = new AircraftFlightPhysics();
+  sim.resetToRunway();
+  sim.x = 163.5; // Left wingtip (x=+17.8 => 181.3) just outside hangar-1 west wall (x = 182)
+  sim.z = 310;
+  sim.vx = 5.0; // Light 5 m/s lateral bump into wall while moving 25 m/s forward
+  sim.vz = 25.0;
+  for (let i = 0; i < 60; i++) sim.step(1 / 60);
+  const t = sim.getTelemetry();
+  console.log(`[A320 light bump] crashed=${t.crashed} parts=${t.detachedCount} deform=${t.maxDeformM.toFixed(2)}m`);
+  assert.equal(t.crashed, false, `Light glancing bump must not trigger fatal crash: ${t.crashReason}`);
+  assert.equal(t.detachedCount, 0, `Light bump must not tear off parts, got ${t.detachedCount}`);
+});
+
+test('A320 moderate hard landing (~2650 fpm) collapses gear while keeping fuselage and wings intact', () => {
+  const sim = new AircraftFlightPhysics();
+  sim.resetToFinalApproach();
+  sim.y = 4.6;
+  sim.vy = -13.5; // ~2650 fpm hard landing right above tarmac
+  sim.vz = 68;
+  sim.pitch = 0;
+  for (let i = 0; i < 60 * 3; i++) sim.step(1 / 60);
+  const t = sim.getTelemetry();
+  console.log(
+    `[A320 moderate crash] crashed=${t.crashed} parts=${t.detachedCount} fuseNose=${sim.brokenParts.has('fuseNose')} fuseTail=${sim.brokenParts.has('fuseTail')} wingL=${sim.brokenParts.has('wingL')} fire=${t.engineFire}`
+  );
+  assert.equal(t.crashed, true);
+  assert.equal(sim.brokenParts.has('fuseNose'), false, 'Moderate hard landing must not snap off nose section');
+  assert.equal(sim.brokenParts.has('fuseTail'), false, 'Moderate hard landing must not snap off tail section');
+  assert.equal(sim.brokenParts.has('wingL'), false, 'Moderate hard landing must not tear off left wing');
+  assert.equal(sim.brokenParts.has('wingR'), false, 'Moderate hard landing must not tear off right wing');
+  assert.ok(t.detachedCount <= 5, `Moderate hard landing should lose gear (+engines max), got ${t.detachedCount} parts`);
+});
+
 
