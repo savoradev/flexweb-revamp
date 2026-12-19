@@ -776,7 +776,47 @@ export class SoftBodyCarPhysics {
   // Permanent Proving Ground lane offset + Live BeamNG 4-Corner Suspension Tuning!
   public laneOffsetX = 0;
   public enableWorldObstacles = false;
+  public isSuvFrame = false;
   public suspensionTuning: SuspensionTuning = { ...DEFAULT_SUSPENSION_TUNING };
+
+  /**
+   * Adjusts chassis mass, stiffness, damping, and yield/fracture strength for SUV vs coupe/sedan.
+   * Uses exact next/prev transition ratios so switching vehicles repeatedly never compounds.
+   */
+  public setVehicleClass(isSuv: boolean): void {
+    if (this.isSuvFrame === isSuv) return;
+    const prevMass = this.isSuvFrame ? 1.4 : 1.0;
+    const nextMass = isSuv ? 1.4 : 1.0;
+    const massRatio = nextMass / prevMass;
+
+    const prevStiff = this.isSuvFrame ? 1.45 : 1.0;
+    const nextStiff = isSuv ? 1.45 : 1.0;
+    const stiffRatio = nextStiff / prevStiff;
+
+    const prevDamp = this.isSuvFrame ? 1.25 : 1.0;
+    const nextDamp = isSuv ? 1.25 : 1.0;
+    const dampRatio = nextDamp / prevDamp;
+
+    const prevStrength = this.isSuvFrame ? 1.42 : 1.0;
+    const nextStrength = isSuv ? 1.42 : 1.0;
+    const strengthRatio = nextStrength / prevStrength;
+
+    for (const n of this.nodes) {
+      n.mass *= massRatio;
+      n.invMass = n.mass > 0 ? 1 / n.mass : 0;
+    }
+    for (const b of this.beams) {
+      b.stiffness *= stiffRatio;
+      b.damping *= dampRatio;
+      b.deformForceComp *= strengthRatio;
+      b.deformForceTens *= strengthRatio;
+      b.baseDeformForceComp *= strengthRatio;
+      b.baseDeformForceTens *= strengthRatio;
+      b.beamStrength *= strengthRatio;
+      b.yieldStressMPa *= strengthRatio;
+    }
+    this.isSuvFrame = isSuv;
+  }
   public wheelGroundY: [number, number, number, number] = [0, 0, 0, 0];
   public wheelCompression: [number, number, number, number] = [0, 0, 0, 0];
   private prevWheelGroundY: [number, number, number, number] = [0, 0, 0, 0];
@@ -1046,26 +1086,31 @@ export class SoftBodyCarPhysics {
     const nb = this.nodes[bId];
     const dist = Math.hypot(nb.rx - na.rx, nb.ry - na.ry, nb.rz - na.rz);
     if (dist < 1e-4) return;
+    const rearCrumpleScale = role === 'rearFrame' ? 0.58 : 1.0;
+    const effDeformComp = deformForceComp * rearCrumpleScale;
+    const effDeformTens = deformForceTens * rearCrumpleScale;
     const areaMm2 = BEAM_SECTION_AREA_MM2[role];
-    const yieldStressMPa = deformForceComp / areaMm2;
+    const yieldStressMPa = effDeformComp / areaMm2;
     const defaultStrength =
       role === 'crashCan' || role === 'radCore' || role === 'fenderBrace' || role === 'hoodSupport'
-        ? deformForceTens * 3.4
-        : role === 'cabinCage' || role === 'roofPillar' || role === 'rearFrame' || role === 'engineBlock'
-          ? 1_400_000
-          : deformForceTens * 4.5;
+        ? effDeformTens * 3.4
+        : role === 'rearFrame'
+          ? 420_000
+          : role === 'cabinCage' || role === 'roofPillar' || role === 'engineBlock'
+            ? 1_400_000
+            : effDeformTens * 4.5;
     this.beams.push({
       a: aId,
       b: bId,
       role,
       initLen: dist,
       restLen: dist,
-      stiffness,
+      stiffness: stiffness * (role === 'rearFrame' ? 0.72 : 1.0),
       damping,
-      deformForceComp,
-      deformForceTens,
-      baseDeformForceComp: deformForceComp,
-      baseDeformForceTens: deformForceTens,
+      deformForceComp: effDeformComp,
+      deformForceTens: effDeformTens,
+      baseDeformForceComp: effDeformComp,
+      baseDeformForceTens: effDeformTens,
       beamStrength: beamStrength ?? defaultStrength,
       breakGroup,
       hardening,
@@ -5649,13 +5694,22 @@ export class SoftBodyCarPhysics {
           this.getNode(1, 7, 0).damage,
           this.getNode(0, 6, 0).damage
         );
+        const dmgScale = this.isSuvFrame ? 1.26 : 1.0;
+        const rearZoneDmg = Math.max(
+          nRearC.damage,
+          this.getNode(0, 8, 0).damage,
+          this.getNode(0, 8, 2).damage,
+          this.getNode(0, 8, 4).damage,
+          this.getNode(1, 8, 0).damage,
+          this.getNode(1, 8, 4).damage
+        );
         const liveSideCrushCm = Math.max(
           0,
           (Math.abs(doorLNode.rx - doorRNode.rx) - Math.hypot(doorLNode.x - doorRNode.x, doorLNode.z - doorRNode.z)) * 100
         );
 
         // Front grille snaps off ONLY when the nose actually crushes (never from side impacts or global peakG!)
-        if (!isAirborneRamp && !this.brokenGroups.has('grille_F') && impactAge > 0.05 && ((noseCrush > 0.36 && this.targetSpeedKmh >= 48) || nNoseC.damage > 0.48 || (rolledOver && nNoseC.damage > 0.28))) {
+        if (!isAirborneRamp && !this.brokenGroups.has('grille_F') && impactAge > 0.05 && ((noseCrush > 0.36 && this.targetSpeedKmh >= 48) || nNoseC.damage > 0.48 * dmgScale || (rolledOver && nNoseC.damage > 0.28 * dmgScale))) {
           const grilleSide = this.impactType === 'offset40' || this.impactType === 'small25' ? -1.0 : 0.85;
           this.triggerBreakGroup(
             'grille_F',
@@ -5674,16 +5728,16 @@ export class SoftBodyCarPhysics {
         // Front bumper tears off mangled ONLY when the front fascia actually takes heavy impact
         const shouldBumperTear =
           (this.impactType === 'full' && this.targetSpeedKmh >= 58 && noseCrush > 0.44) ||
-          (this.impactType === 'pillars' && nNoseC.damage > 0.38) ||
-          (this.impactType === 'blocks' && this.targetSpeedKmh >= 75 && nNoseC.damage > 0.34) ||
-          (this.impactType === 'ramp' && rolledOver && nNoseC.damage > 0.24) ||
+          (this.impactType === 'pillars' && nNoseC.damage > 0.38 * dmgScale) ||
+          (this.impactType === 'blocks' && this.targetSpeedKmh >= 75 && nNoseC.damage > 0.34 * dmgScale) ||
+          (isAnyRamp && rolledOver && nNoseC.damage > 0.24 * dmgScale) ||
           ((this.impactType === 'offset40' ||
             this.impactType === 'small25' ||
             this.impactType === 'pole' ||
             this.impactType === 'c2c-headon' ||
             this.impactType === 'c2c-tbone') &&
             this.targetSpeedKmh >= 55 &&
-            (noseCrush > 0.40 || nNoseC.damage > 0.44));
+            (noseCrush > 0.40 || nNoseC.damage > 0.44 * dmgScale));
         if (!isAirborneRamp && !this.brokenGroups.has('bumper_F') && impactAge > 0.08 && shouldBumperTear) {
           const latKick = this.impactType === 'offset40' || this.impactType === 'small25' ? -1.05 : 0.95;
           const impScale = Math.min(1.25, intensity);
@@ -5702,8 +5756,16 @@ export class SoftBodyCarPhysics {
           );
         }
 
-        // Rear bumper tears off ONLY when the rear end itself takes real impact damage
-        if (!isAirborneRamp && !this.brokenGroups.has('bumper_R') && impactAge > 0.18 && (nRearC.damage > 0.44 || (rolledOver && this.maxRollDeg > 145 && nRearC.damage > 0.22))) {
+        // Rear bumper tears off when the rear zone takes heavy impact or hard ramp/drop slam
+        const isRearDropRamp = isAnyRamp || this.impactType === 'step-drop';
+        if (
+          !isAirborneRamp &&
+          !this.brokenGroups.has('bumper_R') &&
+          impactAge > 0.14 &&
+          (rearZoneDmg > 0.26 * dmgScale ||
+            (rolledOver && rearZoneDmg > 0.14 * dmgScale) ||
+            (isRearDropRamp && this.hasGroundSlamAfterRoll && rearZoneDmg > 0.15 * dmgScale))
+        ) {
           const impScale = Math.min(1.25, intensity);
           this.triggerBreakGroup(
             'bumper_R',
@@ -5860,9 +5922,16 @@ export class SoftBodyCarPhysics {
           this.triggerBreakGroup('door_R_latch', nMirrorR.x, nMirrorR.y, nMirrorR.z - 0.5, 0, 0, 0, 0, 0, 0, intensity);
           this.hingedPanels.doorR.angVel = 3.0 * Math.min(1.3, intensity);
         }
-        if (!isAirborneRamp && !this.brokenGroups.has('trunk_latch') && impactAge > 0.095 && (nRearC.damage > 0.28 || (rolledOver && nRearC.damage > 0.16) || this.peakG > 65)) {
+        if (
+          !isAirborneRamp &&
+          !this.brokenGroups.has('trunk_latch') &&
+          impactAge > 0.08 &&
+          (rearZoneDmg > 0.16 * dmgScale ||
+            (isRearDropRamp && this.hasGroundSlamAfterRoll && (rearZoneDmg > 0.10 * dmgScale || this.maxRollDeg > 55)) ||
+            this.peakG > 52 * dmgScale)
+        ) {
           this.triggerBreakGroup('trunk_latch', nRearC.x, nRearC.y, nRearC.z, 0, 0, 0, 0, 0, 0, intensity);
-          this.hingedPanels.trunk.angVel = 3.6 * Math.min(1.3, intensity);
+          this.hingedPanels.trunk.angVel = 4.2 * Math.min(1.4, intensity);
         }
 
         // Door/Trunk hinge shear ONLY from real localized hinge/jamb damage (NEVER global peakG or unhit opposite side!)
@@ -5957,7 +6026,13 @@ export class SoftBodyCarPhysics {
           );
         }
 
-        if (!isAirborneRamp && !this.brokenGroups.has('trunk_hinge') && impactAge > 0.35 && this.impactType === 'ramp' && rolledOver && this.maxRollDeg > 210 && nRearC.damage > 0.32) {
+        if (
+          !isAirborneRamp &&
+          !this.brokenGroups.has('trunk_hinge') &&
+          impactAge > 0.25 &&
+          (rearZoneDmg > 0.34 * dmgScale ||
+            (isRearDropRamp && rolledOver && this.maxRollDeg > 160 && rearZoneDmg > 0.18 * dmgScale))
+        ) {
           const impScale = Math.min(1.25, intensity);
           this.triggerBreakGroup('trunk_hinge', nRearC.x, nRearC.y + 0.10, nRearC.z, nRearC.vx * 0.55 + 0.9, Math.max(0.35, nRearC.vy * 0.4 + 0.85 * impScale), nRearC.vz * 0.5 - 0.9, 1.8, -1.5, 1.2, intensity);
         }
@@ -5987,7 +6062,7 @@ export class SoftBodyCarPhysics {
         stepHinge(this.hingedPanels.hood, clamp(0.04 + noseCrush * 0.13, 0.04, 0.18), 0.28, 22, 4.4, this.currentG * 0.05);
         stepHinge(this.hingedPanels.doorL, clamp(0.22 + (this.targetSpeedKmh - 55) * 0.0035, 0.20, 0.72), 1.15, 14, 3.2, Math.max(0, rollKick));
         stepHinge(this.hingedPanels.doorR, clamp(0.18 + (this.targetSpeedKmh - 65) * 0.0032, 0.16, 0.65), 1.15, 14, 3.2, Math.max(0, -rollKick));
-        stepHinge(this.hingedPanels.trunk, clamp(0.24 + (rolledOver ? 0.45 : 0.12), 0.20, 0.85), 1.10, 16, 3.4, Math.abs(rollKick) * 0.6);
+        stepHinge(this.hingedPanels.trunk, clamp(0.32 + (rolledOver ? 0.55 : 0.22), 0.28, 1.05), 1.35, 16, 3.2, Math.abs(rollKick) * 0.65);
 
         // Per-Pane Shattering Glass Evaluation (windshield, side windows, rear glass — never in mid-air on ramp!)
         const nFireC = this.getNode(0, 4, 2);

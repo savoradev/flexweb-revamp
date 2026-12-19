@@ -391,6 +391,7 @@ export class BMWSceneController {
     this.scene.add(this.crashEffects.group);
     this.crashAudio = new CrashAudioEngine();
     this.crashAudio.setEngineProfile(initialState.carModel === 'bmw-x7-m60i' ? 'v8' : 'i6');
+    this.physics.setVehicleClass(initialState.carModel === 'bmw-x7-m60i');
 
     // Build real physical vehicle lighting rig (Headlight SpotLights + Vivid Red Taillight PointLight & lens coronas)
     const makeCoronaTexture = (inner: string, mid: string, outer: string): THREE.CanvasTexture => {
@@ -477,7 +478,7 @@ export class BMWSceneController {
 
     // Vivid ruby-red rear SpotLight pointing backward onto dark asphalt (zero specular hotspot on trunk lid!)
     this.taillightGlowLight = makeSpot(
-      '#ff0618',
+      '#ff0004',
       24,
       Math.PI * 0.46,
       0.76,
@@ -670,6 +671,7 @@ export class BMWSceneController {
 
       const phys = new SoftBodyCarPhysics();
       phys.enableWorldObstacles = true;
+      phys.setVehicleClass(modelId === 'bmw-x7-m60i');
       const skin = new JBeamGpuSkinningState(phys.nodes.length, phys.getNodeRestPositions());
 
       const rig = await loadAdaptedGltfBMW(spec.modelUrl, mats, this.maxAniso, spec.variant);
@@ -789,6 +791,7 @@ export class BMWSceneController {
     this.state.caliper = target.caliperId;
 
     this.crashAudio.setEngineProfile(target.modelId === 'bmw-x7-m60i' ? 'v8' : 'i6');
+    this.physics.setVehicleClass(target.modelId === 'bmw-x7-m60i');
     this.crashEffects.setPaintTint(getPaintFinish(target.paintId).hex);
     this.materials.applyLightMode(this.state.lightMode);
     this.updateVehicleLighting();
@@ -1065,6 +1068,7 @@ export class BMWSceneController {
       activeFleet.modelId = id;
     }
     this.crashAudio.setEngineProfile(id === 'bmw-x7-m60i' ? 'v8' : 'i6');
+    this.physics.setVehicleClass(id === 'bmw-x7-m60i');
 
     entry.deformer.reset();
     entry.rigidAnchors.reset();

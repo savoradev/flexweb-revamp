@@ -241,12 +241,12 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     envMapIntensity: 1.4,
   });
 
-  // High-intensity glowing 3D OLED / Laserlight LED signature tubes (hot crimson-coral core, toneMapped: false)
+  // High-intensity pure spectral crimson 3D OLED / Laserlight LED signature tubes (ZERO green channel so it NEVER shifts orange!)
   const taillightBlade = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#ff3b48'),
-    emissive: new THREE.Color('#ff1424'),
-    emissiveIntensity: 14.0,
-    roughness: 0.06,
+    color: new THREE.Color('#ff0000'),
+    emissive: new THREE.Color('#ff0004'),
+    emissiveIntensity: 1.9,
+    roughness: 0.08,
     toneMapped: false,
   });
 
@@ -431,25 +431,25 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
 
   const syncLightIntensities = (mode: LightMode, headlightDamage: number) => {
     const alive = headlightDamage > 0.72 ? 0 : Math.max(0, 1 - headlightDamage * 1.15);
-    const brakeBoost = isBraking ? 12.0 : 0;
+    const brakeBoost = isBraking ? 2.0 : 0;
     if (mode === 'off') {
       drlBlade.emissiveIntensity = 0.02 * alive;
       headlightOptic.emissiveIntensity = 0.02 * alive;
-      taillightBlade.emissiveIntensity = isBraking ? 20.0 : 0.08;
+      taillightBlade.emissiveIntensity = isBraking ? 3.2 : 0.06;
       taillightLens.emissiveIntensity = 0.0;
       turnSignalAmber.emissiveIntensity = 0.0;
       ambientAccent.emissiveIntensity = 0.1;
     } else if (mode === 'drl') {
       drlBlade.emissiveIntensity = 8.0 * alive;
       headlightOptic.emissiveIntensity = 0.14 * alive;
-      taillightBlade.emissiveIntensity = 14.0 + brakeBoost;
+      taillightBlade.emissiveIntensity = 1.9 + brakeBoost;
       taillightLens.emissiveIntensity = 0.0;
       turnSignalAmber.emissiveIntensity = 0.0;
       ambientAccent.emissiveIntensity = 1.0;
     } else {
       drlBlade.emissiveIntensity = 10.5 * alive;
       headlightOptic.emissiveIntensity = 9.0 * alive;
-      taillightBlade.emissiveIntensity = 18.0 + brakeBoost;
+      taillightBlade.emissiveIntensity = 2.6 + brakeBoost;
       taillightLens.emissiveIntensity = 0.0;
       turnSignalAmber.emissiveIntensity = 0.0;
       ambientAccent.emissiveIntensity = 1.6;
