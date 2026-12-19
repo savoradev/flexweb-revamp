@@ -2245,19 +2245,11 @@ export class BMWSceneController {
     this.taillightGlowLight.intensity = tailIntensity;
     this.taillightGlowLight.visible = tailIntensity > 0.2;
 
-    const showTailHalo = mode !== 'off' || isBrakingNow;
+    const showTailHalo = false;
     this.headlightSpriteL.visible = false;
     this.headlightSpriteR.visible = false;
-    this.taillightSpriteL.visible = showTailHalo;
-    this.taillightSpriteR.visible = showTailHalo;
-    if (showTailHalo) {
-      const haloScale = (isBrakingNow ? 1.38 : mode === 'full' ? 1.15 : 0.92) * (isNight ? 1.15 : isDusk ? 1.0 : 0.72);
-      const haloOpacity = Math.min(0.92, (isBrakingNow ? 0.85 : mode === 'full' ? 0.68 : 0.50) * (isNight ? 1.1 : isDusk ? 0.95 : 0.55));
-      (this.taillightSpriteL.material as THREE.SpriteMaterial).opacity = haloOpacity;
-      (this.taillightSpriteR.material as THREE.SpriteMaterial).opacity = haloOpacity;
-      this.taillightSpriteL.scale.set(haloScale, haloScale * 0.52, 1);
-      this.taillightSpriteR.scale.set(haloScale, haloScale * 0.52, 1);
-    }
+    this.taillightSpriteL.visible = false;
+    this.taillightSpriteR.visible = false;
 
     if (!anyHeadlightOn && !this.taillightGlowLight.visible && !showTailHalo) return;
 

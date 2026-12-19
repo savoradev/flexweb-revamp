@@ -1356,7 +1356,7 @@ export class SoftBodyCarPhysics {
         return { role: 'cabinCage' as BeamRole, k: 720_000, d: 1_120, fc: cabFc, ft: cabFc * 1.25, hard: 0.72, brk: 2.5 };
       }
 
-      return { role: 'rearFrame' as BeamRole, k: 660_000, d: 960, fc: 105_000, ft: 145_000, hard: 0.95, brk: 2.5 };
+      return { role: 'rearFrame' as BeamRole, k: 560_000, d: 860, fc: 46_000, ft: 64_000, hard: 0.55, brk: 1.45 };
     };
 
     // 3A. Longitudinal beams along Z (assign front bumper/grille/hood-latch breakGroups on iz=0!)
@@ -4731,7 +4731,7 @@ export class SoftBodyCarPhysics {
           const maxCompF = b.deformForceComp * hardenMult;
           const maxTensF = b.deformForceTens * hardenMult;
           const springbackFrac =
-            b.role === 'cabinCage' || b.role === 'roofPillar' || b.role === 'rearFrame' ? 0.05 : 0.025;
+            b.role === 'cabinCage' || b.role === 'roofPillar' ? 0.045 : 0.025;
 
           if (fElastic < -maxCompF) {
             const targetRest = Math.max(b.initLen * 0.11, dist + (maxCompF / b.stiffness) * springbackFrac);
@@ -4744,7 +4744,17 @@ export class SoftBodyCarPhysics {
             }
             fElastic = clamp(b.stiffness * (dist - b.restLen), -maxCompF, maxTensF);
           } else if (fElastic > maxTensF) {
-            const targetRest = Math.min(b.initLen * 1.85, dist - (maxTensF / b.stiffness) * springbackFrac);
+            // Cap tensile plastic elongation so high-speed side-pole impacts wrap/bend cleanly instead of stretching like taffy
+            const maxTensRatio =
+              b.role === 'cabinCage' ||
+              b.role === 'roofPillar' ||
+              b.role === 'rearFrame' ||
+              b.role === 'frontRail' ||
+              b.role === 'engineMount' ||
+              b.role === 'firewall'
+                ? 1.18
+                : 1.55;
+            const targetRest = Math.min(b.initLen * maxTensRatio, dist - (maxTensF / b.stiffness) * springbackFrac);
             if (targetRest > b.restLen) {
               const deltaL = targetRest - b.restLen;
               b.restLen = targetRest;
@@ -4773,7 +4783,7 @@ export class SoftBodyCarPhysics {
                 : b.role === 'cabinCage' || b.role === 'firewall' || b.role === 'roofPillar'
                   ? b.initLen * 0.34
                   : b.role === 'rearFrame'
-                    ? b.initLen * 0.40
+                    ? b.initLen * 0.16
                     : b.initLen * 0.14;
         if (dist < minStackDist) {
           const pen = minStackDist - dist;
@@ -5579,6 +5589,49 @@ export class SoftBodyCarPhysics {
                 hitSumY += 0.5 * (na.y + nb.y);
                 hitSumZ += pcz - poleR;
                 hitCount++;
+              }
+            }
+          }
+        }
+        // Position-based inextensibility pass for side-pole impacts: prevents 200-300 km/h taffy stretching
+        // and forces the front/rear halves to whip violently inward into a tight U/V wrap around the pole.
+        if (this.impactType === 'side-pole' && this.impactStartTime >= 0) {
+          for (let iter = 0; iter < 2; iter++) {
+            for (let bi = 0; bi < this.beams.length; bi++) {
+              const b = this.beams[bi];
+              const na = this.nodes[b.a];
+              const nb = this.nodes[b.b];
+              const dx = nb.x - na.x;
+              const dy = nb.y - na.y;
+              const dz = nb.z - na.z;
+              const d = Math.hypot(dx, dy, dz);
+              const maxL = b.initLen * (b.broken ? 1.48 : 1.18);
+              if (d > maxL && d > 1e-5) {
+                const wSum = na.invMass + nb.invMass;
+                if (wSum <= 1e-8) continue;
+                const excess = d - maxL;
+                const invD = 1 / d;
+                const nx = dx * invD;
+                const ny = dy * invD;
+                const nz = dz * invD;
+                const cA = excess * (na.invMass / wSum);
+                const cB = excess * (nb.invMass / wSum);
+                na.x += nx * cA;
+                na.y += ny * cA;
+                na.z += nz * cA;
+                nb.x -= nx * cB;
+                nb.y -= ny * cB;
+                nb.z -= nz * cB;
+                const relV = (nb.vx - na.vx) * nx + (nb.vy - na.vy) * ny + (nb.vz - na.vz) * nz;
+                if (relV > 0) {
+                  const j = relV / wSum;
+                  na.vx += j * na.invMass * nx;
+                  na.vy += j * na.invMass * ny;
+                  na.vz += j * na.invMass * nz;
+                  nb.vx -= j * nb.invMass * nx;
+                  nb.vy -= j * nb.invMass * ny;
+                  nb.vz -= j * nb.invMass * nz;
+                }
               }
             }
           }
