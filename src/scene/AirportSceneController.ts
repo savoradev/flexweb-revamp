@@ -231,18 +231,24 @@ class CrashFxPool {
   private readonly fireInst: THREE.InstancedMesh;
   private readonly smokeInst: THREE.InstancedMesh;
   private readonly sparkInst: THREE.InstancedMesh;
+  private readonly scorchInst: THREE.InstancedMesh;
   private readonly fireList: FxParticle[] = [];
   private readonly smokeList: FxParticle[] = [];
   private readonly sparkList: FxParticle[] = [];
   private readonly fireMax = 64;
   private readonly smokeMax = 96;
   private readonly sparkMax = 144;
+  private readonly scorchMax = 220;
+  private scorchCount = 0;
+  private scorchCursor = 0;
   private readonly dummy = new THREE.Object3D();
   private readonly disposables: Array<{ dispose: () => void }> = [];
 
   constructor(scene: THREE.Scene) {
     const icoGeo = new THREE.IcosahedronGeometry(1, 0);
     const boxGeo = new THREE.BoxGeometry(0.45, 0.14, 1.0);
+    const scorchGeo = new THREE.PlaneGeometry(3.6, 5.2);
+    scorchGeo.rotateX(-Math.PI / 2);
     const fireMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
       transparent: true,
@@ -257,19 +263,40 @@ class CrashFxPool {
       depthWrite: false,
     });
     const sparkMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+    const scorchMat = new THREE.MeshBasicMaterial({
+      color: '#121316',
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    });
 
     this.fireInst = new THREE.InstancedMesh(icoGeo, fireMat, this.fireMax);
     this.smokeInst = new THREE.InstancedMesh(icoGeo, smokeMat, this.smokeMax);
     this.sparkInst = new THREE.InstancedMesh(boxGeo, sparkMat, this.sparkMax);
-    for (const inst of [this.fireInst, this.smokeInst, this.sparkInst]) {
+    this.scorchInst = new THREE.InstancedMesh(scorchGeo, scorchMat, this.scorchMax);
+    for (const inst of [this.fireInst, this.smokeInst, this.sparkInst, this.scorchInst]) {
       inst.count = 0;
       inst.frustumCulled = false;
       scene.add(inst);
     }
-    this.disposables.push(icoGeo, boxGeo, fireMat, smokeMat, sparkMat);
+    this.disposables.push(icoGeo, boxGeo, scorchGeo, fireMat, smokeMat, sparkMat, scorchMat);
   }
 
   public spawnEvent(ev: CrashBurstEvent): void {
+    if (ev.kind === 'scrape') {
+      const k = Math.max(0.6, Math.min(1.6, ev.intensity));
+      this.dummy.position.set(ev.x, 0.05, ev.z);
+      this.dummy.rotation.set(0, Math.random() * Math.PI, 0);
+      this.dummy.scale.set(0.85 * k, 1, 1.05 * k);
+      this.dummy.updateMatrix();
+      const idx = this.scorchCursor;
+      this.scorchCursor = (this.scorchCursor + 1) % this.scorchMax;
+      if (this.scorchCount < this.scorchMax) this.scorchCount++;
+      this.scorchInst.setMatrixAt(idx, this.dummy.matrix);
+      this.scorchInst.count = this.scorchCount;
+      this.scorchInst.instanceMatrix.needsUpdate = true;
+      return;
+    }
     if (ev.kind === 'explosion') {
       const k = Math.max(0.6, Math.min(1.8, ev.intensity));
       for (let i = 0; i < 16; i++) {
@@ -455,10 +482,13 @@ class CrashFxPool {
     this.fireInst.count = 0;
     this.smokeInst.count = 0;
     this.sparkInst.count = 0;
+    this.scorchInst.count = 0;
+    this.scorchCount = 0;
+    this.scorchCursor = 0;
   }
 
   public dispose(): void {
-    for (const inst of [this.fireInst, this.smokeInst, this.sparkInst]) {
+    for (const inst of [this.fireInst, this.smokeInst, this.sparkInst, this.scorchInst]) {
       inst.parent?.remove(inst);
     }
     for (const d of this.disposables) d.dispose();
@@ -931,6 +961,8 @@ export class AirportSceneController {
           playedExplosion = true;
           this.audio.playExplosion(ev.intensity);
         }
+      } else if (ev.kind === 'debris' && ev.intensity > 0.85) {
+        this.shakeIntensity = Math.min(1.6, Math.max(this.shakeIntensity, ev.intensity * 0.68));
       }
     }
 
@@ -945,8 +977,16 @@ export class AirportSceneController {
         this.fxEmitTimer = 0;
         this.fxPool.emitPlume(this.physics.x, Math.max(1.2, this.physics.y + 0.8), this.physics.z, this.physics.fireIntensity);
         for (const dp of this.physics.detachedParts) {
-          if (dp.active && (dp.id === 'engineL' || dp.id === 'engineR')) {
-            this.fxPool.emitPlume(dp.x, Math.max(0.8, dp.y + 0.4), dp.z, 0.72);
+          if (
+            dp.active &&
+            (dp.id === 'engineL' || dp.id === 'engineR' || dp.id === 'wingL' || dp.id === 'wingR')
+          ) {
+            this.fxPool.emitPlume(
+              dp.x,
+              Math.max(0.8, dp.y + 0.4),
+              dp.z,
+              dp.id === 'wingL' || dp.id === 'wingR' ? 0.88 : 0.72
+            );
           }
         }
       }

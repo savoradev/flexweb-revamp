@@ -105,6 +105,8 @@ export interface FlightTelemetry {
 }
 
 export type BreakupPartId =
+  | 'fuseNose'
+  | 'fuseTail'
   | 'wingL'
   | 'wingR'
   | 'engineL'
@@ -117,6 +119,8 @@ export type BreakupPartId =
   | 'gearMainR';
 
 export const ALL_BREAKUP_PARTS: readonly BreakupPartId[] = [
+  'fuseNose',
+  'fuseTail',
   'wingL',
   'wingR',
   'engineL',
@@ -133,6 +137,8 @@ export const PART_SPECS: Record<
   BreakupPartId,
   { px: number; py: number; pz: number; massKg: number; radiusM: number; drag: number }
 > = {
+  fuseNose: { px: 0.0, py: 0.15, pz: 11.8, massKg: 6200, radiusM: 1.85, drag: 0.015 },
+  fuseTail: { px: 0.0, py: 0.45, pz: -14.2, massKg: 5400, radiusM: 1.65, drag: 0.018 },
   wingL: { px: 9.2, py: 0.0, pz: -2.2, massKg: 4200, radiusM: 1.35, drag: 0.016 },
   wingR: { px: -9.2, py: 0.0, pz: -2.2, massKg: 4200, radiusM: 1.35, drag: 0.016 },
   engineL: { px: 5.64, py: -2.05, pz: 2.0, massKg: 2400, radiusM: 1.25, drag: 0.008 },
@@ -538,7 +544,17 @@ export class AircraftFlightPhysics {
   public touchdownEvent = false; // consumed once per frame by audio/effects
   public lastTouchdownIntensity = 0;
   private readonly pendingCrashEvents: CrashBurstEvent[] = [];
+  private readonly pendingBreaks: Array<{
+    id: BreakupPartId;
+    timer: number;
+    nx: number;
+    ny: number;
+    nz: number;
+    speed: number;
+    boost: number;
+  }> = [];
   private sparkCooldown = 0;
+  private scrapeCooldown = 0;
   private randSeed = 133791;
   private readonly hitScratch: AirportCollisionHit = {
     hit: false,
@@ -678,10 +694,12 @@ export class AircraftFlightPhysics {
     this.noseCrushFrac = 0;
     this.crashAge = 0;
     this.sparkCooldown = 0;
+    this.scrapeCooldown = 0;
     this.randSeed = 133791;
     this.brokenParts.clear();
     this.softBody.reset();
     this.pendingCrashEvents.length = 0;
+    this.pendingBreaks.length = 0;
     for (const dp of this.detachedParts) {
       dp.active = false;
       dp.onGround = false;
@@ -864,18 +882,82 @@ export class AircraftFlightPhysics {
     dp.vy = this.vy + (wzW * rxW - wxW * rzW) + Math.max(1.8, ny * spread * 0.65) + this.nextRand() * 5.2;
     dp.vz = this.vz + (wxW * ryW - wyW * rxW) + nz * spread * 0.55 + (this.nextRand() - 0.5) * 4.5;
 
-    dp.pitch = this.pitch;
-    dp.yaw = this.yaw;
-    dp.roll = this.roll;
-
-    dp.wx = (this.nextRand() - 0.5) * 4.8;
-    dp.wy = (this.nextRand() - 0.5) * 4.2;
-    dp.wz = sideSign * (1.8 + this.nextRand() * 3.4);
-
-    if (id === 'wingL' || id === 'wingR' || id === 'engineL' || id === 'engineR') {
-      this.pushCrashEvent('debris', dp.x, dp.y, dp.z, nx, ny, nz, clamp(impactSpeed / 45, 0.5, 1.5));
-      this.pushCrashEvent('spark', dp.x, dp.y, dp.z, nx, ny, nz, 1.0);
+    // Dramatic longitudinal separation when fuselage snaps into nose / cabin / tail sections
+    if (id === 'fuseNose') {
+      dp.vx += this.fx * (spread * 0.55 + 4.5);
+      dp.vy += 3.2;
+      dp.vz += this.fz * (spread * 0.55 + 4.5);
+      dp.wx = (this.nextRand() - 0.3) * 3.6;
+      dp.wz = (this.nextRand() - 0.5) * 3.2;
+    } else if (id === 'fuseTail') {
+      dp.vx += -this.fx * 2.5 + this.rx * (this.nextRand() - 0.5) * 8.5;
+      dp.vy += 4.4;
+      dp.vz += -this.fz * 2.5 + this.rz * (this.nextRand() - 0.5) * 8.5;
+      dp.wx = (this.nextRand() - 0.5) * 2.8;
+      dp.wy = (this.nextRand() - 0.5) * 2.9;
+    } else if ((id === 'tailL' || id === 'tailR' || id === 'fin') && this.brokenParts.has('fuseTail')) {
+      const ft = this.detachedParts.find((p) => p.id === 'fuseTail');
+      if (ft && ft.active) {
+        const ox = spec.px - PART_SPECS.fuseTail.px;
+        const oy = spec.py - PART_SPECS.fuseTail.py;
+        const oz = spec.pz - PART_SPECS.fuseTail.pz;
+        const cy = Math.cos(ft.yaw); const sy = Math.sin(ft.yaw);
+        const cp = Math.cos(-ft.pitch); const sp = Math.sin(-ft.pitch);
+        const cr = Math.cos(ft.roll); const sr = Math.sin(ft.roll);
+        const rx = cy * cr + sy * sp * sr; const ry = cp * sr; const rz = -sy * cr + cy * sp * sr;
+        const ux = -cy * sr + sy * sp * cr; const uy = cp * cr; const uz = sy * sr + cy * sp * cr;
+        const fx = sy * cp; const fy = -sp; const fz = cy * cp;
+        dp.x = ft.x + ox * rx + oy * ux + oz * fx;
+        dp.y = Math.max(spec.radiusM + 0.2, ft.y + ox * ry + oy * uy + oz * fy);
+        dp.z = ft.z + ox * rz + oy * uz + oz * fz;
+        dp.vx = ft.vx + rx * sideSign * spread * 0.45;
+        dp.vy = ft.vy + 2.8;
+        dp.vz = ft.vz + rz * sideSign * spread * 0.45;
+        dp.pitch = ft.pitch;
+        dp.yaw = ft.yaw;
+        dp.roll = ft.roll;
+      }
     }
+
+    if (id !== 'tailL' && id !== 'tailR' && id !== 'fin') {
+      dp.pitch = this.pitch;
+      dp.yaw = this.yaw;
+      dp.roll = this.roll;
+    } else if (!this.brokenParts.has('fuseTail')) {
+      dp.pitch = this.pitch;
+      dp.yaw = this.yaw;
+      dp.roll = this.roll;
+    }
+
+    dp.wx = dp.wx || (this.nextRand() - 0.5) * 4.8;
+    dp.wy = dp.wy || (this.nextRand() - 0.5) * 4.2;
+    dp.wz = dp.wz || sideSign * (1.8 + this.nextRand() * 3.4);
+
+    if (
+      id === 'fuseNose' ||
+      id === 'fuseTail' ||
+      id === 'wingL' ||
+      id === 'wingR' ||
+      id === 'engineL' ||
+      id === 'engineR'
+    ) {
+      this.pushCrashEvent('debris', dp.x, dp.y, dp.z, nx, ny, nz, clamp(impactSpeed / 40, 0.65, 1.6));
+      this.pushCrashEvent('spark', dp.x, dp.y, dp.z, nx, ny, nz, 1.15);
+    }
+  }
+
+  private queueBreak(
+    id: BreakupPartId,
+    delayS: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    speed: number,
+    boost: number
+  ): void {
+    if (this.brokenParts.has(id)) return;
+    if (this.pendingBreaks.some((b) => b.id === id)) return;
+    this.pendingBreaks.push({ id, timer: delayS, nx, ny, nz, speed, boost });
   }
 
   private triggerCrash(
@@ -902,7 +984,6 @@ export class AircraftFlightPhysics {
     this.pushCrashEvent('explosion', hitX, hitY, hitZ, nx, ny, nz, sev);
     this.pushCrashEvent('debris', hitX, hitY, hitZ, nx, ny, nz, sev);
 
-    // Nose/frontal crush proportional to impact alignment with nose +Z
     const frontalAlign = Math.max(0.25, -(nx * this.fx + ny * this.fy + nz * this.fz));
     this.noseCrushFrac = clamp(Math.max(this.noseCrushFrac, sev * frontalAlign * 0.78), 0, 1);
 
@@ -918,33 +999,38 @@ export class AircraftFlightPhysics {
     const lnz = nx * this.fx + ny * this.fy + nz * this.fz;
     const kick = clamp(impactSpeed * 0.48, 8, 34);
     this.softBody.applyLocalizedImpulse(hbx, hby, hbz, lnx * kick, lny * kick, lnz * kick, 13.5, clamp(sev * 0.55, 0.25, 0.85));
-    // Also inject secondary belly/wing-box crush during hard landings & heavy slams
     if (kind === 'ground') {
       this.softBody.applyLocalizedImpulse(0, -1.8, 12.5, 0, kick * 0.5, -kick * 0.35, 10.5, clamp(sev * 0.38, 0.15, 0.65));
     }
 
-    // Detach real 3D landing gear & major airframe structures
+    // Immediate landing gear collapse
     this.detachPart('gearNose', nx, ny, nz, impactSpeed, 1.1);
     this.detachPart('gearMainL', nx, ny, nz, impactSpeed, 1.05);
     this.detachPart('gearMainR', nx, ny, nz, impactSpeed, 1.05);
 
+    // Progressive Sky Wreck / Wing It piece-by-piece airliner breakup sequence!
     if (sev >= 0.58) {
-      this.detachPart('engineL', nx, ny, nz, impactSpeed, 1.0);
-      this.detachPart('engineR', nx, ny, nz, impactSpeed, 1.0);
+      this.queueBreak('engineL', 0.05, nx, ny, nz, impactSpeed, 1.0);
+      this.queueBreak('engineR', 0.09, nx, ny, nz, impactSpeed, 1.0);
     }
-    // Only rip off struck-side wing on severe crashes; opposite wing only on extreme impacts
-    if ((kind !== 'ground' && sev >= 0.72) || sev >= 0.98) {
+    if (sev >= 0.68 || kind !== 'ground') {
+      this.queueBreak('fuseNose', 0.16, nx, ny, nz, impactSpeed, 1.05);
+    }
+    if (sev >= 0.72 || kind !== 'ground') {
+      this.queueBreak('fuseTail', 0.26, nx, ny, nz, impactSpeed, 1.08);
+    }
+    if ((kind !== 'ground' && sev >= 0.72) || sev >= 0.96) {
       const hitLeft = hbx > -0.5;
       const hitRight = hbx < 0.5;
-      if (hitLeft || sev >= 1.25) this.detachPart('wingL', nx, ny, nz, impactSpeed, 0.92);
-      if (hitRight || sev >= 1.25) this.detachPart('wingR', nx, ny, nz, impactSpeed, 0.92);
+      if (hitLeft || sev >= 1.2) this.queueBreak('wingL', 0.36, nx, ny, nz, impactSpeed, 0.92);
+      if (hitRight || sev >= 1.2) this.queueBreak('wingR', 0.44, nx, ny, nz, impactSpeed, 0.92);
     }
-    if (sev >= 0.85) {
-      this.detachPart('fin', nx, ny, nz, impactSpeed, 0.95);
+    if (sev >= 0.88) {
+      this.queueBreak('fin', 0.56, nx, ny, nz, impactSpeed, 0.95);
     }
-    if (sev >= 0.95) {
-      this.detachPart('tailL', nx, ny, nz, impactSpeed, 0.9);
-      this.detachPart('tailR', nx, ny, nz, impactSpeed, 0.9);
+    if (sev >= 0.98) {
+      this.queueBreak('tailL', 0.66, nx, ny, nz, impactSpeed, 0.9);
+      this.queueBreak('tailR', 0.72, nx, ny, nz, impactSpeed, 0.9);
     }
 
     // Immediate rigid-body impact deflection so fuselage bounces/tumbles away cleanly (never tunnels!)
@@ -971,7 +1057,6 @@ export class AircraftFlightPhysics {
       this.z += nz * 1.4;
     }
 
-    // Dramatic crash tumble rates
     this.pitchRate = clamp(this.pitchRate + (this.nextRand() - 0.35) * 1.45 * sev, -2.4, 2.4);
     this.rollRate = clamp(this.rollRate + (this.nextRand() - 0.5) * 2.6 * sev, -3.2, 3.2);
     this.yawRate = clamp(this.yawRate + (this.nextRand() - 0.5) * 1.9 * sev, -2.2, 2.2);
@@ -995,25 +1080,39 @@ export class AircraftFlightPhysics {
     this.softBody.updateAeroFlex(this.gLoad, this.onGround || this.crashed, clampedDt);
     if (this.softBody.active) {
       const detachedPoses: Partial<Record<SoftBodyRegion, DetachedPoseQuery>> = {};
-      for (let i = 0; i < this.detachedParts.length; i++) {
-        const dp = this.detachedParts[i];
-        if (!dp.active) continue;
-        if (dp.id === 'gearNose' || dp.id === 'gearMainL' || dp.id === 'gearMainR') continue;
-        const spec = PART_SPECS[dp.id];
+      const makePose = (dp: DetachedPartState, px: number, py: number, pz: number): DetachedPoseQuery => {
         const cy = Math.cos(dp.yaw);
         const sy = Math.sin(dp.yaw);
         const cp = Math.cos(-dp.pitch);
         const sp = Math.sin(-dp.pitch);
         const cr = Math.cos(dp.roll);
         const sr = Math.sin(dp.roll);
-        detachedPoses[dp.id as SoftBodyRegion] = {
+        return {
           active: true,
-          px: spec.px, py: spec.py, pz: spec.pz,
+          px, py, pz,
           x: dp.x, y: dp.y, z: dp.z,
           rx: cy * cr + sy * sp * sr, ry: cp * sr, rz: -sy * cr + cy * sp * sr,
           ux: -cy * sr + sy * sp * cr, uy: cp * cr, uz: sy * sr + cy * sp * cr,
           fx: sy * cp, fy: -sp, fz: cy * cp,
         };
+      };
+      let fuseTailDp: DetachedPartState | undefined;
+      for (let i = 0; i < this.detachedParts.length; i++) {
+        const dp = this.detachedParts[i];
+        if (!dp.active) continue;
+        if (dp.id === 'gearNose' || dp.id === 'gearMainL' || dp.id === 'gearMainR') continue;
+        if (dp.id === 'fuseTail') fuseTailDp = dp;
+        const spec = PART_SPECS[dp.id];
+        detachedPoses[dp.id as SoftBodyRegion] = makePose(dp, spec.px, spec.py, spec.pz);
+      }
+      // If fuseTail snapped off while tail surfaces are still attached to it, carry their soft-body poses along!
+      if (fuseTailDp) {
+        const ftSpec = PART_SPECS.fuseTail;
+        for (const sub of ['tailL', 'tailR', 'fin'] as const) {
+          if (!detachedPoses[sub]) {
+            detachedPoses[sub] = makePose(fuseTailDp, ftSpec.px, ftSpec.py, ftSpec.pz);
+          }
+        }
       }
       this.softBody.step(
         clampedDt,
@@ -1136,8 +1235,24 @@ export class AircraftFlightPhysics {
   private stepWreckage(h: number): void {
     this.crashAge += h;
     this.sparkCooldown = Math.max(0, this.sparkCooldown - h);
+    this.scrapeCooldown = Math.max(0, this.scrapeCooldown - h);
     this.n1 = Math.max(0, this.n1 - 0.35 * h);
     this.fireIntensity = this.engineFire ? clamp(0.82 + 0.18 * Math.sin(this.crashAge * 9.5), 0.5, 1.0) : 0;
+
+    // Drain progressive piece-by-piece breakup sequence (cockpit, tail barrel, engines, wings, fin!)
+    if (this.pendingBreaks.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.pendingBreaks.length; i++) {
+        const pb = this.pendingBreaks[i];
+        pb.timer -= h;
+        if (pb.timer <= 0) {
+          this.detachPart(pb.id, pb.nx, pb.ny, pb.nz, pb.speed, pb.boost);
+        } else {
+          this.pendingBreaks[writeIdx++] = pb;
+        }
+      }
+      this.pendingBreaks.length = writeIdx;
+    }
 
     // Gravity + light aero drag on tumbling hull
     this.vy -= A320_SPEC.gravity * h;
@@ -1156,8 +1271,8 @@ export class AircraftFlightPhysics {
 
     // Check fuselage & still-attached extremity probes against ground + all shared airport colliders
     const probes: Array<{ bx: number; by: number; bz: number; nose?: boolean; skip?: BreakupPartId }> = [
-      { bx: 0, by: -0.5, bz: 15.2, nose: true },
-      { bx: 0, by: 0.6, bz: -18.5 },
+      { bx: 0, by: -0.5, bz: 15.2, nose: true, skip: 'fuseNose' },
+      { bx: 0, by: 0.6, bz: -18.5, skip: 'fuseTail' },
       { bx: 0, by: 8.0, bz: -20.0, skip: 'fin' },
       { bx: 17.5, by: 0.3, bz: -4.2, skip: 'wingL' },
       { bx: -17.5, by: 0.3, bz: -4.2, skip: 'wingR' },
@@ -1249,6 +1364,10 @@ export class AircraftFlightPhysics {
         if ((tLen > 6 || impact > 5) && this.sparkCooldown <= 0) {
           this.sparkCooldown = 0.045;
           this.pushCrashEvent('spark', px, py + 0.15, pz, hit.nx, hit.ny, hit.nz, clamp((tLen + impact) / 36, 0.35, 1.3));
+        }
+        if (hit.kind === 'ground' && tLen > 5 && this.scrapeCooldown <= 0) {
+          this.scrapeCooldown = 0.055;
+          this.pushCrashEvent('scrape', px, 0.05, pz, 0, 1, 0, clamp(tLen / 35, 0.5, 1.4));
         }
       }
     }

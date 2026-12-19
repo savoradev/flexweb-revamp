@@ -217,3 +217,31 @@ test('A320 gentle wingtip ground scrape sparks without snapping off the wing', (
   assert.equal(sim.brokenParts.has('wingL'), false, 'Gentle wingtip ground scrape must not tear off the wing');
   assert.equal(t.crashed, false, `Gentle wingtip ground scrape must not trigger fatal crash: ${t.crashReason}`);
 });
+
+test('A320 fuselage splits progressively into nose, mid cabin, and tail sections with ground scrape trail', () => {
+  const sim = new AircraftFlightPhysics();
+  sim.resetToFinalApproach();
+  sim.x = 240;
+  sim.y = 9.0;
+  sim.z = 570;
+  sim.vx = 0;
+  sim.vy = 0;
+  sim.vz = 75;
+  sim.pitch = 0;
+
+  let scrapeEvents = 0;
+  for (let i = 0; i < 60 * 3; i++) {
+    sim.step(1 / 60);
+    for (const ev of sim.consumeCrashEvents()) {
+      if (ev.kind === 'scrape') scrapeEvents++;
+    }
+  }
+  const t = sim.getTelemetry();
+  console.log(
+    `[A320 fuselage split] parts=${t.detachedCount} fuseNose=${sim.brokenParts.has('fuseNose')} fuseTail=${sim.brokenParts.has('fuseTail')} scrapes=${scrapeEvents} deform=${t.maxDeformM.toFixed(2)}m`
+  );
+  assert.equal(sim.brokenParts.has('fuseNose'), true, 'Cockpit/nose section must snap off on severe building crash');
+  assert.equal(sim.brokenParts.has('fuseTail'), true, 'Rear tail barrel must snap off on severe building crash');
+  assert.ok(t.detachedCount >= 9, `Expected >=9 broken pieces including nose/tail splits, got ${t.detachedCount}`);
+  assert.ok(scrapeEvents >= 1, `Expected ground scorch scrape events while wreckage slides, got ${scrapeEvents}`);
+});

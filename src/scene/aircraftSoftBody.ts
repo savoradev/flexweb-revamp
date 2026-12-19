@@ -11,7 +11,9 @@
  */
 
 export type SoftBodyRegion =
-  | 'fuse'
+  | 'fuseNose'
+  | 'fuseMid'
+  | 'fuseTail'
   | 'wingL'
   | 'wingR'
   | 'engineL'
@@ -131,26 +133,26 @@ export class A320SoftBodyLattice {
     };
 
     // 1. Nose radome tip
-    const noseTip = addNode(0, -0.2, 16.4, 180, 6.2, 'fuse');
+    const noseTip = addNode(0, -0.2, 16.4, 180, 6.2, 'fuseNose');
 
     // 2. 7 longitudinal fuselage rings (top, bottom, left +X, right -X) = 28 nodes
-    const ringSpecs = [
-      { z: 13.0, topY: 1.85, botY: -1.65, halfW: 1.8, midY: 0.1, m: 320, k: 4200, yc: 0.042 }, // Ring 0: cockpit (softer radome crumple)
-      { z: 8.5, topY: 2.25, botY: -1.95, halfW: 2.05, midY: 0.1, m: 420, k: 5600, yc: 0.048 }, // Ring 1: fwd cabin
-      { z: 3.5, topY: 2.3, botY: -2.05, halfW: 2.1, midY: 0.1, m: 520, k: 7200, yc: 0.06 }, // Ring 2: fwd wing box
-      { z: -2.0, topY: 2.3, botY: -2.05, halfW: 2.1, midY: 0.1, m: 520, k: 7200, yc: 0.06 }, // Ring 3: main wing box
-      { z: -8.0, topY: 2.2, botY: -1.85, halfW: 2.0, midY: 0.15, m: 420, k: 5600, yc: 0.05 }, // Ring 4: aft cabin
-      { z: -14.0, topY: 2.05, botY: -1.25, halfW: 1.45, midY: 0.35, m: 340, k: 5000, yc: 0.048 }, // Ring 5: aft taper
-      { z: -19.2, topY: 1.75, botY: 0.4, halfW: 0.65, midY: 1.05, m: 240, k: 4500, yc: 0.046 }, // Ring 6: tailcone
+    const ringSpecs: Array<{ z: number; topY: number; botY: number; halfW: number; midY: number; m: number; k: number; yc: number; reg: SoftBodyRegion }> = [
+      { z: 13.0, topY: 1.85, botY: -1.65, halfW: 1.8, midY: 0.1, m: 320, k: 4200, yc: 0.042, reg: 'fuseNose' }, // Ring 0: cockpit
+      { z: 8.5, topY: 2.25, botY: -1.95, halfW: 2.05, midY: 0.1, m: 420, k: 5600, yc: 0.048, reg: 'fuseNose' }, // Ring 1: fwd cabin
+      { z: 3.5, topY: 2.3, botY: -2.05, halfW: 2.1, midY: 0.1, m: 520, k: 7200, yc: 0.06, reg: 'fuseMid' }, // Ring 2: fwd wing box
+      { z: -2.0, topY: 2.3, botY: -2.05, halfW: 2.1, midY: 0.1, m: 520, k: 7200, yc: 0.06, reg: 'fuseMid' }, // Ring 3: main wing box
+      { z: -8.0, topY: 2.2, botY: -1.85, halfW: 2.0, midY: 0.15, m: 420, k: 5600, yc: 0.05, reg: 'fuseMid' }, // Ring 4: aft cabin
+      { z: -14.0, topY: 2.05, botY: -1.25, halfW: 1.45, midY: 0.35, m: 340, k: 5000, yc: 0.048, reg: 'fuseTail' }, // Ring 5: aft taper
+      { z: -19.2, topY: 1.75, botY: 0.4, halfW: 0.65, midY: 1.05, m: 240, k: 4500, yc: 0.046, reg: 'fuseTail' }, // Ring 6: tailcone
     ];
     const rings: number[][] = [];
     for (let r = 0; r < ringSpecs.length; r++) {
       const s = ringSpecs[r];
       const maxD = r === 0 || r === 6 ? 5.8 : r === 1 || r === 5 ? 4.8 : 3.8;
-      const top = addNode(0, s.topY, s.z, s.m, maxD, 'fuse');
-      const bot = addNode(0, s.botY, s.z, s.m, maxD, 'fuse');
-      const lft = addNode(s.halfW, s.midY, s.z, s.m, maxD, 'fuse');
-      const rgt = addNode(-s.halfW, s.midY, s.z, s.m, maxD, 'fuse');
+      const top = addNode(0, s.topY, s.z, s.m, maxD, s.reg);
+      const bot = addNode(0, s.botY, s.z, s.m, maxD, s.reg);
+      const lft = addNode(s.halfW, s.midY, s.z, s.m, maxD, s.reg);
+      const rgt = addNode(-s.halfW, s.midY, s.z, s.m, maxD, s.reg);
       rings.push([top, bot, lft, rgt]);
 
       // Hoop & cross-bulkhead beams
@@ -186,7 +188,7 @@ export class A320SoftBodyLattice {
     }
 
     // Tail tip pyramid
-    const tailTip = addNode(0, 1.25, -21.2, 160, 5.4, 'fuse');
+    const tailTip = addNode(0, 1.25, -21.2, 160, 5.4, 'fuseTail');
     for (let i = 0; i < 4; i++) {
       addBeam(tailTip, rings[6][i], 4200, 100, 0.042, 0.08, 0.28, 1.18);
     }
@@ -307,7 +309,7 @@ export class A320SoftBodyLattice {
 
   /** Sever all structural beams crossing between the detached region and any other region. */
   public detachRegion(region: SoftBodyRegion): void {
-    if (region === 'fuse' || this.detachedSet.has(region)) return;
+    if (region === 'fuseMid' || this.detachedSet.has(region)) return;
     this.detachedSet.add(region);
     this.active = true;
     for (let i = 0; i < this.beams.length; i++) {

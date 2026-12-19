@@ -85,7 +85,7 @@ interface SavedTransform {
   inPartScale: THREE.Vector3;
 }
 
-type SplitRegion = BreakupPartId | 'fuse';
+type SplitRegion = BreakupPartId | 'fuseMid';
 
 function classifyBodyPoint(meshName: string, cx: number, cy: number, cz: number): SplitRegion {
   if (SPLIT_ENGINE_MESHES.has(meshName)) {
@@ -96,7 +96,9 @@ function classifyBodyPoint(meshName: string, cx: number, cy: number, cz: number)
   if (cz < -14.5 && cx < -1.0) return 'tailR';
   if (cz >= -14.5 && cx > 2.15) return 'wingL';
   if (cz >= -14.5 && cx < -2.15) return 'wingR';
-  return 'fuse';
+  if (cz > 8.0) return 'fuseNose';
+  if (cz < -9.0) return 'fuseTail';
+  return 'fuseMid';
 }
 
 function buildSplitGeometries(
@@ -141,9 +143,9 @@ function buildSplitGeometries(
     const region = classifyBodyPoint(mesh.name, cx, cy, cz);
     const b = ensure(region);
 
-    const ox = region === 'fuse' ? 0 : PART_SPECS[region].px;
-    const oy = region === 'fuse' ? 0 : PART_SPECS[region].py;
-    const oz = region === 'fuse' ? 0 : PART_SPECS[region].pz;
+    const ox = region === 'fuseMid' ? 0 : PART_SPECS[region].px;
+    const oy = region === 'fuseMid' ? 0 : PART_SPECS[region].py;
+    const oz = region === 'fuseMid' ? 0 : PART_SPECS[region].pz;
 
     b.pos.push(
       v0.x - ox, v0.y - oy, v0.z - oz,
@@ -414,7 +416,7 @@ export async function loadAirbusA320(
       return;
     }
     const region = classifyBodyPoint(n, tmpCenter.x, tmpCenter.y, tmpCenter.z);
-    if (region !== 'fuse') {
+    if (region !== 'fuseMid') {
       leafAttachQueue.push({ obj, part: region });
     }
   });
@@ -426,7 +428,7 @@ export async function loadAirbusA320(
     const castRec = srcMesh.castShadow;
     const sbMat = getSoftBodyMat(srcMesh.material);
     for (const [region, geo] of regions.entries()) {
-      const sp = region === 'fuse' ? { px: 0, py: 0, pz: 0 } : PART_SPECS[region];
+      const sp = region === 'fuseMid' ? { px: 0, py: 0, pz: 0 } : PART_SPECS[region];
       bindAircraftSoftBodyAttributes(geo, lattice, region as SoftBodyRegion, sp.px, sp.py, sp.pz);
       const m = new THREE.Mesh(geo, sbMat);
       m.name = `${srcMesh.name}_${region}`;
@@ -434,7 +436,7 @@ export async function loadAirbusA320(
       m.receiveShadow = castRec;
       m.customDepthMaterial = sbSkinning.shadowDepthMaterial;
       disposables.push(geo);
-      if (region === 'fuse') {
+      if (region === 'fuseMid') {
         bodyGroup.add(m);
       } else {
         partGroups[region].add(m);
@@ -445,7 +447,34 @@ export async function loadAirbusA320(
     srcMesh.receiveShadow = false;
   }
 
-  // 2. Bake wing/engine/tail/fin leaf meshes into meter-space partGroups & bind per-region GPU soft-body weights
+  // Interior fracture bulkheads (dark cabin cross-section ribs revealed only when fuselage snaps open!)
+  const bulkheadGeo = new THREE.CylinderGeometry(1.92, 1.92, 0.22, 14);
+  bulkheadGeo.rotateX(Math.PI / 2);
+  const bulkheadMat = new THREE.MeshStandardMaterial({
+    color: '#1b1f26',
+    roughness: 0.88,
+    metalness: 0.42,
+  });
+  const noseMidCap = new THREE.Mesh(bulkheadGeo, bulkheadMat);
+  noseMidCap.position.set(0, 0.12, 8.0);
+  const noseFrontCap = new THREE.Mesh(bulkheadGeo, bulkheadMat);
+  noseFrontCap.position.set(0, 0.12 - PART_SPECS.fuseNose.py, 8.0 - PART_SPECS.fuseNose.pz);
+  const tailMidCap = new THREE.Mesh(bulkheadGeo, bulkheadMat);
+  tailMidCap.position.set(0, 0.18, -9.0);
+  tailMidCap.scale.set(0.95, 0.95, 1);
+  const tailRearCap = new THREE.Mesh(bulkheadGeo, bulkheadMat);
+  tailRearCap.position.set(0, 0.18 - PART_SPECS.fuseTail.py, -9.0 - PART_SPECS.fuseTail.pz);
+  tailRearCap.scale.set(0.95, 0.95, 1);
+  noseMidCap.visible = false;
+  noseFrontCap.visible = false;
+  tailMidCap.visible = false;
+  tailRearCap.visible = false;
+  bodyGroup.add(noseMidCap, tailMidCap);
+  partGroups.fuseNose.add(noseFrontCap);
+  partGroups.fuseTail.add(tailRearCap);
+  disposables.push(bulkheadGeo, bulkheadMat);
+
+  // 2. Bake wing/engine/tail/fin/fuseNose/fuseTail leaf meshes into meter-space partGroups & bind per-region GPU soft-body weights
   const partInvMat = new THREE.Matrix4();
   for (const { obj, part } of leafAttachQueue) {
     if (part === 'gearNose' || part === 'gearMainL' || part === 'gearMainR') {
@@ -573,7 +602,24 @@ export async function loadAirbusA320(
       const grp = partGroups[dp.id];
       if (!partIsDetached.has(dp.id)) {
         partIsDetached.add(dp.id);
-        if (dp.id === 'gearNose' || dp.id === 'gearMainL' || dp.id === 'gearMainR') {
+        if (dp.id === 'fuseNose') {
+          noseMidCap.visible = true;
+          noseFrontCap.visible = true;
+        } else if (dp.id === 'fuseTail') {
+          tailMidCap.visible = true;
+          tailRearCap.visible = true;
+          // Carry still-intact tail stabilizers & fin cleanly along with the tumbling tail section!
+          const ftSp = PART_SPECS.fuseTail;
+          for (const sub of ['tailL', 'tailR', 'fin'] as const) {
+            if (!partIsDetached.has(sub)) {
+              const sGrp = partGroups[sub];
+              const sSp = PART_SPECS[sub];
+              grp.add(sGrp);
+              sGrp.position.set(sSp.px - ftSp.px, sSp.py - ftSp.py, sSp.pz - ftSp.pz);
+              sGrp.quaternion.identity();
+            }
+          }
+        } else if (dp.id === 'gearNose' || dp.id === 'gearMainL' || dp.id === 'gearMainR') {
           gearDetachedFlag[dp.id] = true;
           for (const saved of gearPartSaved[dp.id]) {
             saved.obj.visible = true;
@@ -606,6 +652,10 @@ export async function loadAirbusA320(
 
   const resetParts = (): void => {
     partIsDetached.clear();
+    noseMidCap.visible = false;
+    noseFrontCap.visible = false;
+    tailMidCap.visible = false;
+    tailRearCap.visible = false;
     for (const id of ALL_BREAKUP_PARTS) {
       const grp = partGroups[id];
       const sp = PART_SPECS[id];
