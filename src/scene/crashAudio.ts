@@ -164,18 +164,18 @@ export class CrashAudioEngine {
     const real = new Float32Array(size);
     const imag = new Float32Array(size);
     if (profile === 'v8') {
-      // Deep cross-plane V8 rumble: strong 0.5-order sub, uneven firing lobes, warm chesty low-mids
-      const amps = [0, 1.0, 0.78, 0.56, 0.42, 0.24, 0.19, 0.12, 0.08, 0.05, 0.035, 0.02, 0.015, 0.01, 0.006, 0.004, 0.002, 0.001];
+      // Deep cross-plane BMW V8 rumble: heavy sub, warm chesty low-mids, rolled-off highs
+      const amps = [0, 1.0, 0.72, 0.44, 0.28, 0.14, 0.09, 0.05, 0.028, 0.015, 0.008, 0.004, 0.002, 0.001, 0, 0, 0, 0];
       for (let i = 1; i < size; i++) {
         imag[i] = amps[i];
-        real[i] = amps[i] * (i % 2 === 0 ? 0.22 : -0.14);
+        real[i] = amps[i] * (i % 2 === 0 ? 0.20 : -0.14);
       }
     } else {
-      // Balanced silky Twin-Turbo Inline-6: prominent 1st, 2nd, 3rd, 4th & 6th orders with smooth high-RPM sing
-      const amps = [0, 1.0, 0.72, 0.62, 0.34, 0.16, 0.22, 0.09, 0.07, 0.055, 0.03, 0.02, 0.014, 0.009, 0.006, 0.003, 0.002, 0.001];
+      // Deep muscular BMW Twin-Turbo Inline-6 baritone: strong 1st-3rd orders, gentle highs
+      const amps = [0, 1.0, 0.68, 0.46, 0.22, 0.10, 0.09, 0.04, 0.025, 0.015, 0.008, 0.004, 0.002, 0.001, 0, 0, 0, 0];
       for (let i = 1; i < size; i++) {
         imag[i] = amps[i];
-        real[i] = amps[i] * (i % 3 === 0 ? 0.18 : -0.08);
+        real[i] = amps[i] * (i % 3 === 0 ? 0.16 : -0.08);
       }
     }
     return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
@@ -208,26 +208,26 @@ export class CrashAudioEngine {
       shaper.curve = this.buildSaturationCurve(1.85);
       shaper.oversample = '2x';
 
-      // Helmholtz low-chest exhaust body resonator (~92 Hz)
+      // Helmholtz low-chest exhaust body resonator (~72 Hz)
       const mufflerLowFilter = ctx.createBiquadFilter();
       mufflerLowFilter.type = 'bandpass';
-      mufflerLowFilter.frequency.setValueAtTime(92, t0);
-      mufflerLowFilter.Q.value = 1.15;
+      mufflerLowFilter.frequency.setValueAtTime(72, t0);
+      mufflerLowFilter.Q.value = 1.05;
       const mufflerLowGain = ctx.createGain();
-      mufflerLowGain.gain.value = 0.85;
+      mufflerLowGain.gain.value = 1.15;
 
-      // Secondary throat/mid-pipe resonance (~260 Hz)
+      // Secondary throat/mid-pipe resonance (~175 Hz)
       const mufflerMidFilter = ctx.createBiquadFilter();
       mufflerMidFilter.type = 'peaking';
-      mufflerMidFilter.frequency.setValueAtTime(260, t0);
-      mufflerMidFilter.Q.value = 1.3;
-      mufflerMidFilter.gain.value = 4.5;
+      mufflerMidFilter.frequency.setValueAtTime(175, t0);
+      mufflerMidFilter.Q.value = 1.25;
+      mufflerMidFilter.gain.value = 5.0;
 
       // Main warm exhaust lowpass that smoothly opens with RPM and throttle load
       const exhaustMainLp = ctx.createBiquadFilter();
       exhaustMainLp.type = 'lowpass';
-      exhaustMainLp.frequency.setValueAtTime(220, t0);
-      exhaustMainLp.Q.value = 0.9;
+      exhaustMainLp.frequency.setValueAtTime(165, t0);
+      exhaustMainLp.Q.value = 0.85;
 
       const engMasterGain = ctx.createGain();
       engMasterGain.gain.setValueAtTime(0.0001, t0);
@@ -235,34 +235,34 @@ export class CrashAudioEngine {
       // Sub-harmonic crank thrum (sine)
       const oscSub = ctx.createOscillator();
       oscSub.type = 'sine';
-      oscSub.frequency.setValueAtTime(24, t0);
+      oscSub.frequency.setValueAtTime(22, t0);
       const subGain = ctx.createGain();
-      subGain.gain.value = 0.52;
+      subGain.gain.value = 0.72;
 
       // Primary combustion bank A (custom Fourier PeriodicWave)
       const oscCombustionA = ctx.createOscillator();
       oscCombustionA.setPeriodicWave(this.waveI6);
-      oscCombustionA.frequency.setValueAtTime(42, t0);
+      oscCombustionA.frequency.setValueAtTime(36, t0);
       const combAGain = ctx.createGain();
-      combAGain.gain.value = 0.44;
+      combAGain.gain.value = 0.48;
 
       // Detuned secondary exhaust bank B (creates authentic dual-pipe beating & richness!)
       const oscCombustionB = ctx.createOscillator();
       oscCombustionB.setPeriodicWave(this.waveI6);
-      oscCombustionB.frequency.setValueAtTime(42.4, t0);
+      oscCombustionB.frequency.setValueAtTime(36.3, t0);
       const combBGain = ctx.createGain();
-      combBGain.gain.value = 0.28;
+      combBGain.gain.value = 0.34;
 
-      // Upper metallic valvetrain / high-RPM exhaust sing
+      // Upper metallic valvetrain / high-RPM exhaust texture (kept subtle & warm)
       const oscUpper = ctx.createOscillator();
       oscUpper.type = 'triangle';
-      oscUpper.frequency.setValueAtTime(126, t0);
+      oscUpper.frequency.setValueAtTime(84, t0);
       const upperFilter = ctx.createBiquadFilter();
       upperFilter.type = 'bandpass';
-      upperFilter.frequency.setValueAtTime(540, t0);
-      upperFilter.Q.value = 1.6;
+      upperFilter.frequency.setValueAtTime(300, t0);
+      upperFilter.Q.value = 1.4;
       const upperGain = ctx.createGain();
-      upperGain.gain.value = 0.05;
+      upperGain.gain.value = 0.02;
 
       // Organic idle cam lope / combustion pulse modulation
       const idleLfo = ctx.createOscillator();
@@ -471,57 +471,57 @@ export class CrashAudioEngine {
         const load = Math.max(0, Math.min(1, s.throttle));
         const rpmFrac = (clampedRpm - 780) / 6600;
 
-        // V8 cross-plane has deeper 2.0-order base burble + 4.0-order roar; I6 has silky 3.0-order firing
-        const firingHz = ((clampedRpm / 60) * (isV8 ? 2.0 : 3.0)) * pitchScale;
+        // V8 cross-plane has deep 1.35-order rumble; I6 S58 has muscular 1.75-order baritone growl (not high-pitched)
+        const firingHz = ((clampedRpm / 60) * (isV8 ? 1.35 : 1.75)) * pitchScale;
         const detuneRatio = isV8 ? 1.503 : 1.007; // V8 uneven firing bank vs I6 dual-pipe shimmer
 
         this.oscSub.frequency.setTargetAtTime(Math.max(18, firingHz * 0.5), t, 0.03);
-        this.oscCombustionA.frequency.setTargetAtTime(Math.max(24, firingHz), t, 0.028);
-        this.oscCombustionB.frequency.setTargetAtTime(Math.max(24, firingHz * detuneRatio), t, 0.028);
-        this.oscUpper.frequency.setTargetAtTime(Math.max(60, firingHz * (isV8 ? 4.0 : 2.0)), t, 0.03);
+        this.oscCombustionA.frequency.setTargetAtTime(Math.max(22, firingHz), t, 0.028);
+        this.oscCombustionB.frequency.setTargetAtTime(Math.max(22, firingHz * detuneRatio), t, 0.028);
+        this.oscUpper.frequency.setTargetAtTime(Math.max(48, firingHz * (isV8 ? 2.0 : 1.5)), t, 0.03);
 
-        this.subGain?.gain.setTargetAtTime(isV8 ? 0.62 : 0.44, t, 0.06);
-        this.combBGain?.gain.setTargetAtTime(isV8 ? 0.34 : 0.26, t, 0.06);
+        this.subGain?.gain.setTargetAtTime(isV8 ? 0.88 : 0.72, t, 0.06);
+        this.combBGain?.gain.setTargetAtTime(isV8 ? 0.44 : 0.36, t, 0.06);
 
         // Organic idle cam lope fades smoothly out above 2,200 RPM
         const idleAmount = Math.max(0, 1 - rpmFrac * 2.8);
-        this.idleLfo?.frequency.setTargetAtTime((isV8 ? 9.2 : 12.2) * pitchScale, t, 0.05);
-        this.idleLfoGain?.gain.setTargetAtTime(0.01 + idleAmount * (isV8 ? 0.09 : 0.05), t, 0.05);
+        this.idleLfo?.frequency.setTargetAtTime((isV8 ? 8.2 : 10.5) * pitchScale, t, 0.05);
+        this.idleLfoGain?.gain.setTargetAtTime(0.01 + idleAmount * (isV8 ? 0.10 : 0.06), t, 0.05);
 
-        // Dual-cavity exhaust muffler formants shift warmly with load & RPM (never harsh)
-        const lowBodyHz = ((isV8 ? 78 : 98) + rpmFrac * 68 + load * 26) * pitchScale;
+        // Dual-cavity exhaust muffler formants stay deep and chesty across the rev range
+        const lowBodyHz = ((isV8 ? 58 : 70) + rpmFrac * 48 + load * 20) * pitchScale;
         this.mufflerLowFilter?.frequency.setTargetAtTime(lowBodyHz, t, 0.04);
 
-        const midThroatHz = ((isV8 ? 185 : 245) + rpmFrac * 340 + load * 110) * pitchScale;
+        const midThroatHz = ((isV8 ? 135 : 175) + rpmFrac * 190 + load * 70) * pitchScale;
         this.mufflerMidFilter?.frequency.setTargetAtTime(midThroatHz, t, 0.04);
 
-        const mainCutoff = ((isV8 ? 190 : 230) + rpmFrac * 980 + load * 760) * pitchScale;
+        const mainCutoff = ((isV8 ? 140 : 165) + rpmFrac * 460 + load * 340) * pitchScale;
         this.exhaustMainLp?.frequency.setTargetAtTime(mainCutoff, t, 0.035);
 
-        // High-RPM harmonic sing rises cleanly above 3,200 RPM under load
-        const upperAmt = Math.max(0, rpmFrac - 0.22) * (0.08 + load * 0.20);
-        this.upperFilter?.frequency.setTargetAtTime((480 + rpmFrac * 920) * pitchScale, t, 0.04);
-        this.upperGain?.gain.setTargetAtTime(0.015 + upperAmt, t, 0.04);
+        // Subtle warm upper texture (kept restrained so the exhaust never sounds shrill)
+        const upperAmt = Math.max(0, rpmFrac - 0.30) * (0.035 + load * 0.085);
+        this.upperFilter?.frequency.setTargetAtTime((260 + rpmFrac * 420) * pitchScale, t, 0.04);
+        this.upperGain?.gain.setTargetAtTime(0.008 + upperAmt, t, 0.04);
 
-        const engVol = 0.068 + load * 0.095 + rpmFrac * 0.058;
+        const engVol = 0.075 + load * 0.10 + rpmFrac * 0.06;
         this.engMasterGain.gain.setTargetAtTime(engVol, t, 0.04);
 
-        // Filtered pink-noise exhaust air turbulence (makes the engine breathe like a real motor!)
-        const airHz = ((isV8 ? 165 : 225) + rpmFrac * 480 + load * 240) * pitchScale;
-        const airVol = (0.018 + load * 0.052 + rpmFrac * 0.035) * pitchScale;
+        // Filtered pink-noise exhaust air turbulence (deep booming airflow)
+        const airHz = ((isV8 ? 115 : 145) + rpmFrac * 240 + load * 120) * pitchScale;
+        const airVol = (0.020 + load * 0.055 + rpmFrac * 0.036) * pitchScale;
         this.exhaustAirFilter?.frequency.setTargetAtTime(airHz, t, 0.04);
         this.exhaustAirGain?.gain.setTargetAtTime(airVol, t, 0.04);
 
-        // Intake airbox induction roar on throttle
-        const intakeVol = (0.004 + load * (0.032 + rpmFrac * 0.062)) * pitchScale;
-        this.intakeFilter?.frequency.setTargetAtTime((440 + rpmFrac * 1320 + load * 300) * pitchScale, t, 0.045);
+        // Intake airbox induction roar on throttle (lower, warmer throat)
+        const intakeVol = (0.004 + load * (0.026 + rpmFrac * 0.048)) * pitchScale;
+        this.intakeFilter?.frequency.setTargetAtTime((260 + rpmFrac * 620 + load * 180) * pitchScale, t, 0.045);
         this.intakeGain?.gain.setTargetAtTime(intakeVol, t, 0.045);
 
-        // Subtle twin-turbo spool whistle under positive boost
+        // Subtle twin-turbo spool whisper under positive boost (warm, never piercing)
         const posBoost = Math.max(0, Math.min(1.8, s.boostBar));
-        const turboFreq = (1850 + posBoost * 1650 + rpmFrac * 720) * pitchScale;
+        const turboFreq = (1150 + posBoost * 900 + rpmFrac * 420) * pitchScale;
         const turboVol =
-          posBoost > 0.14 ? Math.min(0.018, (posBoost - 0.1) * 0.011 * (0.35 + load * 0.65)) : 0.0001;
+          posBoost > 0.18 ? Math.min(0.009, (posBoost - 0.14) * 0.006 * (0.35 + load * 0.65)) : 0.0001;
         this.turboOsc?.frequency.setTargetAtTime(turboFreq, t, 0.05);
         this.turboFilter?.frequency.setTargetAtTime(turboFreq, t, 0.05);
         this.turboGain?.gain.setTargetAtTime(turboVol, t, 0.06);
