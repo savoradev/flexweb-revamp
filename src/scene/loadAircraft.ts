@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { GearStrutState } from './flightPhysics';
+import {
+  ALL_BREAKUP_PARTS,
+  BreakupPartId,
+  DetachedPartState,
+  GearStrutState,
+  PART_SPECS,
+} from './flightPhysics';
 
 /**
  * Loads & performance-optimizes the user-uploaded Airbus A320 model
@@ -11,6 +17,9 @@ import { GearStrutState } from './flightPhysics';
  *  - Nose oriented along +Z, bottom of main gear tires at y = 0 in rest pose, CG aligned at (0, 0, 0)
  *  - 417k tiny interior cockpit switch/panel triangles automatically hidden in exterior views (~78% GPU savings!)
  *    and shown instantaneously when switching to Cockpit view.
+ *  - Merged exterior airframe & nacelle meshes split once at load into real detachable 3D parts
+ *    (wingL, wingR, engineL, engineR, tailL, tailR, fin, gearNose, gearMainL, gearMainR) with zero pop/drift.
+ *  - Progressive fuselage nose crumple & soot scorching on high-energy crashes, restored cleanly on reset.
  *  - Real 3D landing gear wheel/strut meshes articulated directly by the 3-strut oleo-pneumatic suspension physics
  *    (compression upward, retraction tilt/hide, nose-wheel steering angle).
  *  - Lightweight emissive aviation navigation (port RED, starboard GREEN), anti-collision beacon, and strobe lights.
@@ -19,6 +28,7 @@ import { GearStrutState } from './flightPhysics';
 export interface AircraftRig {
   root: THREE.Group; // Positioned & rotated at world CG
   bodyGroup: THREE.Group; // Normalized aircraft geometry shifted so CG = (0, 0, 0)
+  detachedRoot: THREE.Group; // World-space group holding torn-off real 3D parts
   cockpitMeshes: THREE.Object3D[];
   gearMeshes: {
     nose: THREE.Object3D[];
@@ -40,6 +50,12 @@ export interface AircraftRig {
     timeSec: number,
     showCockpitDetail: boolean
   ) => void;
+  syncDetachedParts: (
+    detached: readonly DetachedPartState[],
+    fireIntensity: number,
+    noseCrushFrac: number
+  ) => void;
+  resetParts: () => void;
   dispose: () => void;
 }
 
@@ -49,6 +65,122 @@ const RAW_GROUND_Y = -0.99;
 
 // High-poly interior cockpit materials (~417,000 tris total) hidden outside Cockpit mode
 const COCKPIT_ONLY_MATS = new Set(['m0mat_004', 'm0mat_005', 'm1mat_001', 'm0mat_001']);
+// Merged meshes split once at load time by triangle centroid into real detachable sub-parts
+const SPLIT_AIRFRAME_MESHES = new Set(['Object_92', 'Object_83']);
+const SPLIT_ENGINE_MESHES = new Set(['Object_0', 'Object_1', 'Object_2']);
+
+interface SavedTransform {
+  obj: THREE.Object3D;
+  origParent: THREE.Object3D;
+  origPos: THREE.Vector3;
+  origQuat: THREE.Quaternion;
+  origScale: THREE.Vector3;
+  inPartPos: THREE.Vector3;
+  inPartQuat: THREE.Quaternion;
+  inPartScale: THREE.Vector3;
+}
+
+interface CrushableMesh {
+  geo: THREE.BufferGeometry;
+  origPos: Float32Array;
+}
+
+type SplitRegion = BreakupPartId | 'fuse';
+
+function classifyBodyPoint(meshName: string, cx: number, cy: number, cz: number): SplitRegion {
+  if (SPLIT_ENGINE_MESHES.has(meshName)) {
+    return cx >= 0 ? 'engineL' : 'engineR';
+  }
+  if (cz < -14.5 && cy > 2.4 && Math.abs(cx) < 1.2) return 'fin';
+  if (cz < -14.5 && cx > 1.0) return 'tailL';
+  if (cz < -14.5 && cx < -1.0) return 'tailR';
+  if (cz >= -14.5 && cx > 2.15) return 'wingL';
+  if (cz >= -14.5 && cx < -2.15) return 'wingR';
+  return 'fuse';
+}
+
+function buildSplitGeometries(
+  mesh: THREE.Mesh,
+  toBody: THREE.Matrix4
+): Map<SplitRegion, THREE.BufferGeometry> {
+  const src = mesh.geometry;
+  const posAttr = src.getAttribute('position') as THREE.BufferAttribute;
+  const normAttr = src.getAttribute('normal') as THREE.BufferAttribute | undefined;
+  const uvAttr = src.getAttribute('uv') as THREE.BufferAttribute | undefined;
+  const idx = src.getIndex();
+  const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(posAttr.count / 3);
+
+  const normalMat = new THREE.Matrix3().getNormalMatrix(toBody);
+  const buckets = new Map<SplitRegion, { pos: number[]; norm: number[]; uv: number[] }>();
+  const ensure = (r: SplitRegion) => {
+    let b = buckets.get(r);
+    if (!b) {
+      b = { pos: [], norm: [], uv: [] };
+      buckets.set(r, b);
+    }
+    return b;
+  };
+
+  const v0 = new THREE.Vector3();
+  const v1 = new THREE.Vector3();
+  const v2 = new THREE.Vector3();
+  const n0 = new THREE.Vector3();
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = idx ? idx.getX(t * 3) : t * 3;
+    const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+
+    v0.fromBufferAttribute(posAttr, i0).applyMatrix4(toBody);
+    v1.fromBufferAttribute(posAttr, i1).applyMatrix4(toBody);
+    v2.fromBufferAttribute(posAttr, i2).applyMatrix4(toBody);
+
+    const cx = (v0.x + v1.x + v2.x) / 3;
+    const cy = (v0.y + v1.y + v2.y) / 3;
+    const cz = (v0.z + v1.z + v2.z) / 3;
+    const region = classifyBodyPoint(mesh.name, cx, cy, cz);
+    const b = ensure(region);
+
+    const ox = region === 'fuse' ? 0 : PART_SPECS[region].px;
+    const oy = region === 'fuse' ? 0 : PART_SPECS[region].py;
+    const oz = region === 'fuse' ? 0 : PART_SPECS[region].pz;
+
+    b.pos.push(
+      v0.x - ox, v0.y - oy, v0.z - oz,
+      v1.x - ox, v1.y - oy, v1.z - oz,
+      v2.x - ox, v2.y - oy, v2.z - oz
+    );
+
+    if (normAttr) {
+      for (const ii of [i0, i1, i2]) {
+        n0.fromBufferAttribute(normAttr, ii).applyMatrix3(normalMat).normalize();
+        b.norm.push(n0.x, n0.y, n0.z);
+      }
+    }
+    if (uvAttr) {
+      for (const ii of [i0, i1, i2]) {
+        b.uv.push(uvAttr.getX(ii), uvAttr.getY(ii));
+      }
+    }
+  }
+
+  const out = new Map<SplitRegion, THREE.BufferGeometry>();
+  for (const [region, b] of buckets.entries()) {
+    if (b.pos.length === 0) continue;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+    if (b.norm.length === b.pos.length) {
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(b.norm, 3));
+    } else {
+      g.computeVertexNormals();
+    }
+    if (b.uv.length === (b.pos.length / 3) * 2) {
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+    }
+    out.set(region, g);
+  }
+  return out;
+}
 
 export async function loadAirbusA320(
   maxAniso: number,
@@ -75,18 +207,29 @@ export async function loadAirbusA320(
   bodyGroup.name = 'Airbus_A320_Body';
   root.add(bodyGroup);
 
+  const detachedRoot = new THREE.Group();
+  detachedRoot.name = 'Airbus_A320_DetachedParts';
+
   const model = gltf.scene;
   // Normalize: scale 4.13x, rotate 180 deg around Y so nose points +Z, shift so tires touch y = -4.09 and CG = (0,0,0)
   model.scale.setScalar(A320_SCALE);
   model.rotation.y = Math.PI;
-  // After rotation by PI around Y: (x, y, z) -> (-x, y, -z).
-  // So raw z = RAW_CG_Z becomes -RAW_CG_Z * A320_SCALE => shift by +RAW_CG_Z * A320_SCALE!
-  // Raw y = RAW_GROUND_Y (-0.99) sits at -4.09 below CG (matches A320_SPEC.cgHeightRestM = 4.09)!
   model.position.set(0, 0, RAW_CG_Z * A320_SCALE);
   bodyGroup.add(model);
 
-  // Force world matrices so node checks are accurate
+  // Create one pivot group per real detachable aircraft part
+  const partGroups = {} as Record<BreakupPartId, THREE.Group>;
+  for (const id of ALL_BREAKUP_PARTS) {
+    const g = new THREE.Group();
+    g.name = `A320_Part_${id}`;
+    const sp = PART_SPECS[id];
+    g.position.set(sp.px, sp.py, sp.pz);
+    bodyGroup.add(g);
+    partGroups[id] = g;
+  }
+
   root.updateMatrixWorld(true);
+  const bodyInvMat = bodyGroup.matrixWorld.clone().invert();
 
   const cockpitMeshes: THREE.Object3D[] = [];
   const gearMeshes: AircraftRig['gearMeshes'] = { nose: [], mainL: [], mainR: [] };
@@ -101,28 +244,66 @@ export async function loadAirbusA320(
     mainL: [],
     mainR: [],
   };
+  const gearPartSaved: Record<'gearNose' | 'gearMainL' | 'gearMainR', SavedTransform[]> = {
+    gearNose: [],
+    gearMainL: [],
+    gearMainR: [],
+  };
+  const gearDetachedFlag: Record<'gearNose' | 'gearMainL' | 'gearMainR', boolean> = {
+    gearNose: false,
+    gearMainL: false,
+    gearMainR: false,
+  };
+  const partIsDetached = new Set<BreakupPartId>();
+  const crushableMeshes: CrushableMesh[] = [];
+  const scorchMats = new Map<THREE.MeshStandardMaterial, THREE.Color>();
+  const leafAttachQueue: Array<{ obj: THREE.Object3D; part: BreakupPartId }> = [];
+
   const gearWorldUpInv = new THREE.Quaternion();
+  const tmpMat = new THREE.Matrix4();
+  const tmpBox = new THREE.Box3();
+  const tmpCenter = new THREE.Vector3();
+  const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const tmpSoot = new THREE.Color('#201c1a');
+
   const recordGearMesh = (bucket: 'nose' | 'mainL' | 'mainR', obj: THREE.Object3D) => {
     gearMeshes[bucket].push(obj);
     gearBaseLocalY[bucket].push(obj.position.y);
     gearBasePos[bucket].push(obj.position.clone());
-    // Transform world +Y (0,1,0) into parent local space, accounting for parent scale!
     const up = new THREE.Vector3(0, 1, 0);
     if (obj.parent) {
       obj.parent.getWorldQuaternion(gearWorldUpInv);
       up.applyQuaternion(gearWorldUpInv.invert()).normalize();
       const s = new THREE.Vector3();
       obj.parent.getWorldScale(s);
-      // Scale factor so a 1.0 m world lift maps cleanly into parent local units
       const avgS = Math.max(1e-4, (Math.abs(s.x) + Math.abs(s.y) + Math.abs(s.z)) / 3);
       up.multiplyScalar(1 / avgS);
     }
     gearLocalUp[bucket].push(up);
-  };
-  const disposables: Array<{ dispose: () => void }> = [];
 
-  const tmpBox = new THREE.Box3();
-  const tmpCenter = new THREE.Vector3();
+    // Precompute exact offset into its detachable gear partGroup (at body rest frame!)
+    const partId: 'gearNose' | 'gearMainL' | 'gearMainR' =
+      bucket === 'nose' ? 'gearNose' : bucket === 'mainL' ? 'gearMainL' : 'gearMainR';
+    const partInv = partGroups[partId].matrixWorld.clone().invert();
+    const relMat = new THREE.Matrix4().multiplyMatrices(partInv, obj.matrixWorld);
+    const inPartPos = new THREE.Vector3();
+    const inPartQuat = new THREE.Quaternion();
+    const inPartScale = new THREE.Vector3();
+    relMat.decompose(inPartPos, inPartQuat, inPartScale);
+    gearPartSaved[partId].push({
+      obj,
+      origParent: obj.parent!,
+      origPos: obj.position.clone(),
+      origQuat: obj.quaternion.clone(),
+      origScale: obj.scale.clone(),
+      inPartPos,
+      inPartQuat,
+      inPartScale,
+    });
+  };
+
+  const disposables: Array<{ dispose: () => void }> = [];
+  const sourceMeshesToSplit: THREE.Mesh[] = [];
 
   model.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
@@ -134,58 +315,123 @@ export async function loadAirbusA320(
         mat.map.anisotropy = Math.min(4, maxAniso);
       }
       if (matName === 'm0mat_007') {
-        // Crisp semi-transparent cockpit windshield so you see straight out down Runway 36
         mat.transparent = true;
         mat.opacity = 0.24;
         mat.depthWrite = false;
         mat.roughness = 0.08;
         mat.metalness = 0.15;
       } else if (matName === 'm0mat_010' || matName === 'm0mat_009') {
-        // Glossy airliner clearcoat fuselage & wings
         mat.roughness = Math.min(mat.roughness ?? 0.35, 0.38);
         mat.metalness = Math.max(mat.metalness ?? 0.1, 0.18);
       }
+      if (matName === 'm0mat_010' || matName === 'm0mat_009' || matName === 'm1mat' || matName === 'm0mat') {
+        if (!scorchMats.has(mat)) {
+          scorchMats.set(mat, mat.color.clone());
+        }
+      }
     }
 
-    // Exterior meshes cast crisp shadows; microscopic cockpit buttons do not!
     if (COCKPIT_ONLY_MATS.has(matName)) {
       obj.castShadow = false;
       obj.receiveShadow = false;
-      obj.visible = false; // Default exterior view -> instant 78% GPU savings!
+      obj.visible = false;
       cockpitMeshes.push(obj);
       return;
     }
 
-    if (matName === 'm0mat_010' || matName === 'm0mat_008' || matName === 'm0mat' || matName === 'm1mat') {
+    const castRec = matName === 'm0mat_010' || matName === 'm0mat_008' || matName === 'm0mat' || matName === 'm1mat';
+    if (castRec) {
       obj.castShadow = true;
       obj.receiveShadow = true;
     }
 
-    // Tag articulated 3D landing gear wheel & strut nodes by name
     const n = obj.name;
+    if (SPLIT_AIRFRAME_MESHES.has(n) || SPLIT_ENGINE_MESHES.has(n)) {
+      sourceMeshesToSplit.push(obj);
+      return;
+    }
+
+    // Tag articulated 3D landing gear wheel & strut nodes by name (FIXED: +X = port/mainL, -X = starboard/mainR!)
     if (n === 'Object_79' || n === 'Object_78' || n === 'Object_77') {
       recordGearMesh('nose', obj);
-    } else if (n === 'Object_70' || n === 'Object_69' || n === 'Object_91' || n === 'Object_118') {
+      return;
+    }
+    if (n === 'Object_74' || n === 'Object_75' || n === 'Object_90' || n === 'Object_117') {
       recordGearMesh('mainL', obj);
-    } else if (n === 'Object_75' || n === 'Object_74' || n === 'Object_90' || n === 'Object_117') {
+      return;
+    }
+    if (n === 'Object_69' || n === 'Object_70' || n === 'Object_91' || n === 'Object_118') {
       recordGearMesh('mainR', obj);
-    } else if (matName === 'm0mat_008') {
-      // Fallback spatial tagging if GLTF renamed child primitives
-      tmpBox.setFromObject(obj);
-      tmpBox.getCenter(tmpCenter);
-      if (tmpBox.min.y < -2.5) {
-        if (tmpCenter.z > 5) {
-          recordGearMesh('nose', obj);
-        } else if (tmpCenter.x > 1.5) {
-          recordGearMesh('mainL', obj);
-        } else if (tmpCenter.x < -1.5) {
-          recordGearMesh('mainR', obj);
-        }
-      }
+      return;
+    }
+
+    // Tag explicit named engine/tail/fin leaf parts
+    if (n === 'Object_3' || n === 'Object_5') {
+      leafAttachQueue.push({ obj, part: 'engineL' });
+      return;
+    }
+    if (n === 'Object_4' || n === 'Object_6') {
+      leafAttachQueue.push({ obj, part: 'engineR' });
+      return;
+    }
+    if (n === 'Object_100') {
+      leafAttachQueue.push({ obj, part: 'tailL' });
+      return;
+    }
+    if (n === 'Object_101') {
+      leafAttachQueue.push({ obj, part: 'tailR' });
+      return;
+    }
+    if (n === 'Object_127') {
+      leafAttachQueue.push({ obj, part: 'fin' });
+      return;
+    }
+
+    // Fallback spatial classification for wing flaps, slats, winglets, track fairings & stray gear
+    tmpBox.setFromObject(obj);
+    tmpBox.getCenter(tmpCenter);
+    if (matName === 'm0mat_008' && tmpBox.min.y < -2.5) {
+      if (tmpCenter.z > 5) recordGearMesh('nose', obj);
+      else if (tmpCenter.x > 1.5) recordGearMesh('mainL', obj);
+      else if (tmpCenter.x < -1.5) recordGearMesh('mainR', obj);
+      return;
+    }
+    const region = classifyBodyPoint(n, tmpCenter.x, tmpCenter.y, tmpCenter.z);
+    if (region !== 'fuse') {
+      leafAttachQueue.push({ obj, part: region });
     }
   });
 
-  // Lightweight Aviation Navigation, Anti-Collision Beacon & White Strobe Lights (zero point lights!)
+  // 1. Split merged airframe & engine cowling meshes into real detachable sub-meshes
+  for (const srcMesh of sourceMeshesToSplit) {
+    tmpMat.multiplyMatrices(bodyInvMat, srcMesh.matrixWorld);
+    const regions = buildSplitGeometries(srcMesh, tmpMat);
+    const castRec = srcMesh.castShadow;
+    for (const [region, geo] of regions.entries()) {
+      const m = new THREE.Mesh(geo, srcMesh.material);
+      m.name = `${srcMesh.name}_${region}`;
+      m.castShadow = castRec;
+      m.receiveShadow = castRec;
+      disposables.push(geo);
+      if (region === 'fuse') {
+        bodyGroup.add(m);
+        const pAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+        crushableMeshes.push({ geo, origPos: new Float32Array(pAttr.array as Float32Array) });
+      } else {
+        partGroups[region].add(m);
+      }
+    }
+    srcMesh.visible = false;
+    srcMesh.castShadow = false;
+    srcMesh.receiveShadow = false;
+  }
+
+  // 2. Reparent all wing/engine/tail/fin leaf meshes permanently into their detachable partGroups
+  for (const { obj, part } of leafAttachQueue) {
+    partGroups[part].attach(obj);
+  }
+
+  // Lightweight Aviation Navigation, Anti-Collision Beacon & White Strobe Lights (attached to real wings!)
   const navGeo = new THREE.SphereGeometry(0.22, 8, 8);
   const strobeGeo = new THREE.SphereGeometry(0.28, 8, 8);
   const beaconGeo = new THREE.SphereGeometry(0.24, 8, 8);
@@ -195,31 +441,33 @@ export async function loadAirbusA320(
   const redBeaconMat = new THREE.MeshBasicMaterial({ color: '#ff1122' });
   disposables.push(navGeo, strobeGeo, beaconGeo, redNavMat, greenNavMat, whiteStrobeMat, redBeaconMat);
 
-  // Port (left, +X) = RED, Starboard (right, -X) = GREEN
+  const wlp = PART_SPECS.wingL;
+  const wrp = PART_SPECS.wingR;
   const portNav = new THREE.Mesh(navGeo, redNavMat);
-  portNav.position.set(17.8, 0.25, -4.3);
+  portNav.position.set(17.8 - wlp.px, 0.25 - wlp.py, -4.3 - wlp.pz);
   const stbdNav = new THREE.Mesh(navGeo, greenNavMat);
-  stbdNav.position.set(-17.8, 0.25, -4.3);
-
+  stbdNav.position.set(-17.8 - wrp.px, 0.25 - wrp.py, -4.3 - wrp.pz);
   const strobeL = new THREE.Mesh(strobeGeo, whiteStrobeMat);
-  strobeL.position.set(17.95, 0.3, -4.5);
+  strobeL.position.set(17.95 - wlp.px, 0.3 - wlp.py, -4.5 - wlp.pz);
   const strobeR = new THREE.Mesh(strobeGeo, whiteStrobeMat);
-  strobeR.position.set(-17.95, 0.3, -4.5);
+  strobeR.position.set(-17.95 - wrp.px, 0.3 - wrp.py, -4.5 - wrp.pz);
+  partGroups.wingL.add(portNav, strobeL);
+  partGroups.wingR.add(stbdNav, strobeR);
 
   const beaconTop = new THREE.Mesh(beaconGeo, redBeaconMat);
   beaconTop.position.set(0, 2.55, 2.4);
   const beaconBot = new THREE.Mesh(beaconGeo, redBeaconMat);
   beaconBot.position.set(0, -1.9, 1.5);
-
-  bodyGroup.add(portNav, stbdNav, strobeL, strobeR, beaconTop, beaconBot);
+  bodyGroup.add(beaconTop, beaconBot);
 
   const strobeLights = [strobeL, strobeR];
   const beaconLights = [beaconTop, beaconBot];
-
-  // Exact captain's eye position inside the A320 cockpit looking out down Runway 36
   const cockpitLocalPos = new THREE.Vector3(0.45, 0.92, (RAW_CG_Z - 0.62) * A320_SCALE);
 
   let lastCockpitVisible = false;
+  let lastFireLevel = -1;
+  let lastNoseCrush = -1;
+
   const updateVisuals = (
     gear: [GearStrutState, GearStrutState, GearStrutState],
     gearProgress: number,
@@ -227,7 +475,6 @@ export async function loadAirbusA320(
     timeSec: number,
     showCockpitDetail: boolean
   ): void => {
-    // 1. Smart Cockpit Detail Toggle (saves ~417k vertex transforms/frame outside cockpit!)
     if (showCockpitDetail !== lastCockpitVisible) {
       lastCockpitVisible = showCockpitDetail;
       for (let i = 0; i < cockpitMeshes.length; i++) {
@@ -235,14 +482,16 @@ export async function loadAirbusA320(
       }
     }
 
-    // 2. Articulate 3-Strut Oleo-Pneumatic Landing Gear strictly along exact world +Y axis!
-    const retractRaiseM = (1 - gearProgress) * 3.8; // meters upward into wheel wells
+    const retractRaiseM = (1 - gearProgress) * 3.8;
     const showGear = gearProgress > 0.12;
     const applyStrut = (
       bucket: 'nose' | 'mainL' | 'mainR',
+      partId: 'gearNose' | 'gearMainL' | 'gearMainR',
       compM: number,
       steer?: number
     ) => {
+      // Once detached, gear tumbles freely in detachedRoot — do not override its transform!
+      if (gearDetachedFlag[partId]) return;
       const meshes = gearMeshes[bucket];
       const basePos = gearBasePos[bucket];
       const upVecs = gearLocalUp[bucket];
@@ -256,16 +505,17 @@ export async function loadAirbusA320(
         }
       }
     };
-    applyStrut('nose', gear[0].compressionM, noseSteerRad);
-    applyStrut('mainL', gear[1].compressionM);
-    applyStrut('mainR', gear[2].compressionM);
+    applyStrut('nose', 'gearNose', gear[0].compressionM, noseSteerRad);
+    applyStrut('mainL', 'gearMainL', gear[1].compressionM);
+    applyStrut('mainR', 'gearMainR', gear[2].compressionM);
 
-    // 3. Crisp ICAO strobe double-flash & red anti-collision beacon pulse
     const strobePhase = timeSec % 1.25;
     const strobeOn = strobePhase < 0.055 || (strobePhase > 0.14 && strobePhase < 0.195);
-    for (const s of strobeLights) {
-      s.visible = strobeOn;
-    }
+    strobeL.visible = strobeOn && !partIsDetached.has('wingL');
+    strobeR.visible = strobeOn && !partIsDetached.has('wingR');
+    portNav.visible = !partIsDetached.has('wingL');
+    stbdNav.visible = !partIsDetached.has('wingR');
+
     const beaconPhase = timeSec % 1.05;
     const beaconOn = beaconPhase < 0.12;
     for (const b of beaconLights) {
@@ -273,11 +523,115 @@ export async function loadAirbusA320(
     }
   };
 
-  // Sanity guard so unused constant warning never fires
+  const syncDetachedParts = (
+    detached: readonly DetachedPartState[],
+    fireIntensity: number,
+    noseCrushFrac: number
+  ): void => {
+    // 1. Move any newly detached parts into world-space detachedRoot and sync 6-DOF tumble pose
+    for (let i = 0; i < detached.length; i++) {
+      const dp = detached[i];
+      if (!dp.active) continue;
+      const grp = partGroups[dp.id];
+      if (!partIsDetached.has(dp.id)) {
+        partIsDetached.add(dp.id);
+        if (dp.id === 'gearNose' || dp.id === 'gearMainL' || dp.id === 'gearMainR') {
+          gearDetachedFlag[dp.id] = true;
+          for (const saved of gearPartSaved[dp.id]) {
+            saved.obj.visible = true;
+            grp.add(saved.obj);
+            saved.obj.position.copy(saved.inPartPos);
+            saved.obj.quaternion.copy(saved.inPartQuat);
+            saved.obj.scale.copy(saved.inPartScale);
+          }
+        }
+        detachedRoot.add(grp);
+      }
+      grp.position.set(dp.x, dp.y, dp.z);
+      tmpEuler.set(-dp.pitch, dp.yaw, dp.roll, 'YXZ');
+      grp.quaternion.setFromEuler(tmpEuler);
+    }
+
+    // 2. Progressive fuselage soot scorching during fire
+    if (Math.abs(fireIntensity - lastFireLevel) > 0.025) {
+      lastFireLevel = fireIntensity;
+      const darkT = Math.min(0.62, fireIntensity * 0.58);
+      for (const [mat, origColor] of scorchMats.entries()) {
+        mat.color.copy(origColor).lerp(tmpSoot, darkT);
+      }
+    }
+
+    // 3. Real aluminum nose accordion crumple on frontal impact
+    if (Math.abs(noseCrushFrac - lastNoseCrush) > 0.008) {
+      lastNoseCrush = noseCrushFrac;
+      const f = Math.max(0, Math.min(1, noseCrushFrac));
+      for (const cm of crushableMeshes) {
+        const attr = cm.geo.getAttribute('position') as THREE.BufferAttribute;
+        const arr = attr.array as Float32Array;
+        const orig = cm.origPos;
+        for (let vi = 0; vi < orig.length; vi += 3) {
+          const ox = orig[vi];
+          const oy = orig[vi + 1];
+          const oz = orig[vi + 2];
+          if (oz > 6.5 && f > 0.005) {
+            const t = Math.min(1, (oz - 6.5) / 10.5);
+            const t2 = t * t;
+            const buckle = Math.sin(oz * 2.1 + ox * 3.4) * 0.22 * t * f;
+            arr[vi] = ox * (1 + 0.14 * t2 * f) + buckle * 0.65;
+            arr[vi + 1] = oy + 0.28 * t2 * f + Math.cos(oz * 1.9 + oy * 2.7) * 0.18 * t * f;
+            arr[vi + 2] = oz - 4.4 * t2 * f;
+          } else {
+            arr[vi] = ox;
+            arr[vi + 1] = oy;
+            arr[vi + 2] = oz;
+          }
+        }
+        attr.needsUpdate = true;
+        if (f > 0.01) cm.geo.computeVertexNormals();
+      }
+    }
+  };
+
+  const resetParts = (): void => {
+    partIsDetached.clear();
+    for (const id of ALL_BREAKUP_PARTS) {
+      const grp = partGroups[id];
+      const sp = PART_SPECS[id];
+      bodyGroup.add(grp);
+      grp.position.set(sp.px, sp.py, sp.pz);
+      grp.quaternion.identity();
+      grp.visible = true;
+    }
+    for (const id of ['gearNose', 'gearMainL', 'gearMainR'] as const) {
+      gearDetachedFlag[id] = false;
+      for (const saved of gearPartSaved[id]) {
+        saved.origParent.add(saved.obj);
+        saved.obj.position.copy(saved.origPos);
+        saved.obj.quaternion.copy(saved.origQuat);
+        saved.obj.scale.copy(saved.origScale);
+        saved.obj.visible = true;
+      }
+    }
+    portNav.visible = true;
+    stbdNav.visible = true;
+    lastFireLevel = -1;
+    for (const [mat, origColor] of scorchMats.entries()) {
+      mat.color.copy(origColor);
+    }
+    lastNoseCrush = -1;
+    for (const cm of crushableMeshes) {
+      const attr = cm.geo.getAttribute('position') as THREE.BufferAttribute;
+      (attr.array as Float32Array).set(cm.origPos);
+      attr.needsUpdate = true;
+      cm.geo.computeVertexNormals();
+    }
+  };
+
   void RAW_GROUND_Y;
 
   const dispose = (): void => {
     for (const d of disposables) d.dispose();
+    detachedRoot.clear();
     model.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry?.dispose();
@@ -298,6 +652,7 @@ export async function loadAirbusA320(
   return {
     root,
     bodyGroup,
+    detachedRoot,
     cockpitMeshes,
     gearMeshes,
     gearBaseLocalY,
@@ -305,6 +660,8 @@ export async function loadAirbusA320(
     beaconLights,
     cockpitLocalPos,
     updateVisuals,
+    syncDetachedParts,
+    resetParts,
     dispose,
   };
 }

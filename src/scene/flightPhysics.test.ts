@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AircraftFlightPhysics } from './flightPhysics';
+import {
+  AIRPORT_HILLS,
+  AircraftFlightPhysics,
+} from './flightPhysics';
 
 test('A320 sits rock-steady on 3 oleo-pneumatic gear struts at rest with realistic static sag', () => {
   const sim = new AircraftFlightPhysics();
@@ -77,14 +80,82 @@ test('A320 final approach touchdown compresses oleo struts and brakes cleanly wi
   assert.equal(t.crashed, false, `Normal flare landing should not crash: ${t.crashReason}`);
 });
 
-test('A320 hard vertical impact (>12.5 m/s sink) detects crash cleanly', () => {
+test('A320 hard vertical impact (>12.5 m/s sink) triggers real multi-part breakup, fire, and finite tumbling', () => {
   const sim = new AircraftFlightPhysics();
   sim.resetToFinalApproach();
   sim.y = 18;
   sim.vy = -16; // Hard slam (~3,150 fpm)
   sim.controls.pitch = 0;
-  for (let i = 0; i < 180; i++) sim.step(1 / 60);
+  for (let i = 0; i < 60 * 5; i++) sim.step(1 / 60);
   const t = sim.getTelemetry();
   assert.equal(t.crashed, true, 'Expected hard slam (>12.5 m/s) to trigger crash state');
-  console.log(`[A320 hard slam] crashed=${t.crashed} reason="${t.crashReason}"`);
+  assert.ok(t.detachedCount >= 5, `Expected multi-part breakup (>=5 real parts), got ${t.detachedCount}`);
+  assert.equal(t.engineFire, true, 'Expected fire ignition on severe crash');
+  assert.ok(Number.isFinite(sim.x) && Number.isFinite(sim.y) && Number.isFinite(sim.z), 'Wreckage position must stay finite');
+  assert.ok(sim.y >= 1.7, `Wreckage must not sink underground, got y=${sim.y.toFixed(2)}`);
+  for (const dp of sim.detachedParts) {
+    if (dp.active) {
+      assert.ok(Number.isFinite(dp.x) && Number.isFinite(dp.y) && Number.isFinite(dp.z), `Detached part ${dp.id} must stay finite`);
+      assert.ok(dp.y >= 0.4, `Detached part ${dp.id} must stay above ground, got y=${dp.y.toFixed(2)}`);
+    }
+  }
+  console.log(`[A320 hard slam] crashed=${t.crashed} parts=${t.detachedCount} fire=${t.engineFire} reason="${t.crashReason}"`);
+});
+
+test('A320 collides with Terminal building instead of passing through', () => {
+  const sim = new AircraftFlightPhysics();
+  sim.resetToFinalApproach();
+  sim.x = 240;
+  sim.y = 9.0;
+  sim.z = 570; // 40 m south of Terminal north/south facade (z = [600, 840])
+  sim.vx = 0;
+  sim.vy = 0;
+  sim.vz = 75;
+  sim.pitch = 0;
+  for (let i = 0; i < 120; i++) sim.step(1 / 60);
+  const t = sim.getTelemetry();
+  assert.equal(t.crashed, true, 'Flying into the Terminal must trigger crash');
+  assert.match(t.crashReason, /Terminal/, `Expected Terminal collision reason, got "${t.crashReason}"`);
+  assert.ok(sim.z < 640, `Plane must not tunnel straight through Terminal, got z=${sim.z.toFixed(1)}`);
+  assert.ok(t.detachedCount >= 6, `Expected severe multi-part breakup on building impact, got ${t.detachedCount}`);
+  console.log(`[A320 terminal] z=${sim.z.toFixed(1)}m parts=${t.detachedCount} reason="${t.crashReason}"`);
+});
+
+test('A320 collides with ATC Tower cab/shaft instead of passing through', () => {
+  const sim = new AircraftFlightPhysics();
+  sim.resetToFinalApproach();
+  sim.x = 220;
+  sim.y = 45.0; // Straight into ATC cab at y=[41.75, 49.25]
+  sim.z = 480; // 40 m south of tower at z=520
+  sim.vx = 0;
+  sim.vy = 0;
+  sim.vz = 80;
+  sim.pitch = 0;
+  for (let i = 0; i < 120; i++) sim.step(1 / 60);
+  const t = sim.getTelemetry();
+  assert.equal(t.crashed, true, 'Flying into the ATC Tower must trigger crash');
+  assert.match(t.crashReason, /ATC Tower/, `Expected ATC Tower collision reason, got "${t.crashReason}"`);
+  assert.ok(t.detachedCount >= 5, `Expected multi-part breakup on tower hit, got ${t.detachedCount}`);
+  console.log(`[A320 tower] z=${sim.z.toFixed(1)}m parts=${t.detachedCount} reason="${t.crashReason}"`);
+});
+
+test('A320 collides with distant Horizon Mountain cone terrain', () => {
+  const hill = AIRPORT_HILLS[0];
+  const sim = new AircraftFlightPhysics();
+  sim.resetToFinalApproach();
+  // Fly toward hill[0] center at mid-slope altitude
+  sim.x = hill.cx - hill.radius - 60;
+  sim.z = hill.cz;
+  sim.y = hill.baseY + hill.height * 0.45;
+  sim.yaw = -Math.PI / 2; // nose pointing +X toward hill
+  sim.vx = 95;
+  sim.vy = 0;
+  sim.vz = 0;
+  sim.pitch = 0;
+  for (let i = 0; i < 180; i++) sim.step(1 / 60);
+  const t = sim.getTelemetry();
+  assert.equal(t.crashed, true, 'Flying into a horizon mountain cone must trigger crash');
+  assert.match(t.crashReason, /Mountain/, `Expected Mountain collision reason, got "${t.crashReason}"`);
+  assert.ok(t.detachedCount >= 5, `Expected breakup on mountain crash, got ${t.detachedCount}`);
+  console.log(`[A320 mountain] x=${sim.x.toFixed(1)}m parts=${t.detachedCount} reason="${t.crashReason}"`);
 });

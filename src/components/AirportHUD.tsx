@@ -213,9 +213,15 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
             </span>
           </div>
 
-          {(t.stallWarning || t.crashed || t.touchdownFpm !== null) && (
-            <div className="mt-1.5 flex items-center gap-2 text-[10px] font-semibold">
+          {(t.stallWarning || t.crashed || t.engineFire || t.detachedCount > 0 || t.touchdownFpm !== null) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
               {t.crashed && <span className="rounded bg-red-600 px-1.5 py-0.5 text-white">CRASH: {t.crashReason}</span>}
+              {t.engineFire && <span className="animate-pulse rounded bg-orange-500 px-1.5 py-0.5 text-black">FIRE</span>}
+              {t.detachedCount > 0 && (
+                <span className="rounded bg-slate-700/80 px-1.5 py-0.5 text-amber-300">
+                  PARTS -{t.detachedCount}
+                </span>
+              )}
               {!t.crashed && t.stallWarning && (
                 <span className="animate-pulse rounded bg-amber-500 px-1.5 py-0.5 text-black">
                   {t.stalled ? 'STALL' : 'STALL WARN'}

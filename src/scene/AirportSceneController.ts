@@ -8,6 +8,7 @@ import {
 import { AirportHandle, buildAirportScene } from './buildAirport';
 import {
   AircraftFlightPhysics,
+  CrashBurstEvent,
   FlapSetting,
   FlightControls,
   FlightTelemetry,
@@ -157,6 +158,44 @@ class JetAudioEngine {
     chirp.stop(t + 0.17);
   }
 
+  public playExplosion(intensity: number): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    const t = this.ctx.currentTime;
+    const gainScale = Math.min(1.0, Math.max(0.35, intensity * 0.72));
+
+    // Sub-bass boom drop
+    const sub = this.ctx.createOscillator();
+    const gSub = this.ctx.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(115, t);
+    sub.frequency.exponentialRampToValueAtTime(24, t + 0.65);
+    gSub.gain.setValueAtTime(0.75 * gainScale, t);
+    gSub.gain.exponentialRampToValueAtTime(0.001, t + 0.75);
+    sub.connect(gSub);
+    gSub.connect(this.masterGain);
+    sub.start(t);
+    sub.stop(t + 0.78);
+
+    // Filtered noise explosion / tearing aluminum crunch
+    const len = Math.floor(this.ctx.sampleRate * 0.9);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 1.4);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1400, t);
+    lp.frequency.exponentialRampToValueAtTime(180, t + 0.85);
+    const gN = this.ctx.createGain();
+    gN.gain.setValueAtTime(0.85 * gainScale, t);
+    gN.gain.exponentialRampToValueAtTime(0.001, t + 0.9);
+    src.connect(lp);
+    lp.connect(gN);
+    gN.connect(this.masterGain);
+    src.start(t);
+  }
+
   public dispose(): void {
     try {
       this.rumbleOsc?.stop();
@@ -168,6 +207,264 @@ class JetAudioEngine {
   }
 }
 
+interface FxParticle {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  wrx: number;
+  wry: number;
+  isDebris: boolean;
+  color: THREE.Color;
+}
+
+/** Ultra-lightweight 3-draw-call InstancedMesh pool for A320 fireballs, smoke plumes, sparks & debris. */
+class CrashFxPool {
+  private readonly fireInst: THREE.InstancedMesh;
+  private readonly smokeInst: THREE.InstancedMesh;
+  private readonly sparkInst: THREE.InstancedMesh;
+  private readonly fireList: FxParticle[] = [];
+  private readonly smokeList: FxParticle[] = [];
+  private readonly sparkList: FxParticle[] = [];
+  private readonly fireMax = 64;
+  private readonly smokeMax = 96;
+  private readonly sparkMax = 144;
+  private readonly dummy = new THREE.Object3D();
+  private readonly disposables: Array<{ dispose: () => void }> = [];
+
+  constructor(scene: THREE.Scene) {
+    const icoGeo = new THREE.IcosahedronGeometry(1, 0);
+    const boxGeo = new THREE.BoxGeometry(0.45, 0.14, 1.0);
+    const fireMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const smokeMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+    });
+    const sparkMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+
+    this.fireInst = new THREE.InstancedMesh(icoGeo, fireMat, this.fireMax);
+    this.smokeInst = new THREE.InstancedMesh(icoGeo, smokeMat, this.smokeMax);
+    this.sparkInst = new THREE.InstancedMesh(boxGeo, sparkMat, this.sparkMax);
+    for (const inst of [this.fireInst, this.smokeInst, this.sparkInst]) {
+      inst.count = 0;
+      inst.frustumCulled = false;
+      scene.add(inst);
+    }
+    this.disposables.push(icoGeo, boxGeo, fireMat, smokeMat, sparkMat);
+  }
+
+  public spawnEvent(ev: CrashBurstEvent): void {
+    if (ev.kind === 'explosion') {
+      const k = Math.max(0.6, Math.min(1.8, ev.intensity));
+      for (let i = 0; i < 16; i++) {
+        this.push(this.fireList, this.fireMax, {
+          x: ev.x + (Math.random() - 0.5) * 4.5,
+          y: Math.max(0.8, ev.y + Math.random() * 2.5),
+          z: ev.z + (Math.random() - 0.5) * 4.5,
+          vx: (Math.random() - 0.5) * 16 * k + ev.nx * 5,
+          vy: (3 + Math.random() * 14) * k,
+          vz: (Math.random() - 0.5) * 16 * k + ev.nz * 5,
+          life: 0,
+          maxLife: 0.48 + Math.random() * 0.45,
+          size: (2.2 + Math.random() * 3.6) * k,
+          rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0, isDebris: false,
+          color: new THREE.Color(i % 3 === 0 ? '#fff09c' : i % 2 === 0 ? '#ff7a14' : '#e02a14'),
+        });
+      }
+      for (let i = 0; i < 18; i++) {
+        this.push(this.smokeList, this.smokeMax, {
+          x: ev.x + (Math.random() - 0.5) * 6,
+          y: Math.max(1.0, ev.y + Math.random() * 3.5),
+          z: ev.z + (Math.random() - 0.5) * 6,
+          vx: (Math.random() - 0.5) * 9,
+          vy: (5 + Math.random() * 9) * k,
+          vz: (Math.random() - 0.5) * 9,
+          life: 0,
+          maxLife: 2.2 + Math.random() * 1.8,
+          size: (2.6 + Math.random() * 3.8) * k,
+          rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0, isDebris: false,
+          color: new THREE.Color(i % 2 === 0 ? '#1f2329' : '#3a3f48'),
+        });
+      }
+      for (let i = 0; i < 24; i++) {
+        this.push(this.sparkList, this.sparkMax, {
+          x: ev.x + (Math.random() - 0.5) * 2.5,
+          y: Math.max(0.5, ev.y + 0.5),
+          z: ev.z + (Math.random() - 0.5) * 2.5,
+          vx: (Math.random() - 0.5) * 32 * k + ev.nx * 10,
+          vy: (6 + Math.random() * 20) * k,
+          vz: (Math.random() - 0.5) * 32 * k + ev.nz * 10,
+          life: 0,
+          maxLife: 0.7 + Math.random() * 0.9,
+          size: i % 3 === 0 ? 1.4 : 0.7,
+          rx: Math.random() * 6, ry: Math.random() * 6, rz: Math.random() * 6,
+          wrx: (Math.random() - 0.5) * 14, wry: (Math.random() - 0.5) * 14,
+          isDebris: i % 3 === 0,
+          color: new THREE.Color(i % 3 === 0 ? '#94a3b8' : i % 2 === 0 ? '#ffef8a' : '#ff9119'),
+        });
+      }
+    } else if (ev.kind === 'debris') {
+      const k = Math.max(0.5, Math.min(1.5, ev.intensity));
+      for (let i = 0; i < 14; i++) {
+        this.push(this.sparkList, this.sparkMax, {
+          x: ev.x + (Math.random() - 0.5) * 2.2,
+          y: Math.max(0.5, ev.y),
+          z: ev.z + (Math.random() - 0.5) * 2.2,
+          vx: (Math.random() - 0.5) * 24 * k + ev.nx * 6,
+          vy: (4 + Math.random() * 14) * k,
+          vz: (Math.random() - 0.5) * 24 * k + ev.nz * 6,
+          life: 0,
+          maxLife: 1.4 + Math.random() * 1.1,
+          size: 1.1 + Math.random() * 1.2,
+          rx: Math.random() * 6, ry: Math.random() * 6, rz: Math.random() * 6,
+          wrx: (Math.random() - 0.5) * 12, wry: (Math.random() - 0.5) * 12,
+          isDebris: true,
+          color: new THREE.Color(i % 2 === 0 ? '#cbd5e1' : '#475569'),
+        });
+      }
+    } else {
+      const count = Math.round(6 + ev.intensity * 6);
+      for (let i = 0; i < count; i++) {
+        this.push(this.sparkList, this.sparkMax, {
+          x: ev.x + (Math.random() - 0.5) * 1.1,
+          y: Math.max(0.15, ev.y),
+          z: ev.z + (Math.random() - 0.5) * 1.1,
+          vx: (Math.random() - 0.5) * 18 + ev.nx * 7,
+          vy: 2.5 + Math.random() * 9 + ev.ny * 4,
+          vz: (Math.random() - 0.5) * 18 + ev.nz * 7,
+          life: 0,
+          maxLife: 0.35 + Math.random() * 0.4,
+          size: 0.55 + Math.random() * 0.65,
+          rx: Math.random() * 6, ry: Math.random() * 6, rz: Math.random() * 6,
+          wrx: (Math.random() - 0.5) * 12, wry: (Math.random() - 0.5) * 12,
+          isDebris: false,
+          color: new THREE.Color(i % 2 === 0 ? '#fff29c' : '#ff9f1c'),
+        });
+      }
+    }
+  }
+
+  public emitPlume(x: number, y: number, z: number, intensity: number): void {
+    this.push(this.fireList, this.fireMax, {
+      x: x + (Math.random() - 0.5) * 2.2,
+      y: y + (Math.random() - 0.5) * 0.6,
+      z: z + (Math.random() - 0.5) * 2.2,
+      vx: (Math.random() - 0.5) * 3.5,
+      vy: 3.5 + Math.random() * 5.0,
+      vz: (Math.random() - 0.5) * 3.5,
+      life: 0,
+      maxLife: 0.38 + Math.random() * 0.28,
+      size: (1.5 + Math.random() * 1.8) * Math.max(0.6, intensity),
+      rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0, isDebris: false,
+      color: new THREE.Color(Math.random() > 0.4 ? '#ff7518' : '#ffd166'),
+    });
+    this.push(this.smokeList, this.smokeMax, {
+      x: x + (Math.random() - 0.5) * 2.8,
+      y: y + 1.4,
+      z: z + (Math.random() - 0.5) * 2.8,
+      vx: (Math.random() - 0.5) * 4.0 + 1.2,
+      vy: 5.5 + Math.random() * 4.5,
+      vz: (Math.random() - 0.5) * 4.0,
+      life: 0,
+      maxLife: 2.4 + Math.random() * 1.6,
+      size: 2.2 + Math.random() * 2.2,
+      rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0, isDebris: false,
+      color: new THREE.Color(Math.random() > 0.5 ? '#1f242b' : '#3a4048'),
+    });
+  }
+
+  private push(list: FxParticle[], max: number, p: FxParticle): void {
+    if (list.length >= max) list.shift();
+    list.push(p);
+  }
+
+  public update(dt: number): void {
+    this.stepGroup(this.fireList, this.fireInst, dt, -2.5, 1.6, true);
+    this.stepGroup(this.smokeList, this.smokeInst, dt, -1.8, 3.0, true);
+    this.stepGroup(this.sparkList, this.sparkInst, dt, 16.0, 0.2, false);
+  }
+
+  private stepGroup(
+    list: FxParticle[],
+    inst: THREE.InstancedMesh,
+    dt: number,
+    gravity: number,
+    expandMul: number,
+    fadeShrink: boolean
+  ): void {
+    let w = 0;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) continue;
+      p.vy -= gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      if (!fadeShrink && p.y < 0.12) {
+        p.y = 0.12;
+        p.vy = -p.vy * (p.isDebris ? 0.35 : 0.42);
+        p.vx *= 0.7;
+        p.vz *= 0.7;
+      }
+      p.rx += p.wrx * dt;
+      p.ry += p.wry * dt;
+
+      const t = p.life / p.maxLife;
+      const sc = fadeShrink
+        ? p.size * (0.45 + t * expandMul) * (1 - t * t)
+        : p.size * (1 - t * 0.65);
+
+      this.dummy.position.set(p.x, p.y, p.z);
+      this.dummy.rotation.set(p.rx, p.ry, p.rz);
+      this.dummy.scale.setScalar(Math.max(0.01, sc));
+      this.dummy.updateMatrix();
+      inst.setMatrixAt(w, this.dummy.matrix);
+      inst.setColorAt(w, p.color);
+      list[w] = p;
+      w++;
+    }
+    list.length = w;
+    inst.count = w;
+    if (w > 0) {
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    }
+  }
+
+  public clear(): void {
+    this.fireList.length = 0;
+    this.smokeList.length = 0;
+    this.sparkList.length = 0;
+    this.fireInst.count = 0;
+    this.smokeInst.count = 0;
+    this.sparkInst.count = 0;
+  }
+
+  public dispose(): void {
+    for (const inst of [this.fireInst, this.smokeInst, this.sparkInst]) {
+      inst.parent?.remove(inst);
+    }
+    for (const d of this.disposables) d.dispose();
+  }
+}
+
 export class AirportSceneController {
   private readonly container: HTMLElement;
   private readonly renderer: THREE.WebGLRenderer;
@@ -175,6 +472,7 @@ export class AirportSceneController {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly airport: AirportHandle;
+  private readonly fxPool: CrashFxPool;
   public readonly physics: AircraftFlightPhysics;
   private readonly audio = new JetAudioEngine();
   private aircraft: AircraftRig | null = null;
@@ -197,6 +495,8 @@ export class AirportSceneController {
   private lastPrevY = 0;
   private lastPrevZ = 0;
   private isSoftwareGl = false;
+  private shakeIntensity = 0;
+  private fxEmitTimer = 0;
 
   // Live merged keyboard + touch control state
   private readonly keys = new Set<string>();
@@ -267,6 +567,7 @@ export class AirportSceneController {
 
     this.physics = new AircraftFlightPhysics();
     this.airport = buildAirportScene(this.scene, this.isSoftwareGl, maxAniso);
+    this.fxPool = new CrashFxPool(this.scene);
     this.airport.applyTheme(opts.studio);
     this.applyQualityAndResolution();
 
@@ -287,6 +588,7 @@ export class AirportSceneController {
         }
         this.aircraft = rig;
         this.scene.add(rig.root);
+        this.scene.add(rig.detachedRoot);
         this.syncAircraftTransform();
         this.onLoading(false, 100);
       })
@@ -441,6 +743,10 @@ export class AirportSceneController {
 
   public resetToRunway(): void {
     this.physics.resetToRunway();
+    this.aircraft?.resetParts();
+    this.fxPool.clear();
+    this.shakeIntensity = 0;
+    this.fxEmitTimer = 0;
     this.throttleCmd = 0;
     this.touchPatch = {};
     this.userOrbitedOffset = false;
@@ -454,6 +760,10 @@ export class AirportSceneController {
 
   public startFinalApproach(): void {
     this.physics.resetToFinalApproach();
+    this.aircraft?.resetParts();
+    this.fxPool.clear();
+    this.shakeIntensity = 0;
+    this.fxEmitTimer = 0;
     this.throttleCmd = this.physics.controls.throttle;
     this.touchPatch = {};
     this.userOrbitedOffset = false;
@@ -525,6 +835,7 @@ export class AirportSceneController {
       this.simTime,
       this.cameraMode === 'cockpit'
     );
+    this.aircraft.syncDetachedParts(p.detachedParts, p.fireIntensity, p.noseCrushFrac);
   }
 
   private positionChaseCamera(snap: boolean): void {
@@ -607,16 +918,64 @@ export class AirportSceneController {
 
     this.applyInputs(dt);
     this.physics.step(dt);
-    if (this.physics.touchdownEvent) {
-      this.audio.playTouchdown(this.physics.lastTouchdownIntensity);
+
+    const events = this.physics.consumeCrashEvents();
+    let playedExplosion = false;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      this.fxPool.spawnEvent(ev);
+      if (ev.kind === 'explosion') {
+        this.shakeIntensity = Math.min(2.4, Math.max(this.shakeIntensity, ev.intensity * 1.45));
+        if (!playedExplosion) {
+          playedExplosion = true;
+          this.audio.playExplosion(ev.intensity);
+        }
+      }
     }
+
+    if (this.physics.touchdownEvent && !playedExplosion) {
+      this.audio.playTouchdown(this.physics.lastTouchdownIntensity);
+      this.shakeIntensity = Math.max(this.shakeIntensity, Math.min(0.65, this.physics.lastTouchdownIntensity * 0.35));
+    }
+
+    if (this.physics.engineFire) {
+      this.fxEmitTimer += dt;
+      if (this.fxEmitTimer >= 0.085) {
+        this.fxEmitTimer = 0;
+        this.fxPool.emitPlume(this.physics.x, Math.max(1.2, this.physics.y + 0.8), this.physics.z, this.physics.fireIntensity);
+        for (const dp of this.physics.detachedParts) {
+          if (dp.active && (dp.id === 'engineL' || dp.id === 'engineR')) {
+            this.fxPool.emitPlume(dp.x, Math.max(0.8, dp.y + 0.4), dp.z, 0.72);
+          }
+        }
+      }
+    }
+
+    this.fxPool.update(dt);
     this.audio.update(this.physics.n1, this.physics.airspeedMs, this.physics.stallWarning, dt);
 
     this.syncAircraftTransform();
     this.airport.update(this.simTime, this.physics.x, this.physics.y, this.physics.z);
     this.updateCamera();
 
-    this.renderer.render(this.scene, this.camera);
+    // Non-drifting camera shake around render() so OrbitControls target never shifts permanently
+    if (this.shakeIntensity > 0.01) {
+      const cx = this.camera.position.x;
+      const cy = this.camera.position.y;
+      const cz = this.camera.position.z;
+      const s = this.shakeIntensity;
+      this.camera.position.set(
+        cx + (Math.random() - 0.5) * s * 1.8,
+        cy + (Math.random() - 0.5) * s * 1.4,
+        cz + (Math.random() - 0.5) * s * 1.8
+      );
+      this.renderer.render(this.scene, this.camera);
+      this.camera.position.set(cx, cy, cz);
+      this.shakeIntensity *= Math.exp(-3.4 * dt);
+    } else {
+      this.shakeIntensity = 0;
+      this.renderer.render(this.scene, this.camera);
+    }
 
     if (now - this.lastEmitMs > 66) {
       this.lastEmitMs = now;
@@ -633,6 +992,7 @@ export class AirportSceneController {
     this.resizeObserver.disconnect();
     this.controls.dispose();
     this.audio.dispose();
+    this.fxPool.dispose();
     this.aircraft?.dispose();
     this.airport.dispose();
     this.renderer.dispose();

@@ -82,6 +82,9 @@ export interface FlightTelemetry {
   stalled: boolean;
   crashed: boolean;
   crashReason: string;
+  detachedCount: number;
+  engineFire: boolean;
+  fireIntensity: number;
   touchdownFpm: number | null;
   touchdownG: number;
   runwayOffsetM: number;
@@ -90,6 +93,313 @@ export interface FlightTelemetry {
   worldY: number;
   worldZ: number;
   onRunway: boolean;
+}
+
+export type BreakupPartId =
+  | 'wingL'
+  | 'wingR'
+  | 'engineL'
+  | 'engineR'
+  | 'tailL'
+  | 'tailR'
+  | 'fin'
+  | 'gearNose'
+  | 'gearMainL'
+  | 'gearMainR';
+
+export const ALL_BREAKUP_PARTS: readonly BreakupPartId[] = [
+  'wingL',
+  'wingR',
+  'engineL',
+  'engineR',
+  'tailL',
+  'tailR',
+  'fin',
+  'gearNose',
+  'gearMainL',
+  'gearMainR',
+];
+
+export const PART_SPECS: Record<
+  BreakupPartId,
+  { px: number; py: number; pz: number; massKg: number; radiusM: number; drag: number }
+> = {
+  wingL: { px: 9.2, py: 0.0, pz: -2.2, massKg: 4200, radiusM: 1.35, drag: 0.016 },
+  wingR: { px: -9.2, py: 0.0, pz: -2.2, massKg: 4200, radiusM: 1.35, drag: 0.016 },
+  engineL: { px: 5.64, py: -2.05, pz: 2.0, massKg: 2400, radiusM: 1.25, drag: 0.008 },
+  engineR: { px: -5.64, py: -2.05, pz: 2.0, massKg: 2400, radiusM: 1.25, drag: 0.008 },
+  tailL: { px: 3.5, py: 1.3, pz: -19.8, massKg: 650, radiusM: 0.72, drag: 0.02 },
+  tailR: { px: -3.5, py: 1.3, pz: -19.8, massKg: 650, radiusM: 0.72, drag: 0.02 },
+  fin: { px: 0.0, py: 4.9, pz: -19.6, massKg: 750, radiusM: 0.9, drag: 0.022 },
+  gearNose: { px: 0.0, py: -3.0, pz: 10.8, massKg: 480, radiusM: 0.65, drag: 0.01 },
+  gearMainL: { px: 3.88, py: -2.8, pz: -1.5, massKg: 1100, radiusM: 0.78, drag: 0.01 },
+  gearMainR: { px: -3.88, py: -2.8, pz: -1.5, massKg: 1100, radiusM: 0.78, drag: 0.01 },
+};
+
+export interface DetachedPartState {
+  id: BreakupPartId;
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  pitch: number;
+  yaw: number;
+  roll: number;
+  wx: number;
+  wy: number;
+  wz: number;
+  onGround: boolean;
+  settled: boolean;
+}
+
+export interface CrashBurstEvent {
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  intensity: number;
+  kind: 'explosion' | 'spark' | 'scrape' | 'debris';
+}
+
+export interface AirportBoxCollider {
+  id: string;
+  kind: 'building' | 'bridge' | 'hangar';
+  cx: number;
+  cy: number;
+  cz: number;
+  sx: number;
+  sy: number;
+  sz: number;
+}
+
+export interface AirportCylCollider {
+  id: string;
+  kind: 'tower' | 'pole';
+  x: number;
+  z: number;
+  yMin: number;
+  yMax: number;
+  rBot: number;
+  rTop: number;
+}
+
+export interface AirportHillCollider {
+  id: string;
+  cx: number;
+  cz: number;
+  baseY: number;
+  height: number;
+  radius: number;
+  radiusZ: number;
+  rotY: number;
+  cosR: number;
+  sinR: number;
+  colorHex: string;
+}
+
+export interface AirportCollisionHit {
+  hit: boolean;
+  pen: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  kind: 'ground' | 'building' | 'bridge' | 'hangar' | 'tower' | 'pole' | 'hill';
+  id: string;
+}
+
+/** Single source of truth for Airport visual landmarks AND aircraft/debris collision hitboxes. */
+export const AIRPORT_BOX_COLLIDERS: readonly AirportBoxCollider[] = [
+  { id: 'terminal-base', kind: 'building', cx: 240, cy: 8, cz: 720, sx: 58, sy: 16, sz: 220 },
+  { id: 'terminal-roof', kind: 'building', cx: 236, cy: 17.5, cz: 720, sx: 72, sy: 2.6, sz: 240 },
+  { id: 'jetbridge-1', kind: 'bridge', cx: 198, cy: 5.2, cz: 645, sx: 28, sy: 3.6, sz: 3.6 },
+  { id: 'jetbridge-2', kind: 'bridge', cx: 198, cy: 5.2, cz: 720, sx: 28, sy: 3.6, sz: 3.6 },
+  { id: 'jetbridge-3', kind: 'bridge', cx: 198, cy: 5.2, cz: 795, sx: 28, sy: 3.6, sz: 3.6 },
+  { id: 'hangar-1', kind: 'hangar', cx: 215, cy: 10, cz: 310, sx: 66, sy: 20, sz: 74 },
+  { id: 'hangar-2', kind: 'hangar', cx: 215, cy: 10, cz: 415, sx: 66, sy: 20, sz: 74 },
+];
+
+export const AIRPORT_CYL_COLLIDERS: readonly AirportCylCollider[] = [
+  { id: 'atc-shaft', kind: 'tower', x: 220, z: 520, yMin: 0, yMax: 42, rBot: 6.2, rTop: 4.2 },
+  { id: 'atc-cab', kind: 'tower', x: 220, z: 520, yMin: 41.75, yMax: 49.25, rBot: 6.8, rTop: 9.5 },
+  { id: 'atc-roof', kind: 'tower', x: 220, z: 520, yMin: 49.1, yMax: 50.9, rBot: 10.2, rTop: 10.8 },
+  { id: 'atc-mast', kind: 'tower', x: 220, z: 520, yMin: 50.5, yMax: 61.5, rBot: 0.55, rTop: 0.35 },
+  { id: 'windsock-pole', kind: 'pole', x: -48, z: 15, yMin: 0, yMax: 9.0, rBot: 0.35, rTop: 0.28 },
+];
+
+export const AIRPORT_HILLS: readonly AirportHillCollider[] = Array.from({ length: 32 }, (_, i) => {
+  const ang = (i / 32) * Math.PI * 2;
+  const dist = 2600 + (i % 4) * 380;
+  const height = 110 + ((i * 73) % 240);
+  const radius = 420 + ((i * 119) % 340);
+  const radiusZ = radius * 0.9;
+  const rotY = i * 0.7;
+  return {
+    id: `hill-${i}`,
+    cx: Math.cos(ang) * dist,
+    cz: 1050 + Math.sin(ang) * dist,
+    // Matches ConeGeometry(1,1,6) centered at y = h*0.45 - 8 scaled by h
+    baseY: height * 0.45 - 8 - height * 0.5,
+    height,
+    radius,
+    radiusZ,
+    rotY,
+    cosR: Math.cos(-rotY),
+    sinR: Math.sin(-rotY),
+    colorHex: i % 3 === 0 ? '#5a6b5f' : '#52606e',
+  };
+});
+
+/** Exact collision query against tarmac, terminal/roof/jet bridges/hangars, ATC tower, windsock pole & 32 horizon cones. */
+export function resolvePointAirportCollision(
+  px: number,
+  py: number,
+  pz: number,
+  out: AirportCollisionHit
+): boolean {
+  out.hit = false;
+  out.pen = 0;
+  out.nx = 0;
+  out.ny = 1;
+  out.nz = 0;
+  out.kind = 'ground';
+  out.id = 'ground';
+
+  // 1. Flat airfield tarmac / grass ground plane
+  if (py < 0) {
+    out.hit = true;
+    out.pen = -py;
+    out.nx = 0;
+    out.ny = 1;
+    out.nz = 0;
+    out.kind = 'ground';
+    out.id = 'ground';
+  }
+
+  // 2. Axis-aligned buildings, terminal roof, jet bridges & hangars
+  if (px > 160 && px < 290 && pz > 250 && pz < 860 && py < 22) {
+    for (let i = 0; i < AIRPORT_BOX_COLLIDERS.length; i++) {
+      const b = AIRPORT_BOX_COLLIDERS[i];
+      const hx = b.sx * 0.5;
+      const hy = b.sy * 0.5;
+      const hz = b.sz * 0.5;
+      const dx = px - b.cx;
+      const dy = py - b.cy;
+      const dz = pz - b.cz;
+      const ox = hx - Math.abs(dx);
+      const oy = hy - Math.abs(dy);
+      const oz = hz - Math.abs(dz);
+      if (ox > 0 && oy > 0 && oz > 0) {
+        let pen = ox;
+        let nx = dx >= 0 ? 1 : -1;
+        let ny = 0;
+        let nz = 0;
+        if (oy < pen) {
+          pen = oy;
+          nx = 0;
+          ny = dy >= 0 ? 1 : -1;
+          nz = 0;
+        }
+        if (oz < pen) {
+          pen = oz;
+          nx = 0;
+          ny = 0;
+          nz = dz >= 0 ? 1 : -1;
+        }
+        if (!out.hit || pen > out.pen) {
+          out.hit = true;
+          out.pen = pen;
+          out.nx = nx;
+          out.ny = ny;
+          out.nz = nz;
+          out.kind = b.kind;
+          out.id = b.id;
+        }
+      }
+    }
+  }
+
+  // 3. Tapered cylinder landmarks (ATC tower shaft/cab/roof/mast + windsock pole)
+  if ((px > 205 && px < 235 && pz > 505 && pz < 535 && py < 63) || (px > -50 && px < -46 && pz > 13 && pz < 17 && py < 10)) {
+    for (let i = 0; i < AIRPORT_CYL_COLLIDERS.length; i++) {
+      const c = AIRPORT_CYL_COLLIDERS[i];
+      if (py < c.yMin || py > c.yMax) continue;
+      const t = (py - c.yMin) / Math.max(0.01, c.yMax - c.yMin);
+      const rAtY = c.rBot + (c.rTop - c.rBot) * t;
+      const dx = px - c.x;
+      const dz = pz - c.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < rAtY) {
+        const penSide = rAtY - dist;
+        const penTop = c.yMax - py;
+        const useTop = penTop < penSide * 0.8;
+        const pen = useTop ? penTop : penSide;
+        if (!out.hit || pen > out.pen) {
+          out.hit = true;
+          out.pen = pen;
+          if (useTop) {
+            out.nx = 0;
+            out.ny = 1;
+            out.nz = 0;
+          } else {
+            const inv = dist > 1e-4 ? 1 / dist : 1;
+            out.nx = dist > 1e-4 ? dx * inv : 1;
+            out.ny = 0;
+            out.nz = dist > 1e-4 ? dz * inv : 0;
+          }
+          out.kind = c.kind;
+          out.id = c.id;
+        }
+      }
+    }
+  }
+
+  // 4. 32 elliptical cone horizon mountains (exact match with ConeGeometry instanced matrices!)
+  if (Math.hypot(px, pz - 1050) > 1750) {
+    for (let i = 0; i < AIRPORT_HILLS.length; i++) {
+      const h = AIRPORT_HILLS[i];
+      const wx = px - h.cx;
+      const wz = pz - h.cz;
+      const maxR = h.radius;
+      if (wx > maxR || wx < -maxR || wz > maxR || wz < -maxR) continue;
+      const lx = wx * h.cosR - wz * h.sinR;
+      const lz = wx * h.sinR + wz * h.cosR;
+      const rxN = lx / h.radius;
+      const rzN = lz / h.radiusZ;
+      const rf = Math.hypot(rxN, rzN);
+      if (rf >= 1.0) continue;
+      const surfY = h.baseY + h.height * (1 - rf);
+      if (py < surfY) {
+        const pen = surfY - py;
+        if (!out.hit || pen > out.pen) {
+          out.hit = true;
+          out.pen = pen;
+          // Approximate outward surface normal pointing perpendicular to slope
+          const slopeX = rf > 1e-3 ? (rxN / rf) * (h.height / h.radius) : 0;
+          const slopeZ = rf > 1e-3 ? (rzN / rf) * (h.height / h.radiusZ) : 0;
+          const lnx = slopeX;
+          const lny = 1;
+          const lnz = slopeZ;
+          // Rotate local normal back to world (+rotY)
+          const invLen = 1 / Math.hypot(lnx, lny, lnz);
+          const unx = lnx * invLen;
+          const uny = lny * invLen;
+          const unz = lnz * invLen;
+          out.nx = unx * h.cosR + unz * h.sinR;
+          out.ny = uny;
+          out.nz = -unx * h.sinR + unz * h.cosR;
+          out.kind = 'hill';
+          out.id = h.id;
+        }
+      }
+    }
+  }
+
+  return out.hit;
 }
 
 export const A320_SPEC = {
@@ -117,8 +427,8 @@ export const A320_SPEC = {
   runwayEndZ: 2250,
   runwayHalfWidthM: 22.5,
   spawnZ: 0,
-  /** World boundary (meters from center) so pilot stays inside airfield basin */
-  worldBoundM: 3600,
+  /** World boundary (meters from center) wide enough to reach every horizon mountain cone */
+  worldBoundM: 4800,
   maxAltitudeM: 3200,
 } as const;
 
@@ -188,10 +498,47 @@ export class AircraftFlightPhysics {
   public wasOnGround = true;
   public crashed = false;
   public crashReason = '';
+  public engineFire = false;
+  public fireIntensity = 0;
+  public engineOutL = false;
+  public engineOutR = false;
+  public noseCrushFrac = 0;
+  public crashAge = 0;
+  public readonly brokenParts = new Set<BreakupPartId>();
+  public readonly detachedParts: DetachedPartState[] = ALL_BREAKUP_PARTS.map((id) => ({
+    id,
+    active: false,
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    pitch: 0,
+    yaw: 0,
+    roll: 0,
+    wx: 0,
+    wy: 0,
+    wz: 0,
+    onGround: false,
+    settled: false,
+  }));
   public touchdownFpm: number | null = null;
   public touchdownG = 1.0;
   public touchdownEvent = false; // consumed once per frame by audio/effects
   public lastTouchdownIntensity = 0;
+  private readonly pendingCrashEvents: CrashBurstEvent[] = [];
+  private sparkCooldown = 0;
+  private randSeed = 133791;
+  private readonly hitScratch: AirportCollisionHit = {
+    hit: false,
+    pen: 0,
+    nx: 0,
+    ny: 1,
+    nz: 0,
+    kind: 'ground',
+    id: 'ground',
+  };
 
   public controls: FlightControls = {
     pitch: 0,
@@ -314,6 +661,27 @@ export class AircraftFlightPhysics {
     this.wasOnGround = true;
     this.crashed = false;
     this.crashReason = '';
+    this.engineFire = false;
+    this.fireIntensity = 0;
+    this.engineOutL = false;
+    this.engineOutR = false;
+    this.noseCrushFrac = 0;
+    this.crashAge = 0;
+    this.sparkCooldown = 0;
+    this.randSeed = 133791;
+    this.brokenParts.clear();
+    this.pendingCrashEvents.length = 0;
+    for (const dp of this.detachedParts) {
+      dp.active = false;
+      dp.onGround = false;
+      dp.settled = false;
+      dp.vx = 0;
+      dp.vy = 0;
+      dp.vz = 0;
+      dp.wx = 0;
+      dp.wy = 0;
+      dp.wz = 0;
+    }
     this.touchdownFpm = null;
     this.touchdownG = 1.0;
     this.touchdownEvent = false;
@@ -410,35 +778,466 @@ export class AircraftFlightPhysics {
     };
   }
 
+  public consumeCrashEvents(): CrashBurstEvent[] {
+    if (this.pendingCrashEvents.length === 0) return [];
+    const copy = this.pendingCrashEvents.slice();
+    this.pendingCrashEvents.length = 0;
+    return copy;
+  }
+
+  private nextRand(): number {
+    this.randSeed = (this.randSeed * 1664525 + 1013904223) >>> 0;
+    return this.randSeed / 4294967296;
+  }
+
+  private pushCrashEvent(
+    kind: CrashBurstEvent['kind'],
+    x: number,
+    y: number,
+    z: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    intensity: number
+  ): void {
+    if (this.pendingCrashEvents.length > 24) return;
+    this.pendingCrashEvents.push({ x, y, z, nx, ny, nz, intensity, kind });
+  }
+
+  private detachPart(
+    id: BreakupPartId,
+    nx: number,
+    ny: number,
+    nz: number,
+    impactSpeed: number,
+    extraBoost = 1.0
+  ): void {
+    if (this.brokenParts.has(id)) return;
+    this.brokenParts.add(id);
+
+    if (id === 'engineL') {
+      this.engineOutL = true;
+      this.engineFire = true;
+    } else if (id === 'engineR') {
+      this.engineOutR = true;
+      this.engineFire = true;
+    }
+
+    const dp = this.detachedParts.find((p) => p.id === id);
+    if (!dp) return;
+    const spec = PART_SPECS[id];
+
+    const rxW = spec.px * this.rx + spec.py * this.ux + spec.pz * this.fx;
+    const ryW = spec.px * this.ry + spec.py * this.uy + spec.pz * this.fy;
+    const rzW = spec.px * this.rz + spec.py * this.uz + spec.pz * this.fz;
+
+    const wxW = this.pitchRate * -this.rx + this.yawRate * this.ux + this.rollRate * this.fx;
+    const wyW = this.pitchRate * -this.ry + this.yawRate * this.uy + this.rollRate * this.fy;
+    const wzW = this.pitchRate * -this.rz + this.yawRate * this.uz + this.rollRate * this.fz;
+
+    const sideSign = spec.px > 0.2 ? 1 : spec.px < -0.2 ? -1 : this.nextRand() > 0.5 ? 1 : -1;
+    const spread = clamp(impactSpeed * 0.16, 3.0, 18.0) * extraBoost;
+
+    dp.active = true;
+    dp.settled = false;
+    dp.onGround = false;
+    dp.x = this.x + rxW;
+    dp.y = Math.max(spec.radiusM + 0.2, this.y + ryW);
+    dp.z = this.z + rzW;
+
+    // Inherit linear + rotational velocity plus realistic outward structural shear impulse
+    dp.vx = this.vx + (wyW * rzW - wzW * ryW) + nx * spread * 0.55 + this.rx * sideSign * spread * 0.72 + (this.nextRand() - 0.5) * 4.5;
+    dp.vy = this.vy + (wzW * rxW - wxW * rzW) + Math.max(1.8, ny * spread * 0.65) + this.nextRand() * 5.2;
+    dp.vz = this.vz + (wxW * ryW - wyW * rxW) + nz * spread * 0.55 + (this.nextRand() - 0.5) * 4.5;
+
+    dp.pitch = this.pitch;
+    dp.yaw = this.yaw;
+    dp.roll = this.roll;
+
+    dp.wx = (this.nextRand() - 0.5) * 4.8;
+    dp.wy = (this.nextRand() - 0.5) * 4.2;
+    dp.wz = sideSign * (1.8 + this.nextRand() * 3.4);
+
+    if (id === 'wingL' || id === 'wingR' || id === 'engineL' || id === 'engineR') {
+      this.pushCrashEvent('debris', dp.x, dp.y, dp.z, nx, ny, nz, clamp(impactSpeed / 45, 0.5, 1.5));
+      this.pushCrashEvent('spark', dp.x, dp.y, dp.z, nx, ny, nz, 1.0);
+    }
+  }
+
+  private triggerCrash(
+    reason: string,
+    hitX: number,
+    hitY: number,
+    hitZ: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    impactSpeed: number,
+    kind: AirportCollisionHit['kind']
+  ): void {
+    const firstCrash = !this.crashed;
+    this.crashed = true;
+    if (firstCrash) this.crashReason = reason;
+    this.engineFire = true;
+    this.fireIntensity = Math.max(this.fireIntensity, 0.75);
+    this.touchdownEvent = true;
+    this.lastTouchdownIntensity = clamp(impactSpeed / 25, 0.9, 2.0);
+    this.onGround = kind === 'ground';
+
+    const sev = clamp(impactSpeed / 42, 0.5, 1.6);
+    this.pushCrashEvent('explosion', hitX, hitY, hitZ, nx, ny, nz, sev);
+    this.pushCrashEvent('debris', hitX, hitY, hitZ, nx, ny, nz, sev);
+
+    // Nose/frontal crush proportional to impact alignment with nose +Z
+    const frontalAlign = Math.max(0.25, -(nx * this.fx + ny * this.fy + nz * this.fz));
+    this.noseCrushFrac = clamp(Math.max(this.noseCrushFrac, sev * frontalAlign * 0.78), 0, 1);
+
+    // Detach real 3D landing gear & major airframe structures
+    this.detachPart('gearNose', nx, ny, nz, impactSpeed, 1.1);
+    this.detachPart('gearMainL', nx, ny, nz, impactSpeed, 1.05);
+    this.detachPart('gearMainR', nx, ny, nz, impactSpeed, 1.05);
+
+    if (sev >= 0.52) {
+      this.detachPart('engineL', nx, ny, nz, impactSpeed, 1.0);
+      this.detachPart('engineR', nx, ny, nz, impactSpeed, 1.0);
+    }
+    if (sev >= 0.65 || kind !== 'ground') {
+      const hitLeft = (hitX - this.x) * this.rx + (hitY - this.y) * this.ry + (hitZ - this.z) * this.rz > -1.0;
+      const hitRight = (hitX - this.x) * this.rx + (hitY - this.y) * this.ry + (hitZ - this.z) * this.rz < 1.0;
+      if (hitLeft || sev >= 0.85) this.detachPart('wingL', nx, ny, nz, impactSpeed, 0.92);
+      if (hitRight || sev >= 0.85) this.detachPart('wingR', nx, ny, nz, impactSpeed, 0.92);
+    }
+    if (sev >= 0.72) {
+      this.detachPart('fin', nx, ny, nz, impactSpeed, 0.95);
+    }
+    if (sev >= 0.8) {
+      this.detachPart('tailL', nx, ny, nz, impactSpeed, 0.9);
+      this.detachPart('tailR', nx, ny, nz, impactSpeed, 0.9);
+    }
+
+    // Immediate rigid-body impact deflection so fuselage bounces/tumbles away cleanly (never tunnels!)
+    const vn = this.vx * nx + this.vy * ny + this.vz * nz;
+    if (vn < 0) {
+      const restitution = 0.25;
+      const j = -(1 + restitution) * vn;
+      this.vx += j * nx;
+      this.vy += j * ny;
+      this.vz += j * nz;
+      // Tangent friction scrub
+      const tx = this.vx - (this.vx * nx + this.vy * ny + this.vz * nz) * nx;
+      const ty = this.vy - (this.vx * nx + this.vy * ny + this.vz * nz) * ny;
+      const tz = this.vz - (this.vx * nx + this.vy * ny + this.vz * nz) * nz;
+      this.vx -= tx * 0.24;
+      this.vy -= ty * 0.14;
+      this.vz -= tz * 0.24;
+    }
+    if (kind === 'ground') {
+      this.vy = Math.max(this.vy, Math.min(8.5, 2.2 + sev * 3.8));
+      this.y = Math.max(this.y, 2.15);
+    } else {
+      // Clear obstacle slightly along hit normal
+      this.x += nx * 1.4;
+      this.y += ny * 1.4;
+      this.z += nz * 1.4;
+    }
+
+    // Dramatic crash tumble rates
+    this.pitchRate = clamp(this.pitchRate + (this.nextRand() - 0.35) * 1.45 * sev, -2.4, 2.4);
+    this.rollRate = clamp(this.rollRate + (this.nextRand() - 0.5) * 2.6 * sev, -3.2, 3.2);
+    this.yawRate = clamp(this.yawRate + (this.nextRand() - 0.5) * 1.9 * sev, -2.2, 2.2);
+  }
+
   public step(dt: number): void {
     const clampedDt = clamp(dt, 0.0005, 0.05);
     this.touchdownEvent = false;
-    const substeps = this.onGround || this.y < 14 ? 8 : 4;
+    const spd = Math.hypot(this.vx, this.vy, this.vz);
+    const nearObstacle =
+      (this.x > 135 && this.x < 310 && this.z > 220 && this.z < 880 && this.y < 85) ||
+      Math.hypot(this.x, this.z - 1050) > 1680;
+    const substeps = this.crashed || this.onGround || this.y < 18 || nearObstacle || spd > 42 ? 8 : 4;
     const h = clampedDt / substeps;
     for (let s = 0; s < substeps; s++) {
       this.stepSubstep(h);
     }
+    this.stepDetachedParts(clampedDt);
+  }
+
+  private stepDetachedParts(dt: number): void {
+    const steps = 4;
+    const h = dt / steps;
+    const hit = this.hitScratch;
+
+    for (let i = 0; i < this.detachedParts.length; i++) {
+      const dp = this.detachedParts[i];
+      if (!dp.active || dp.settled) continue;
+      const spec = PART_SPECS[dp.id];
+
+      for (let s = 0; s < steps; s++) {
+        dp.vy -= A320_SPEC.gravity * h;
+        const dragExp = Math.exp(-spec.drag * 8 * h);
+        dp.vx *= dragExp;
+        dp.vz *= dragExp;
+
+        dp.x += dp.vx * h;
+        dp.y += dp.vy * h;
+        dp.z += dp.vz * h;
+
+        dp.pitch += dp.wx * h;
+        dp.yaw += dp.wy * h;
+        dp.roll += dp.wz * h;
+
+        let touched = false;
+        // Check bottom clearance against ground / roof / hill slopes
+        if (resolvePointAirportCollision(dp.x, dp.y - spec.radiusM, dp.z, hit)) {
+          touched = true;
+          dp.x += hit.nx * hit.pen;
+          dp.y += hit.ny * hit.pen;
+          dp.z += hit.nz * hit.pen;
+
+          const vn = dp.vx * hit.nx + dp.vy * hit.ny + dp.vz * hit.nz;
+          if (vn < 0) {
+            const impact = -vn;
+            const e = impact > 3.2 ? 0.28 : 0.0;
+            dp.vx -= (1 + e) * vn * hit.nx;
+            dp.vy -= (1 + e) * vn * hit.ny;
+            dp.vz -= (1 + e) * vn * hit.nz;
+
+            // Ground / slope Coulomb friction
+            const tx = dp.vx - (dp.vx * hit.nx + dp.vy * hit.ny + dp.vz * hit.nz) * hit.nx;
+            const ty = dp.vy - (dp.vx * hit.nx + dp.vy * hit.ny + dp.vz * hit.nz) * hit.ny;
+            const tz = dp.vz - (dp.vx * hit.nx + dp.vy * hit.ny + dp.vz * hit.nz) * hit.nz;
+            const tLen = Math.hypot(tx, ty, tz);
+            if (tLen > 0.01) {
+              const drop = Math.min(tLen, (impact * 0.62 + 6.5 * h));
+              dp.vx -= (tx / tLen) * drop;
+              dp.vy -= (ty / tLen) * drop;
+              dp.vz -= (tz / tLen) * drop;
+            }
+
+            if (impact > 5.5) {
+              dp.wx += (this.nextRand() - 0.5) * 2.2;
+              dp.wy += (this.nextRand() - 0.5) * 1.8;
+              dp.wz += (this.nextRand() - 0.5) * 2.4;
+              this.pushCrashEvent('spark', dp.x, dp.y - spec.radiusM * 0.6, dp.z, hit.nx, hit.ny, hit.nz, clamp(impact / 18, 0.35, 1.1));
+            }
+          }
+          const dampSpin = Math.exp(-3.2 * h);
+          dp.wx *= dampSpin;
+          dp.wy *= dampSpin;
+          dp.wz *= dampSpin;
+        }
+
+        // Check horizontal obstacle bounce (walls, tower, hangars)
+        if (resolvePointAirportCollision(dp.x, dp.y, dp.z, hit) && hit.kind !== 'ground') {
+          touched = true;
+          dp.x += hit.nx * hit.pen;
+          dp.y += hit.ny * hit.pen;
+          dp.z += hit.nz * hit.pen;
+          const vn = dp.vx * hit.nx + dp.vy * hit.ny + dp.vz * hit.nz;
+          if (vn < 0) {
+            dp.vx -= 1.25 * vn * hit.nx;
+            dp.vy -= 1.25 * vn * hit.ny;
+            dp.vz -= 1.25 * vn * hit.nz;
+          }
+        }
+
+        dp.onGround = touched;
+        dp.x = clamp(dp.x, -A320_SPEC.worldBoundM, A320_SPEC.worldBoundM);
+        dp.z = clamp(dp.z, -A320_SPEC.worldBoundM, A320_SPEC.worldBoundM);
+
+        if (touched) {
+          const spd = Math.hypot(dp.vx, dp.vy, dp.vz);
+          const wMag = Math.abs(dp.wx) + Math.abs(dp.wy) + Math.abs(dp.wz);
+          if (spd < 0.45 && wMag < 0.18) {
+            dp.vx = 0;
+            dp.vy = 0;
+            dp.vz = 0;
+            dp.wx = 0;
+            dp.wy = 0;
+            dp.wz = 0;
+            dp.settled = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  private stepWreckage(h: number): void {
+    this.crashAge += h;
+    this.sparkCooldown = Math.max(0, this.sparkCooldown - h);
+    this.n1 = Math.max(0, this.n1 - 0.35 * h);
+    this.fireIntensity = this.engineFire ? clamp(0.82 + 0.18 * Math.sin(this.crashAge * 9.5), 0.5, 1.0) : 0;
+
+    // Gravity + light aero drag on tumbling hull
+    this.vy -= A320_SPEC.gravity * h;
+    const drag = Math.exp(-0.085 * h);
+    this.vx *= drag;
+    this.vz *= drag;
+
+    this.x += this.vx * h;
+    this.y += this.vy * h;
+    this.z += this.vz * h;
+
+    this.pitch = clamp(this.pitch + this.pitchRate * h, -78 * DEG, 78 * DEG);
+    this.roll = clamp(this.roll + this.rollRate * h, -175 * DEG, 175 * DEG);
+    this.yaw += this.yawRate * h;
+    this.updateBasis();
+
+    // Check fuselage & still-attached extremity probes against ground + all shared airport colliders
+    const probes: Array<{ bx: number; by: number; bz: number; nose?: boolean; skip?: BreakupPartId }> = [
+      { bx: 0, by: -0.5, bz: 15.2, nose: true },
+      { bx: 0, by: 0.6, bz: -18.5 },
+      { bx: 0, by: 8.0, bz: -20.0, skip: 'fin' },
+      { bx: 17.5, by: 0.3, bz: -4.2, skip: 'wingL' },
+      { bx: -17.5, by: 0.3, bz: -4.2, skip: 'wingR' },
+      { bx: 5.64, by: -2.05, bz: 2.0, skip: 'engineL' },
+      { bx: -5.64, by: -2.05, bz: 2.0, skip: 'engineR' },
+      { bx: 0, by: -1.85, bz: 0 },
+      { bx: 0, by: -1.85, bz: 6.5 },
+      { bx: 0, by: -1.85, bz: -6.5 },
+    ];
+
+    const hit = this.hitScratch;
+    let touching = false;
+    let deepestPen = 0;
+    let dNx = 0;
+    let dNy = 1;
+    let dNz = 0;
+
+    for (let i = 0; i < probes.length; i++) {
+      const pr = probes[i];
+      if (pr.skip && this.brokenParts.has(pr.skip)) continue;
+
+      const rxW = pr.bx * this.rx + pr.by * this.ux + pr.bz * this.fx;
+      const ryW = pr.bx * this.ry + pr.by * this.uy + pr.bz * this.fy;
+      const rzW = pr.bx * this.rz + pr.by * this.uz + pr.bz * this.fz;
+      const px = this.x + rxW;
+      const py = this.y + ryW;
+      const pz = this.z + rzW;
+
+      if (!resolvePointAirportCollision(px, py, pz, hit)) continue;
+      touching = true;
+      if (hit.pen > deepestPen) {
+        deepestPen = hit.pen;
+        dNx = hit.nx;
+        dNy = hit.ny;
+        dNz = hit.nz;
+      }
+
+      const wxW = this.pitchRate * -this.rx + this.yawRate * this.ux + this.rollRate * this.fx;
+      const wyW = this.pitchRate * -this.ry + this.yawRate * this.uy + this.rollRate * this.fy;
+      const wzW = this.pitchRate * -this.rz + this.yawRate * this.uz + this.rollRate * this.fz;
+
+      const pvx = this.vx + (wyW * rzW - wzW * ryW);
+      const pvy = this.vy + (wzW * rxW - wxW * rzW);
+      const pvz = this.vz + (wxW * ryW - wyW * rxW);
+
+      const vn = pvx * hit.nx + pvy * hit.ny + pvz * hit.nz;
+      if (vn < 0) {
+        const impact = -vn;
+        const e = impact > 4.0 ? 0.22 : 0.0;
+        const jN = -(1 + e) * vn * 0.45;
+        this.vx += jN * hit.nx;
+        this.vy += jN * hit.ny;
+        this.vz += jN * hit.nz;
+
+        // Tangent Coulomb skid friction (realistic tarmac scrape deceleration)
+        const tx = pvx - vn * hit.nx;
+        const ty = pvy - vn * hit.ny;
+        const tz = pvz - vn * hit.nz;
+        const tLen = Math.hypot(tx, ty, tz);
+        if (tLen > 0.05) {
+          const mu = hit.kind === 'ground' ? 0.44 : 0.56;
+          const jT = Math.min(tLen * 0.25, (mu * Math.max(jN, 9.81 * h * 0.6)));
+          this.vx -= (tx / tLen) * jT;
+          this.vy -= (ty / tLen) * jT;
+          this.vz -= (tz / tLen) * jT;
+        }
+
+        // Off-center impact torque kicks realistic tumble pitch/roll/yaw!
+        const torqueScale = 0.0085;
+        const tqx = ryW * hit.nz - rzW * hit.ny;
+        const tqy = rzW * hit.nx - rxW * hit.nz;
+        const tqz = rxW * hit.ny - ryW * hit.nx;
+        const tPitch = -(tqx * this.rx + tqy * this.ry + tqz * this.rz);
+        const tYaw = tqx * this.ux + tqy * this.uy + tqz * this.uz;
+        const tRoll = tqx * this.fx + tqy * this.fy + tqz * this.fz;
+        this.pitchRate = clamp(this.pitchRate + tPitch * impact * torqueScale, -2.5, 2.5);
+        this.yawRate = clamp(this.yawRate + tYaw * impact * torqueScale, -2.0, 2.0);
+        this.rollRate = clamp(this.rollRate + tRoll * impact * torqueScale, -3.2, 3.2);
+
+        if (pr.nose && impact > 6) {
+          this.noseCrushFrac = clamp(this.noseCrushFrac + impact * 0.012, 0, 1);
+        }
+
+        if (pr.skip && impact > 8.5) {
+          this.detachPart(pr.skip, hit.nx, hit.ny, hit.nz, impact + tLen, 0.85);
+        }
+
+        if ((tLen > 6 || impact > 5) && this.sparkCooldown <= 0) {
+          this.sparkCooldown = 0.045;
+          this.pushCrashEvent('spark', px, py + 0.15, pz, hit.nx, hit.ny, hit.nz, clamp((tLen + impact) / 36, 0.35, 1.3));
+        }
+      }
+    }
+
+    if (deepestPen > 0) {
+      this.x += dNx * deepestPen;
+      this.y += dNy * deepestPen;
+      this.z += dNz * deepestPen;
+    }
+
+    // Never sink below flat tarmac belly clearance
+    if (this.y < 1.75) {
+      this.y = 1.75;
+      if (this.vy < 0) this.vy = -this.vy * 0.15;
+      touching = true;
+    }
+
+    this.x = clamp(this.x, -A320_SPEC.worldBoundM, A320_SPEC.worldBoundM);
+    this.z = clamp(this.z, -A320_SPEC.worldBoundM, A320_SPEC.worldBoundM);
+
+    const hSpd = Math.hypot(this.vx, this.vz);
+    if (touching) {
+      this.onGround = true;
+      const damp = Math.exp(-0.92 * h);
+      this.vx *= damp;
+      this.vz *= damp;
+      this.pitchRate *= Math.exp(-3.4 * h);
+      this.rollRate *= Math.exp(-3.2 * h);
+      this.yawRate *= Math.exp(-2.8 * h);
+
+      // Gently settle onto belly when almost stopped
+      if (hSpd < 4.5 && Math.abs(this.vy) < 1.5) {
+        this.pitch *= Math.exp(-2.4 * h);
+        this.roll *= Math.exp(-1.6 * h);
+      }
+      if (hSpd < 0.5 && Math.abs(this.vy) < 0.5) {
+        this.vx = 0;
+        this.vz = 0;
+        this.vy = 0;
+        this.pitchRate = 0;
+        this.rollRate = 0;
+        this.yawRate = 0;
+      }
+    } else {
+      this.onGround = false;
+    }
+
+    this.airspeedMs = Math.hypot(this.vx, this.vy, this.vz);
+    this.gLoad += (1.0 - this.gLoad) * Math.min(1, h * 8);
+    this.updateBasis();
   }
 
   private stepSubstep(h: number): void {
     if (this.crashed) {
-      // Settled wreckage slides cleanly to a stop on tarmac
-      this.vx *= Math.exp(-2.8 * h);
-      this.vz *= Math.exp(-2.8 * h);
-      this.vy = 0;
-      this.x += this.vx * h;
-      this.z += this.vz * h;
-      this.y = Math.max(1.75, this.y);
-      this.pitchRate = 0;
-      this.yawRate = 0;
-      this.rollRate = 0;
-      this.n1 = Math.max(0, this.n1 - 0.35 * h);
-      this.airspeedMs = Math.hypot(this.vx, this.vz);
-      this.updateBasis();
+      this.stepWreckage(h);
       return;
     }
 
     this.updateBasis();
+    this.sparkCooldown = Math.max(0, this.sparkCooldown - h);
 
     const m = A320_SPEC.massKg;
     const g = A320_SPEC.gravity;
@@ -486,6 +1285,13 @@ export class AircraftFlightPhysics {
     this.aoaRad = alpha;
     this.sideslipRad = beta;
 
+    // Structural damage flags affecting flight physics
+    const wingLMiss = this.brokenParts.has('wingL');
+    const wingRMiss = this.brokenParts.has('wingR');
+    const tailMiss = this.brokenParts.has('tailL') || this.brokenParts.has('tailR');
+    const finMiss = this.brokenParts.has('fin');
+    const liftDamageScale = 1 - (wingLMiss ? 0.44 : 0) - (wingRMiss ? 0.44 : 0);
+
     // 4. Aerodynamic Forces (Continuous Sigmoid Pre-/Post-Stall Polar + Ground Effect)
     const flap = FLAP_TABLE[this.controls.flaps];
     const alphaStall = flap.alphaStallDeg * DEG;
@@ -494,8 +1300,8 @@ export class AircraftFlightPhysics {
     const clFlatPlate = 1.9 * Math.sin(alpha) * Math.cos(alpha);
     let CL = (1 - blend) * clLinear + blend * clFlatPlate;
 
-    // Spoilers dump lift strongly on ground for planted braking
-    CL *= 1 - 0.36 * this.spoilerDeploy;
+    // Spoilers dump lift strongly on ground for planted braking; missing wings drop lift heavily!
+    CL *= (1 - 0.36 * this.spoilerDeploy) * Math.max(0.12, liftDamageScale);
 
     // Analytical Wing-in-Ground Effect (McCormick / Phillips)
     const hEff = Math.max(1.2, altAGL + 2.6);
@@ -513,12 +1319,16 @@ export class AircraftFlightPhysics {
       flap.cd0 +
       0.018 * this.gearProgress +
       0.055 * this.spoilerDeploy +
+      (wingLMiss ? 0.16 : 0) +
+      (wingRMiss ? 0.16 : 0) +
+      (this.engineOutL ? 0.03 : 0) +
+      (this.engineOutR ? 0.03 : 0) +
       0.55 * blend * Math.sin(alpha) * Math.sin(alpha);
     const CD = CD0 + CDi;
 
     const liftMag = qDyn * S * CL;
     const dragMag = qDyn * S * CD;
-    const sideAeroMag = -qDyn * S * (0.42 * beta); // lateral fin/fuselage weathercock force
+    const sideAeroMag = -qDyn * S * ((finMiss ? 0.14 : 0.42) * beta); // lateral fin/fuselage weathercock force
 
     // Project lift & drag from wind axes into body axes
     const sinA = Math.sin(alpha);
@@ -527,11 +1337,15 @@ export class AircraftFlightPhysics {
     const faAeroY = liftMag * cosA + dragMag * sinA;
     const faAeroZ = liftMag * sinA - dragMag * cosA;
 
-    // Turbofan thrust (spool N1 curve ~ N1^2.4 for realistic jet feel!)
+    // Turbofan thrust (each engine provides 50%; losing an engine cuts thrust & adds asymmetric yaw!)
     const thrustFrac = Math.max(0, (this.n1 - 0.21) / 0.79);
-    const forwardThrust = A320_SPEC.maxThrustN * Math.pow(thrustFrac, 2.05) * Math.pow(rhoRatio, 0.7);
+    const singleEngThrust = 0.5 * A320_SPEC.maxThrustN * Math.pow(thrustFrac, 2.05) * Math.pow(rhoRatio, 0.7);
+    const engL = this.engineOutL ? 0 : singleEngThrust;
+    const engR = this.engineOutR ? 0 : singleEngThrust;
+    const forwardThrust = engL + engR;
+    const revFactor = (this.engineOutL ? 0 : 0.5) + (this.engineOutR ? 0 : 0.5);
     const reverseThrust =
-      this.reverseLevel * A320_SPEC.maxThrustN * A320_SPEC.reverseThrustRatio * (0.45 + 0.55 * thrustFrac);
+      this.reverseLevel * revFactor * A320_SPEC.maxThrustN * A320_SPEC.reverseThrustRatio * (0.45 + 0.55 * thrustFrac);
     const fThrustZ = forwardThrust - reverseThrust;
 
     // Total non-gravitational body force -> convert to world
@@ -544,44 +1358,47 @@ export class AircraftFlightPhysics {
     let Fz = fbX * this.rz + fbY * this.uz + fbZ * this.fz;
 
     // Total body moments (about CG)
-    let Mx = 0; // Pitch (+ = nose up -> angular accel about -X in right-hand rule!)
-    let My = 0; // Yaw (+ = nose left)
+    let Mx = 0; // Pitch (+ = nose up)
+    let My = (engR - engL) * 5.64; // Asymmetric thrust yaw (+ = nose left when left engine fails!)
     let Mz = 0; // Roll (+ = right wing down)
 
     // 5. Aerodynamic Control Moments & Stability Derivatives
     const qNorm = clamp(V / 68, 0, 1.35);
-    const elevAuthority = qNorm * qNorm; // elevator/aileron/rudder scale naturally with airspeed!
+    const elevAuthority = qNorm * qNorm;
     const pitchCmd = clamp(this.controls.pitch, -1, 1);
     const rollCmd = clamp(this.controls.roll, -1, 1);
     const yawCmd = clamp(this.controls.yaw, -1, 1);
 
-    // Pitch moment: trim stability + static Cm_alpha + damping Cmq + elevator authority
     const cmTrim = this.onGround ? 0 : 0.015;
-    const cmAlpha = -0.62 * alpha;
+    const cmAlpha = (tailMiss ? -0.18 : -0.62) * alpha;
     const cmFlap = this.onGround ? 0 : flap.cmFlap * 0.25;
-    const cmDamp = -16.5 * ((this.pitchRate * c) / Math.max(25, 2 * V));
-    // Extra elevator bite during Vr rotation (>115 kt) so takeoff feels crisp & authentic
+    const cmDamp = (tailMiss ? -5.0 : -16.5) * ((this.pitchRate * c) / Math.max(25, 2 * V));
     const rotBoost = this.onGround && V > 52 ? 1.35 : 1.0;
-    const cmElev = 0.88 * pitchCmd * clamp(elevAuthority * rotBoost, 0.05, 1.15);
+    const cmElev = (tailMiss ? 0.28 : 0.88) * pitchCmd * clamp(elevAuthority * rotBoost, 0.05, 1.15);
     const stallNoseDrop = stallActive ? -0.35 * Math.sign(alpha) : 0;
     const qPitch = Math.max(qDyn, this.onGround ? 0.5 * rho * Math.min(V, 45) ** 2 : qDyn);
-    // Notice sign: in our basis convention, pitchRate = d(pitch)/dt (+ nose up)
     Mx += qPitch * S * c * (cmTrim + cmAlpha + cmFlap + cmDamp + cmElev + stallNoseDrop);
 
-    // Roll moment: dihedral restoring + roll damping Clp + aileron Cl_da
     const clBeta = 0.14 * beta;
     const clDamp = -0.58 * ((this.rollRate * b) / Math.max(25, 2 * V));
     const clAil = 0.28 * rollCmd * clamp(elevAuthority, 0, 1.15);
-    // Subtle Airbus wing-leveler feel when stick centered
-    const rollAutoLevel = !this.onGround && Math.abs(rollCmd) < 0.05 && Math.abs(this.roll) < 0.6 ? -0.18 * this.roll : 0;
-    Mz += qDyn * S * b * (clBeta + clDamp + clAil + rollAutoLevel);
+    // Missing wing violently rolls toward the broken side!
+    const wingLossRoll = (wingLMiss ? -0.58 : 0) + (wingRMiss ? 0.58 : 0);
+    const rollAutoLevel =
+      !this.onGround && !wingLMiss && !wingRMiss && Math.abs(rollCmd) < 0.05 && Math.abs(this.roll) < 0.6
+        ? -0.18 * this.roll
+        : 0;
+    Mz += qDyn * S * b * (clBeta + clDamp + clAil + wingLossRoll + rollAutoLevel);
 
-    // Yaw moment: vertical fin weathercock + yaw damping Cnr + rudder + natural banked-turn coordination
-    const cnBeta = -0.22 * beta;
-    const cnDamp = -0.45 * ((this.yawRate * b) / Math.max(25, 2 * V));
-    const cnRud = 0.24 * yawCmd * clamp(elevAuthority, 0.08, 1.1);
-    const turnCoord = !this.onGround ? -0.42 * Math.sin(this.roll) * clamp(1 - V / 260, 0.35, 1) : 0;
+    const cnBeta = (finMiss ? -0.04 : -0.22) * beta;
+    const cnDamp = (finMiss ? -0.1 : -0.45) * ((this.yawRate * b) / Math.max(25, 2 * V));
+    const cnRud = (finMiss ? 0.04 : 0.24) * yawCmd * clamp(elevAuthority, 0.08, 1.1);
+    const turnCoord = !this.onGround && !finMiss ? -0.42 * Math.sin(this.roll) * clamp(1 - V / 260, 0.35, 1) : 0;
     My += qDyn * S * b * (cnBeta + cnDamp + cnRud) + A320_SPEC.Iyy * (turnCoord - this.yawRate) * 1.4;
+
+    if (this.engineFire) {
+      this.fireIntensity = clamp(0.7 + 0.18 * Math.sin(this.y + this.z * 0.1), 0.5, 1.0);
+    }
 
     // 6. Independent 3-Strut Oleo-Pneumatic Tricycle Landing Gear Suspension
     const maxSteer = V < 15 ? 42 * DEG : V < 45 ? (42 - (V - 15) * 1.1) * DEG : 6 * DEG;
@@ -590,14 +1407,22 @@ export class AircraftFlightPhysics {
 
     let anyGearOnGround = false;
     let totalNormalForce = 0;
+    const gearPartIds: readonly BreakupPartId[] = ['gearNose', 'gearMainL', 'gearMainR'];
 
     if (this.gearProgress > 0.7) {
       for (let i = 0; i < 3; i++) {
         const gs = this.gear[i];
+        if (this.brokenParts.has(gearPartIds[i])) {
+          gs.onGround = false;
+          gs.forceN = 0;
+          gs.compressionM = 0;
+          gs.compressionFrac = 0;
+          gs.compressionVel = 0;
+          continue;
+        }
         const sp = this.strutParams[i];
         const isNose = i === 0;
 
-        // World position of unloaded tire contact patch
         const gx = this.x + gs.bodyX * this.rx + gs.bodyY * this.ux + gs.bodyZ * this.fx;
         const gy = this.y + gs.bodyX * this.ry + gs.bodyY * this.uy + gs.bodyZ * this.fy;
         const gz = this.z + gs.bodyX * this.rz + gs.bodyY * this.uz + gs.bodyZ * this.fz;
@@ -608,11 +1433,9 @@ export class AircraftFlightPhysics {
           anyGearOnGround = true;
           gs.onGround = true;
 
-          // Tire velocity at contact point (v_cg + omega x r)
           const rxW = gx - this.x;
           const ryW = gy - this.y;
           const rzW = gz - this.z;
-          // Angular velocity vector in world frame (approx using basis vectors)
           const wx = this.pitchRate * -this.rx + this.yawRate * this.ux + this.rollRate * this.fx;
           const wy = this.pitchRate * -this.ry + this.yawRate * this.uy + this.rollRate * this.fy;
           const wz = this.pitchRate * -this.rz + this.yawRate * this.uz + this.rollRate * this.fz;
@@ -622,15 +1445,13 @@ export class AircraftFlightPhysics {
           const pvz = this.vz + (wx * ryW - wy * rxW);
 
           const stroke = clamp(pen, 0, gs.maxStroke);
-          const strokeVel = -pvy; // + when compressing downward
+          const strokeVel = -pvy;
 
-          // Real polytropic nitrogen gas-spring force + bottom-out bump stop
           const denom = Math.max(0.14, sp.v0Stroke - stroke);
           const gasRatio = Math.pow(sp.v0Stroke / denom, sp.gamma);
           const fSpring = sp.p0AreaN * Math.max(0, gasRatio - 0.4);
           const fBottomStop = pen > gs.maxStroke ? (pen - gs.maxStroke) * sp.staticLoadN * 18 : 0;
 
-          // Asymmetric hydraulic orifice damping (softer on compression, firmer on rebound!)
           const cLin = strokeVel >= 0 ? sp.cComp : sp.cRebound;
           const fDamp = cLin * strokeVel + sp.cQuad * strokeVel * Math.abs(strokeVel);
           const fNorm = clamp(fSpring + fBottomStop + fDamp, 0, sp.staticLoadN * 8.5);
@@ -641,20 +1462,15 @@ export class AircraftFlightPhysics {
           gs.forceN = fNorm;
           totalNormalForce += fNorm;
 
-          // Apply upward normal force & moment about CG
           Fy += fNorm;
-          // Pitch moment from strut vertical force (nose ahead of CG +Z => pitches nose UP!)
           Mx += fNorm * gs.bodyZ;
-          // Roll moment from strut vertical force (left gear +X => rolls RIGHT wing down!)
           Mz += fNorm * gs.bodyX;
 
-          // Tire longitudinal rolling / braking friction
           const horizFwd = pvx * this.fx + pvz * this.fz;
           const horizLat = pvx * this.rx + pvz * this.rz;
           const muLong = isNose ? 0.016 : this.controls.brakes ? 0.56 : 0.018;
           const fLong = -Math.sign(horizFwd) * Math.min(muLong * fNorm, Math.abs(horizFwd) * (m * 0.45) / Math.max(h, 0.008));
 
-          // Lateral tire cornering stiffness (steered on nose wheel!)
           const steerAngle = isNose ? this.noseSteerRad : 0;
           const sinS = Math.sin(steerAngle);
           const cosS = Math.cos(steerAngle);
@@ -663,15 +1479,10 @@ export class AircraftFlightPhysics {
           const fLatMax = fNorm * (isNose ? 0.92 : 1.05);
           const fLat = clamp(-tireLatVel * cornerK * (fNorm / Math.max(2000, V + 3.5)), -fLatMax, fLatMax);
 
-          const fxTire = fLat * this.rx + fLong * this.fx;
-          const fzTire = fLat * this.rz + fLong * this.fz;
-          Fx += fxTire;
-          Fz += fzTire;
-
-          // Yaw steering torque around Y (+ nose left!)
+          Fx += fLat * this.rx + fLong * this.fx;
+          Fz += fLat * this.rz + fLong * this.fz;
           My += fLat * gs.bodyZ * 0.95 - fLong * gs.bodyX * 0.25;
         } else {
-          // Strut extends smoothly back to zero when airborne
           gs.onGround = false;
           gs.forceN = 0;
           gs.compressionVel = -gs.compressionM * 4.5;
@@ -689,7 +1500,7 @@ export class AircraftFlightPhysics {
       }
     }
 
-    // Touchdown event detection & hard-landing structural check!
+    // Touchdown event detection & hard-landing structural collapse!
     this.wasOnGround = this.onGround;
     this.onGround = anyGearOnGround;
     if (!this.wasOnGround && this.onGround) {
@@ -699,34 +1510,26 @@ export class AircraftFlightPhysics {
       this.touchdownEvent = true;
       this.lastTouchdownIntensity = clamp(sinkMs / 7.5, 0.25, 1.8);
       if (sinkMs > 12.5) {
-        this.crashed = true;
-        this.crashReason = `Hard landing (${Math.abs(this.touchdownFpm)} fpm)`;
-      }
-    }
-
-    // Check belly / wingtip ground strike
-    if (this.y < 1.85 && (this.gearProgress < 0.7 || Math.abs(this.roll) > 38 * DEG || Math.abs(this.pitch) > 28 * DEG)) {
-      this.y = 1.85;
-      if (this.vy < -6.5) {
-        this.crashed = true;
-        this.crashReason = this.gearProgress < 0.7 ? 'Gear-up belly impact' : 'Wing/nose ground strike';
-      } else {
-        this.vy = Math.max(0, -this.vy * 0.15);
-        this.vx *= 0.96;
-        this.vz *= 0.96;
-        this.roll *= Math.exp(-3.0 * h);
+        this.triggerCrash(
+          `Hard landing (${Math.abs(this.touchdownFpm)} fpm)`,
+          this.x,
+          0.6,
+          this.z,
+          0,
+          1,
+          0,
+          Math.max(sinkMs * 2.2, Math.hypot(this.vx, this.vy, this.vz) * 0.55),
+          'ground'
+        );
+        return;
       }
     }
 
     // 7. Integrate linear & angular motion
-    const ax = Fx / m;
-    const ay = Fy / m;
-    const az = Fz / m;
-    this.vx += ax * h;
-    this.vy += ay * h;
-    this.vz += az * h;
+    this.vx += (Fx / m) * h;
+    this.vy += (Fy / m) * h;
+    this.vz += (Fz / m) * h;
 
-    // Live vertical G-load (1.0G in level flight/rest)
     const targetG = clamp((liftMag * Math.cos(this.roll) + totalNormalForce) / (m * g), -2.5, 5.5);
     this.gLoad += (targetG - this.gLoad) * Math.min(1, h * 16);
 
@@ -734,37 +1537,25 @@ export class AircraftFlightPhysics {
     this.y += this.vy * h;
     this.z += this.vz * h;
 
-    // Keep within huge 8 km airfield skybox
-    this.x = clamp(this.x, -A320_SPEC.worldBoundM, A320_SPEC.worldBoundM);
-    this.z = clamp(this.z, -A320_SPEC.worldBoundM, A320_SPEC.worldBoundM);
-    this.y = clamp(this.y, 1.5, A320_SPEC.maxAltitudeM);
+    this.pitchRate = clamp(this.pitchRate + (Mx / A320_SPEC.Ixx) * h, -1.4, 1.4);
+    this.yawRate = clamp(this.yawRate + (My / A320_SPEC.Iyy) * h, -1.3, 1.3);
+    this.rollRate = clamp(this.rollRate + (Mz / A320_SPEC.Izz) * h, -2.2, 2.2);
 
-    this.pitchRate += (Mx / A320_SPEC.Ixx) * h;
-    this.yawRate += (My / A320_SPEC.Iyy) * h;
-    this.rollRate += (Mz / A320_SPEC.Izz) * h;
-
-    // Soft angular damping on ground so aircraft sits rock-steady on its 3 oleo struts
     if (this.onGround) {
       this.pitchRate *= Math.exp(-2.1 * h);
       this.rollRate *= Math.exp(-3.4 * h);
       this.yawRate *= Math.exp(-2.6 * h);
     }
 
-    this.pitchRate = clamp(this.pitchRate, -1.2, 1.2);
-    this.rollRate = clamp(this.rollRate, -1.8, 1.8);
-    this.yawRate = clamp(this.yawRate, -1.1, 1.1);
-
     this.pitch = clamp(this.pitch + this.pitchRate * h, -52 * DEG, 52 * DEG);
     this.roll = clamp(this.roll + this.rollRate * h, -85 * DEG, 85 * DEG);
-    this.yaw = this.yaw + this.yawRate * h;
+    this.yaw += this.yawRate * h;
 
-    // Spin wheels smoothly when rolling on runway
     if (this.onGround) {
       const fwdSpd = this.vx * this.fx + this.vz * this.fz;
       this.wheelSpinRad += (fwdSpd / 0.58) * h;
     }
 
-    // Prevent tail-strike while rotating on ground (>13.5° nose-up)
     if (this.onGround && this.pitch > 13.5 * DEG) {
       this.pitch = 13.5 * DEG;
       this.pitchRate = Math.min(0, this.pitchRate);
@@ -773,6 +1564,147 @@ export class AircraftFlightPhysics {
       this.pitch = -5.5 * DEG;
       this.pitchRate = Math.max(0, this.pitchRate);
     }
+
+    // 8. 8-Point Airframe Collision Probes against Airport Buildings, ATC Tower, Hangars, Poles, Hills & Ground!
+    this.updateBasis();
+    const airframeProbes: Array<{
+      name: string;
+      bx: number;
+      by: number;
+      bz: number;
+      part: BreakupPartId | null;
+    }> = [
+      { name: 'nose', bx: 0, by: -0.5, bz: 16.0, part: null },
+      { name: 'tail', bx: 0, by: 0.9, bz: -19.0, part: null },
+      { name: 'finTop', bx: 0, by: 8.2, bz: -20.5, part: 'fin' },
+      { name: 'wingTipL', bx: 17.8, by: 0.3, bz: -4.3, part: 'wingL' },
+      { name: 'wingTipR', bx: -17.8, by: 0.3, bz: -4.3, part: 'wingR' },
+      { name: 'engineL', bx: 5.64, by: -2.05, bz: 2.0, part: 'engineL' },
+      { name: 'engineR', bx: -5.64, by: -2.05, bz: 2.0, part: 'engineR' },
+      { name: 'belly', bx: 0, by: -2.2, bz: 0, part: null },
+    ];
+
+    const hit = this.hitScratch;
+    const speed = Math.hypot(this.vx, this.vy, this.vz);
+    for (let i = 0; i < airframeProbes.length; i++) {
+      const pr = airframeProbes[i];
+      if (pr.part && this.brokenParts.has(pr.part)) continue;
+
+      const px = this.x + pr.bx * this.rx + pr.by * this.ux + pr.bz * this.fx;
+      const py = this.y + pr.bx * this.ry + pr.by * this.uy + pr.bz * this.fy;
+      const pz = this.z + pr.bx * this.rz + pr.by * this.uz + pr.bz * this.fz;
+
+      if (!resolvePointAirportCollision(px, py, pz, hit)) continue;
+
+      // Ignore benign ground contact for tail during normal <=13.5° runway rotation
+      if (hit.kind === 'ground' && pr.name === 'tail' && this.onGround && this.pitch <= 13.8 * DEG) {
+        continue;
+      }
+
+      const vn = -(this.vx * hit.nx + this.vy * hit.ny + this.vz * hit.nz);
+      const label = hit.kind === 'hill' ? 'Mountain terrain' : hit.kind === 'tower' ? 'ATC Tower' : hit.kind === 'hangar' ? 'Hangar' : hit.kind === 'building' ? 'Terminal' : hit.kind === 'bridge' ? 'Jet Bridge' : hit.kind === 'pole' ? 'Windsock pole' : 'Ground';
+
+      if (hit.kind !== 'ground') {
+        if (pr.part === 'wingL' || pr.part === 'wingR') {
+          this.detachPart(pr.part, hit.nx, hit.ny, hit.nz, Math.max(speed, 24), 1.0);
+          this.rollRate += pr.part === 'wingL' ? -1.4 : 1.4;
+          this.yawRate += pr.part === 'wingL' ? 0.9 : -0.9;
+          this.pushCrashEvent('explosion', px, py, pz, hit.nx, hit.ny, hit.nz, 0.85);
+          if (vn > 18 || speed > 48) {
+            this.triggerCrash(`${label} wing strike`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, vn), hit.kind);
+            return;
+          }
+          continue;
+        }
+        if (pr.part === 'engineL' || pr.part === 'engineR') {
+          this.detachPart(pr.part, hit.nx, hit.ny, hit.nz, Math.max(speed, 22), 1.05);
+          this.pushCrashEvent('explosion', px, py, pz, hit.nx, hit.ny, hit.nz, 0.9);
+          if (vn > 16 || speed > 44) {
+            this.triggerCrash(`${label} engine impact`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, vn), hit.kind);
+            return;
+          }
+          continue;
+        }
+        if (pr.part === 'fin') {
+          this.detachPart('fin', hit.nx, hit.ny, hit.nz, Math.max(speed, 20), 1.0);
+          if (vn > 16) {
+            this.triggerCrash(`${label} tail impact`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, vn), hit.kind);
+            return;
+          }
+          continue;
+        }
+        // Frontal / belly / tail collision against building, tower, hangar, jet bridge or mountain!
+        if (vn > 4.5 || speed > 10) {
+          this.triggerCrash(`${label} collision`, px, py, pz, hit.nx, hit.ny, hit.nz, Math.max(speed, 18), hit.kind);
+          return;
+        }
+        // Low-speed taxi bump pushes gently back off the wall
+        this.x += hit.nx * hit.pen;
+        this.z += hit.nz * hit.pen;
+        if (vn > 0) {
+          this.vx += hit.nx * vn * 1.15;
+          this.vz += hit.nz * vn * 1.15;
+        }
+        continue;
+      }
+
+      // Ground strikes (gear-up belly slam, wingtip scrape, engine scrape, tailstrike)
+      if (pr.name === 'belly' && (this.gearProgress < 0.7 || Math.abs(this.roll) > 35 * DEG || Math.abs(this.pitch) > 25 * DEG)) {
+        if (vn > 6.5) {
+          this.triggerCrash(
+            this.gearProgress < 0.7 ? 'Gear-up belly impact' : 'Belly ground impact',
+            px,
+            0.4,
+            pz,
+            0,
+            1,
+            0,
+            Math.max(speed * 0.65, vn * 2.4),
+            'ground'
+          );
+          return;
+        }
+        this.y += hit.pen;
+        if (this.vy < 0) this.vy = -this.vy * 0.14;
+        this.vx *= 0.96;
+        this.vz *= 0.96;
+        if (speed > 8 && this.sparkCooldown <= 0) {
+          this.sparkCooldown = 0.05;
+          this.pushCrashEvent('spark', px, 0.15, pz, 0, 1, 0, 0.7);
+        }
+      } else if ((pr.part === 'wingL' || pr.part === 'wingR') && speed > 18) {
+        this.detachPart(pr.part, 0, 1, 0, speed * 0.65, 0.9);
+        this.rollRate += pr.part === 'wingL' ? -1.1 : 1.1;
+        this.pushCrashEvent('spark', px, 0.2, pz, 0, 1, 0, 1.0);
+        if (vn > 11 || Math.abs(this.roll) > 52 * DEG) {
+          this.triggerCrash('Wing ground strike', px, 0.3, pz, 0, 1, 0, Math.max(speed * 0.7, vn * 2.2), 'ground');
+          return;
+        }
+      } else if ((pr.part === 'engineL' || pr.part === 'engineR') && speed > 22) {
+        this.detachPart(pr.part, 0, 1, 0, speed * 0.65, 0.9);
+        this.pushCrashEvent('explosion', px, 0.4, pz, 0, 1, 0, 0.75);
+        if (vn > 10) {
+          this.triggerCrash('Engine pod strike', px, 0.4, pz, 0, 1, 0, Math.max(speed * 0.7, vn * 2.2), 'ground');
+          return;
+        }
+      } else if (pr.name === 'nose' && vn > 7.5) {
+        this.triggerCrash('Nose-first impact', px, 0.5, pz, 0, 1, 0, Math.max(speed * 0.85, vn * 2.6), 'ground');
+        return;
+      } else if (pr.name === 'tail' && vn > 5.5) {
+        this.detachPart('tailL', 0, 1, 0, speed * 0.5, 0.8);
+        this.detachPart('tailR', 0, 1, 0, speed * 0.5, 0.8);
+        this.pushCrashEvent('spark', px, 0.25, pz, 0, 1, 0, 0.95);
+        if (vn > 11) {
+          this.triggerCrash('Severe tailstrike', px, 0.4, pz, 0, 1, 0, Math.max(speed * 0.7, vn * 2.0), 'ground');
+          return;
+        }
+      }
+    }
+
+    // Keep within 9.6 km airfield basin (past all horizon mountain cones!)
+    this.x = clamp(this.x, -A320_SPEC.worldBoundM, A320_SPEC.worldBoundM);
+    this.z = clamp(this.z, -A320_SPEC.worldBoundM, A320_SPEC.worldBoundM);
+    this.y = clamp(this.y, 1.5, A320_SPEC.maxAltitudeM);
   }
 
   public getTelemetry(): FlightTelemetry {
@@ -810,6 +1742,9 @@ export class AircraftFlightPhysics {
       stalled: this.stalled,
       crashed: this.crashed,
       crashReason: this.crashReason,
+      detachedCount: this.brokenParts.size,
+      engineFire: this.engineFire,
+      fireIntensity: this.fireIntensity,
       touchdownFpm: this.touchdownFpm,
       touchdownG: this.touchdownG,
       runwayOffsetM: this.x,

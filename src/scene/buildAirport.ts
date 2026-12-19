@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { A320_SPEC } from './flightPhysics';
+import {
+  A320_SPEC,
+  AIRPORT_BOX_COLLIDERS,
+  AIRPORT_CYL_COLLIDERS,
+  AIRPORT_HILLS,
+} from './flightPhysics';
 import { StudioId, getStudioTheme } from './carConfig';
 
 export interface AirportHandle {
@@ -208,9 +213,10 @@ export function buildAirportScene(
   group.add(sunLight);
   group.add(sunLight.target);
 
-  // 2. Grass Airfield Ground (8 km x 8 km, 1 draw call!)
+  // 2. Grass Airfield Ground (10.8 km x 10.8 km, 1 draw call!)
   const grassTex = createGrassTexture(maxAniso);
-  const grassGeo = new THREE.PlaneGeometry(8200, 8200);
+  grassTex.repeat.set(118, 118);
+  const grassGeo = new THREE.PlaneGeometry(10800, 10800);
   const grassMat = new THREE.MeshStandardMaterial({
     map: grassTex,
     roughness: 0.96,
@@ -309,66 +315,78 @@ export function buildAirportScene(
   const hangarRoofMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.62, metalness: 0.35 });
   disposables.push(concreteMat, steelMat, glassMat, hangarRoofMat);
 
-  // Modern Terminal Building
-  const termBaseGeo = new THREE.BoxGeometry(58, 16, 220);
-  const termGlassGeo = new THREE.BoxGeometry(60, 8, 212);
-  const termRoofGeo = new THREE.BoxGeometry(72, 2.6, 240);
+  // Modern Terminal Building, Jet Bridges, ATC Tower & Hangars driven 1:1 by shared physics colliders
+  const byBoxId = new Map(AIRPORT_BOX_COLLIDERS.map((b) => [b.id, b]));
+  const byCylId = new Map(AIRPORT_CYL_COLLIDERS.map((c) => [c.id, c]));
+
+  const termBaseSpec = byBoxId.get('terminal-base')!;
+  const termRoofSpec = byBoxId.get('terminal-roof')!;
+  const termBaseGeo = new THREE.BoxGeometry(termBaseSpec.sx, termBaseSpec.sy, termBaseSpec.sz);
+  const termGlassGeo = new THREE.BoxGeometry(termBaseSpec.sx + 2, 8, termBaseSpec.sz - 8);
+  const termRoofGeo = new THREE.BoxGeometry(termRoofSpec.sx, termRoofSpec.sy, termRoofSpec.sz);
   const termBase = new THREE.Mesh(termBaseGeo, concreteMat);
-  termBase.position.set(240, 8, 720);
+  termBase.position.set(termBaseSpec.cx, termBaseSpec.cy, termBaseSpec.cz);
   termBase.castShadow = true;
   termBase.receiveShadow = true;
   const termGlass = new THREE.Mesh(termGlassGeo, glassMat);
-  termGlass.position.set(239, 9.5, 720);
+  termGlass.position.set(termBaseSpec.cx - 1, termBaseSpec.cy + 1.5, termBaseSpec.cz);
   const termRoof = new THREE.Mesh(termRoofGeo, steelMat);
-  termRoof.position.set(236, 17.5, 720);
+  termRoof.position.set(termRoofSpec.cx, termRoofSpec.cy, termRoofSpec.cz);
   termRoof.castShadow = true;
   group.add(termBase, termGlass, termRoof);
   disposables.push(termBaseGeo, termGlassGeo, termRoofGeo);
 
   // 3 Jet Bridges protruding onto Apron
-  const jbGeo = new THREE.BoxGeometry(28, 3.6, 3.6);
-  disposables.push(jbGeo);
-  for (const jz of [645, 720, 795]) {
+  for (const box of AIRPORT_BOX_COLLIDERS) {
+    if (box.kind !== 'bridge') continue;
+    const jbGeo = new THREE.BoxGeometry(box.sx, box.sy, box.sz);
     const jb = new THREE.Mesh(jbGeo, concreteMat);
-    jb.position.set(198, 5.2, jz);
+    jb.position.set(box.cx, box.cy, box.cz);
     jb.castShadow = true;
     group.add(jb);
+    disposables.push(jbGeo);
   }
 
   // Air Traffic Control (ATC) Tower (52 m tall!)
-  const towerShaftGeo = new THREE.CylinderGeometry(4.2, 6.2, 42, 8);
-  const towerCabGeo = new THREE.CylinderGeometry(9.5, 6.8, 7.5, 8);
-  const towerRoofGeo = new THREE.CylinderGeometry(10.8, 10.2, 1.8, 8);
-  const mastGeo = new THREE.CylinderGeometry(0.35, 0.55, 11, 6);
+  const shaftSpec = byCylId.get('atc-shaft')!;
+  const cabSpec = byCylId.get('atc-cab')!;
+  const roofSpec = byCylId.get('atc-roof')!;
+  const mastSpec = byCylId.get('atc-mast')!;
+  const towerShaftGeo = new THREE.CylinderGeometry(shaftSpec.rTop, shaftSpec.rBot, shaftSpec.yMax - shaftSpec.yMin, 8);
+  const towerCabGeo = new THREE.CylinderGeometry(cabSpec.rTop, cabSpec.rBot, cabSpec.yMax - cabSpec.yMin, 8);
+  const towerRoofGeo = new THREE.CylinderGeometry(roofSpec.rTop, roofSpec.rBot, roofSpec.yMax - roofSpec.yMin, 8);
+  const mastGeo = new THREE.CylinderGeometry(mastSpec.rTop, mastSpec.rBot, mastSpec.yMax - mastSpec.yMin, 6);
   const beaconGeo = new THREE.SphereGeometry(0.9, 8, 8);
   const beaconMat = new THREE.MeshBasicMaterial({ color: '#ff1e2e' });
 
   const towerShaft = new THREE.Mesh(towerShaftGeo, concreteMat);
-  towerShaft.position.set(220, 21, 520);
+  towerShaft.position.set(shaftSpec.x, 0.5 * (shaftSpec.yMin + shaftSpec.yMax), shaftSpec.z);
   towerShaft.castShadow = true;
   const towerCab = new THREE.Mesh(towerCabGeo, glassMat);
-  towerCab.position.set(220, 45.5, 520);
+  towerCab.position.set(cabSpec.x, 0.5 * (cabSpec.yMin + cabSpec.yMax), cabSpec.z);
   const towerRoof = new THREE.Mesh(towerRoofGeo, steelMat);
-  towerRoof.position.set(220, 50.0, 520);
+  towerRoof.position.set(roofSpec.x, 0.5 * (roofSpec.yMin + roofSpec.yMax), roofSpec.z);
   const mast = new THREE.Mesh(mastGeo, steelMat);
-  mast.position.set(220, 56, 520);
+  mast.position.set(mastSpec.x, 0.5 * (mastSpec.yMin + mastSpec.yMax), mastSpec.z);
   const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
-  beaconMesh.position.set(220, 61.5, 520);
+  beaconMesh.position.set(mastSpec.x, mastSpec.yMax, mastSpec.z);
   group.add(towerShaft, towerCab, towerRoof, mast, beaconMesh);
   disposables.push(towerShaftGeo, towerCabGeo, towerRoofGeo, mastGeo, beaconGeo, beaconMat);
 
   // Two large Maintenance Hangars
-  const hangarGeo = new THREE.BoxGeometry(66, 20, 74);
   const hangarDoorGeo = new THREE.BoxGeometry(1.5, 14, 54);
-  disposables.push(hangarGeo, hangarDoorGeo);
-  for (const hz of [310, 415]) {
+  disposables.push(hangarDoorGeo);
+  for (const box of AIRPORT_BOX_COLLIDERS) {
+    if (box.kind !== 'hangar') continue;
+    const hangarGeo = new THREE.BoxGeometry(box.sx, box.sy, box.sz);
     const h = new THREE.Mesh(hangarGeo, hangarRoofMat);
-    h.position.set(215, 10, hz);
+    h.position.set(box.cx, box.cy, box.cz);
     h.castShadow = true;
     h.receiveShadow = true;
     const door = new THREE.Mesh(hangarDoorGeo, steelMat);
-    door.position.set(181.5, 7, hz);
+    door.position.set(box.cx - box.sx * 0.5 - 0.5, 7, box.cz);
     group.add(h, door);
+    disposables.push(hangarGeo);
   }
 
   // 6. Instanced Runway Edge Lights, Green Threshold Lights, Red End Lights & Approach ALS (JUST 1 DRAW CALL!)
@@ -440,11 +458,13 @@ export function buildAirportScene(
   }
   disposables.push(papiGeo, papiWhiteMat, papiRedMat);
 
-  // 8. Animated Windsock near Threshold 36
-  const sockPoleGeo = new THREE.CylinderGeometry(0.14, 0.18, 9, 6);
+  // 8. Animated Windsock near Threshold 36 (driven by shared collider)
+  const sockSpec = byCylId.get('windsock-pole')!;
+  const sockH = sockSpec.yMax - sockSpec.yMin;
+  const sockPoleGeo = new THREE.CylinderGeometry(0.14, 0.18, sockH, 6);
   const sockPoleMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.5 });
   const sockPole = new THREE.Mesh(sockPoleGeo, sockPoleMat);
-  sockPole.position.set(-48, 4.5, 15);
+  sockPole.position.set(sockSpec.x, 0.5 * (sockSpec.yMin + sockSpec.yMax), sockSpec.z);
   const sockConeGeo = new THREE.ConeGeometry(0.95, 5.2, 8, 1, true);
   sockConeGeo.rotateZ(Math.PI / 2);
   sockConeGeo.translate(2.6, 0, 0);
@@ -454,26 +474,22 @@ export function buildAirportScene(
     side: THREE.DoubleSide,
   });
   const windsockCone = new THREE.Mesh(sockConeGeo, sockConeMat);
-  windsockCone.position.set(-48, 8.8, 15);
+  windsockCone.position.set(sockSpec.x, sockSpec.yMax - 0.2, sockSpec.z);
   group.add(sockPole, windsockCone);
   disposables.push(sockPoleGeo, sockPoleMat, sockConeGeo, sockConeMat);
 
-  // 9. Instanced Distant Low-Poly Horizon Hills / Mountains Ring (1 draw call for great flight parallax!)
+  // 9. Instanced Distant Low-Poly Horizon Hills / Mountains Ring (1 draw call, exact match with AIRPORT_HILLS!)
   const hillGeo = new THREE.ConeGeometry(1, 1, 6);
   const hillMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.95, metalness: 0 });
-  const hillCount = 32;
-  const hills = new THREE.InstancedMesh(hillGeo, hillMat, hillCount);
-  for (let i = 0; i < hillCount; i++) {
-    const ang = (i / hillCount) * Math.PI * 2;
-    const dist = 2600 + (i % 4) * 380;
-    const h = 110 + ((i * 73) % 240);
-    const r = 420 + ((i * 119) % 340);
-    dummy.position.set(Math.cos(ang) * dist, h * 0.45 - 8, 1050 + Math.sin(ang) * dist);
-    dummy.scale.set(r, h, r * 0.9);
-    dummy.rotation.set(0, i * 0.7, 0);
+  const hills = new THREE.InstancedMesh(hillGeo, hillMat, AIRPORT_HILLS.length);
+  for (let i = 0; i < AIRPORT_HILLS.length; i++) {
+    const h = AIRPORT_HILLS[i];
+    dummy.position.set(h.cx, h.baseY + h.height * 0.5, h.cz);
+    dummy.scale.set(h.radius, h.height, h.radiusZ);
+    dummy.rotation.set(0, h.rotY, 0);
     dummy.updateMatrix();
     hills.setMatrixAt(i, dummy.matrix);
-    hills.setColorAt(i, i % 3 === 0 ? new THREE.Color('#5a6b5f') : new THREE.Color('#52606e'));
+    hills.setColorAt(i, new THREE.Color(h.colorHex));
   }
   hills.instanceMatrix.needsUpdate = true;
   if (hills.instanceColor) hills.instanceColor.needsUpdate = true;
