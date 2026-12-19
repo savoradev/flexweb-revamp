@@ -560,12 +560,17 @@ export class CarMeshDeformer {
       }
 
       // Start detached part at its EXACT live crumpled world position & orientation (ZERO teleport pop!)
+      // Keep detached front parts visibly in front of solid barrier wall face so they never vanish inside concrete
+      const spawnCz =
+        !physics.enableWorldObstacles && physics.impactType === 'full'
+          ? Math.min(cz, GRID_MAP_SPEC.wallFrontZ - Math.min(0.32, maxAbsZ * 0.72))
+          : cz;
       const detState: DetachedPartState = {
         active: true,
         version: 1,
         cx,
-        cy,
-        cz,
+        cy: Math.max(0.08, cy),
+        cz: spawnCz,
         vx: ev.vx,
         vy: ev.vy,
         vz: ev.vz,
@@ -592,6 +597,7 @@ export class CarMeshDeformer {
   public stepDetachedParts(dt: number, physics?: SoftBodyCarPhysics): boolean {
     if (this.detachedStates.size === 0) return false;
     const impactType = physics?.impactType ?? 'full';
+    const isFreeDriveWorld = physics?.enableWorldObstacles === true;
     const backstopOff =
       impactType === 'ramp'
         ? OBSTACLE_SPEC.ramp.backstopOffset
@@ -610,7 +616,8 @@ export class CarMeshDeformer {
                     : impactType === 'full'
                       ? 0
                       : 4.5;
-    const wallZ = GRID_MAP_SPEC.wallFrontZ + backstopOff - 0.08;
+    // Never clamp detached parts to the isolated barrier wallZ when driving in the open Free-Drive proving ground!
+    const wallZ = isFreeDriveWorld ? 1e6 : GRID_MAP_SPEC.wallFrontZ + backstopOff;
     let anyMoving = false;
     const clampedDt = Math.min(0.04, Math.max(0.0005, dt));
     const airDrag = Math.exp(-0.55 * clampedDt);
@@ -636,9 +643,10 @@ export class CarMeshDeformer {
       st.cy += st.vy * clampedDt;
       st.cz += st.vz * clampedDt;
 
-      // Barrier wall bounce so detached bumpers/grilles bounce back off the concrete wall!
-      if (st.cz > wallZ) {
-        st.cz = wallZ;
+      // Barrier wall bounce so detached bumpers/hoods bounce visibly IN FRONT OF the concrete wall (never hidden inside!)
+      const wallFaceLimit = wallZ - Math.min(0.40, st.extZ * 0.80);
+      if (st.cz > wallFaceLimit) {
+        st.cz = wallFaceLimit;
         if (st.vz > 0) {
           st.vz = -st.vz * 0.26;
           st.vx *= 0.78;
@@ -696,8 +704,10 @@ export class CarMeshDeformer {
         st.vy * st.vy +
         st.vz * st.vz +
         (st.vrx * st.vrx + st.vry * st.vry + st.vrz * st.vrz) * 0.04;
+      const airborne = st.cy > groundClearY + 0.015;
       st.version++;
-      if (speedSq > 0.015 || flatErr > 0.03) {
+      // NEVER deactivate a detached part while it is still airborne (prevents parts freezing in mid-air at apex!)
+      if (airborne || speedSq > 0.015 || flatErr > 0.03) {
         anyMoving = true;
       } else {
         st.active = false;
@@ -1484,7 +1494,9 @@ export class RigidAnchorSystem {
                       physics.impactType === 'c2c-tbone'
                     ? 12.0
                     : 0;
-    const wallLimitZ = GRID_MAP_SPEC.wallFrontZ + backstopOff - 0.14;
+    const wallLimitZ = physics.enableWorldObstacles
+      ? 1e6
+      : GRID_MAP_SPEC.wallFrontZ + backstopOff - 0.14;
     let anyMoving = false;
 
     for (const a of this.anchors) {
@@ -1504,7 +1516,7 @@ export class RigidAnchorSystem {
       // Detached headlight / wing mirror 3D rigid-body tumble + wall bounce + flat tarmac settle
       const speedSq = a.vel.lengthSq() + a.angVel.lengthSq() * 0.03;
       const groundY = a.zone === 'mirrorL' || a.zone === 'mirrorR' ? 0.08 : 0.12;
-      if (speedSq <= 0.015 && a.group.position.y <= groundY + 0.01) {
+      if (speedSq <= 0.015 && a.group.position.y <= groundY + 0.015) {
         continue;
       }
 
@@ -1516,21 +1528,21 @@ export class RigidAnchorSystem {
       if (a.group.position.z > wallLimitZ) {
         a.group.position.z = wallLimitZ;
         if (a.vel.z > 0) {
-          a.vel.z = -a.vel.z * 0.42;
-          a.vel.x *= 0.84;
+          a.vel.z = -a.vel.z * 0.34;
+          a.vel.x *= 0.80;
         }
       }
 
       if (a.group.position.y < groundY) {
         a.group.position.y = groundY;
-        if (Math.abs(a.vel.y) > 0.55) {
-          a.vel.y = -a.vel.y * 0.34;
-          a.vel.x *= 0.72;
-          a.vel.z *= 0.72;
-          a.angVel.multiplyScalar(0.65);
+        if (Math.abs(a.vel.y) > 0.65) {
+          a.vel.y = -a.vel.y * 0.24;
+          a.vel.x *= 0.66;
+          a.vel.z *= 0.66;
+          a.angVel.multiplyScalar(0.55);
         } else {
           a.vel.y = 0;
-          const drag = Math.exp(-5.5 * clampedDt);
+          const drag = Math.exp(-6.2 * clampedDt);
           a.vel.x *= drag;
           a.vel.z *= drag;
           a.angVel.multiplyScalar(drag);
@@ -1542,7 +1554,8 @@ export class RigidAnchorSystem {
       a.group.rotation.y += a.angVel.y * clampedDt;
       a.group.rotation.z += a.angVel.z * clampedDt;
 
-      if (a.vel.lengthSq() + a.angVel.lengthSq() * 0.03 > 0.015) {
+      const isAirborne = a.group.position.y > groundY + 0.015;
+      if (isAirborne || a.vel.lengthSq() + a.angVel.lengthSq() * 0.03 > 0.015) {
         anyMoving = true;
       } else {
         a.vel.set(0, 0, 0);

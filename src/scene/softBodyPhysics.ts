@@ -3991,9 +3991,13 @@ export class SoftBodyCarPhysics {
             n.fy += tireComp * 95_000 - n.vy * 1_650;
             // Longitudinal & lateral rubber grip when upright on tarmac
             if (uprightWeight > 0.25) {
-              n.fx -= n.vx * n.mass * (5.2 * uprightWeight);
-              if (this.impactEndTime >= 0 && this.drivingControls.throttle < 0.05 && this.drivingControls.brake < 0.05) {
-                n.vz *= Math.exp(-3.4 * h);
+              const onRampLaunch = this.impactType === 'ramp' && !this.hasGroundSlamAfterRoll;
+              n.fx -= n.vx * n.mass * ((onRampLaunch ? 4.5 : 7.5) * uprightWeight);
+              if (this.impactStartTime >= 0 && !onRampLaunch && this.drivingControls.throttle < 0.05 && this.drivingControls.brake < 0.05) {
+                const postImpactAge = this.simTime - this.impactStartTime;
+                if (postImpactAge > 0.14) {
+                  n.vz *= Math.exp(-4.8 * h);
+                }
               }
               // Realistic post-impact RWD limping drive:
               // - Forward thrust ONLY from attached REAR wheels (RL=2, RR=3)
@@ -4075,18 +4079,30 @@ export class SoftBodyCarPhysics {
             }
           }
 
-          // Tire contact friction on tarmac (wide Michelin PS4S rubber scrubs sideways during Offset/Small Overlap/Side yaw!)
-          if (this.impactStartTime >= 0 && n.y <= n.ry + 0.04) {
+          // Realistic tire grip & post-collision braking on tarmac (stops the car sliding like ice after crashes!)
+          if (this.impactStartTime >= 0 && n.y <= n.ry + 0.05) {
+            const postImpactAge = this.simTime - this.impactStartTime;
+            const onRampLaunch = this.impactType === 'ramp' && !this.hasGroundSlamAfterRoll;
             const latDrag = isLateralMode
               ? isAxleZone
-                ? 2.2
-                : 1.35
+                ? 4.4
+                : 2.5
               : this.impactType === 'full'
-                ? 2.4
-                : isAxleZone
-                  ? 6.4
-                  : 3.2;
+                ? 4.2
+                : onRampLaunch
+                  ? isAxleZone
+                    ? 6.4
+                    : 3.2
+                  : isAxleZone
+                    ? 8.5
+                    : 4.5;
             n.fx -= n.vx * n.mass * latDrag * uprightWeight;
+
+            // Post-collision tire braking & alignment scrub along Z (disabled while driver holds throttle or climbing ramp)
+            if (!onRampLaunch && postImpactAge > 0.14 && this.drivingControls.throttle < 0.05) {
+              const longDrag = isAxleZone ? 3.2 : 1.85;
+              n.fz -= n.vz * n.mass * longDrag * uprightWeight;
+            }
           }
 
           // Heavy S58 engine block & front subframe keep front lower rails low on flat barrier hits (disabled on ramp/blocks/pillars so car can launch & roll!)
@@ -6471,16 +6487,19 @@ export class SoftBodyCarPhysics {
 
     const dmg = clamp(Math.max((nLow.damage + nRail.damage) * 0.55, wNode.damage * 0.85, brokenArms * 0.35), 0, 1);
 
-    // Dramatic real-life bent control-arm camber & toe collapse on damaged attached wheels!
-    const isSmallOverlapHit =
-      isFront && side === 1 && (this.impactType === 'small25' || this.impactType === 'offset40');
+    // Real physical wheel alignment: ONLY bend camber/toe from ACTUAL car-local strut displacement or bent/broken JBeam suspension arms (zero scripted bending!)
+    const p = this.livePose;
+    const relUpX = nUp.x - nLow.x;
+    const relUpY = nUp.y - nLow.y;
+    const relUpZ = nUp.z - nLow.z;
+    // Project live upper-vs-lower strut vector onto car-local right axis (invariant to 3D roll/pitch/yaw on ramps!)
+    const localStrutLat = relUpX * p.rx + relUpY * p.ry + relUpZ * p.rz;
+    const restStrutLat = nUp.rx - nLow.rx;
+    const realStrutDeflect = localStrutLat - restStrutLat;
+
     const suspCollapseExtra = brokenArms > 0 ? brokenArms * 0.22 : bentArms > 0 ? bentArms * 0.08 : 0;
-    const extraCamber = (isSmallOverlapHit
-      ? dmg * (this.impactType === 'small25' ? 0.44 : 0.34)
-      : dmg * 0.28) + suspCollapseExtra;
-    const extraToe = (isSmallOverlapHit
-      ? dmg * (this.impactType === 'small25' ? 0.52 : 0.42)
-      : dmg * 0.34) + suspCollapseExtra * 1.15;
+    const extraCamber = suspCollapseExtra;
+    const extraToe = suspCollapseExtra * 1.15;
 
     const activeSteer =
       isFront && (this.phase === 'driving' || (this.phase === 'impact' && brokenArms === 0))
@@ -6492,15 +6511,15 @@ export class SoftBodyCarPhysics {
         ? tuningCamberRad - side * this.driveRoll * 0.45
         : this.impactStartTime < 0
           ? tuningCamberRad
-          : side * clamp((nUp.x - nUp.rx - (nLow.x - nLow.rx)) * 0.55 + extraCamber, -0.78, 0.78);
+          : tuningCamberRad + side * clamp(realStrutDeflect * 0.55 + extraCamber, -0.78, 0.78);
     const toeRad =
       this.phase === 'driving'
         ? activeSteer
         : this.impactStartTime < 0
           ? activeSteer
           : isFront
-            ? clamp(side * clamp(dmg * 0.34 + extraToe, -0.78, 0.78) + activeSteer, -0.85, 0.85)
-            : side * clamp(suspCollapseExtra * 0.7 + dmg * 0.16, -0.52, 0.52);
+            ? clamp(side * clamp(extraToe, -0.78, 0.78) + activeSteer, -0.85, 0.85)
+            : side * clamp(suspCollapseExtra * 0.7, -0.52, 0.52);
 
     const trackAddM = this.suspensionTuning.trackWidthCm / 100;
     const bx = (baseX ?? side * (isFront ? BMW_DIMS.frontTrackHalf : BMW_DIMS.rearTrackHalf)) + side * trackAddM;

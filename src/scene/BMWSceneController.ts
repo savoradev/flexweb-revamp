@@ -1736,7 +1736,9 @@ export class BMWSceneController {
 
   private stepDetachedWheelsFor(entry: MountedCarEntry, dt: number): boolean {
     const clampedDt = Math.min(0.04, Math.max(0.0005, dt));
-    const wallLimitZ = this.getActiveBackstopWallZ() - 0.36;
+    const wallLimitZ = this.physics.enableWorldObstacles
+      ? 1e6
+      : this.getActiveBackstopWallZ() - 0.36;
     let anyMoving = false;
 
     for (const w of entry.rig.wheels) {
@@ -1751,9 +1753,9 @@ export class BMWSceneController {
       if (w.pivot.position.z > wallLimitZ) {
         w.pivot.position.z = wallLimitZ;
         if (w.vel.z > 0) {
-          w.vel.z = -w.vel.z * 0.48;
-          w.vel.x *= 0.86;
-          w.angVel.y += w.side * 3.5;
+          w.vel.z = -w.vel.z * 0.42;
+          w.vel.x *= 0.84;
+          w.angVel.y += w.side * 3.0;
         }
       }
 
@@ -1764,16 +1766,16 @@ export class BMWSceneController {
       if (w.pivot.position.y < groundY) {
         w.pivot.position.y = groundY;
         if (Math.abs(w.vel.y) > 0.7) {
-          w.vel.y = -w.vel.y * 0.44;
-          w.vel.x *= 0.80;
-          w.vel.z *= 0.80;
-          w.angVel.multiplyScalar(0.84);
+          w.vel.y = -w.vel.y * 0.38;
+          w.vel.x *= 0.76;
+          w.vel.z *= 0.76;
+          w.angVel.multiplyScalar(0.80);
         } else {
           w.vel.y = 0;
-          const groundDrag = Math.exp(-2.15 * clampedDt);
+          const groundDrag = Math.exp(-2.6 * clampedDt);
           w.vel.x *= groundDrag;
           w.vel.z *= groundDrag;
-          w.angVel.y *= Math.exp(-2.8 * clampedDt);
+          w.angVel.y *= Math.exp(-3.2 * clampedDt);
           const horizSpeed = Math.hypot(w.vel.x, w.vel.z);
           if (horizSpeed < 2.6) {
             const targetTip = w.side * (Math.PI * 0.49);
@@ -1793,8 +1795,9 @@ export class BMWSceneController {
       const rollRate = w.vel.z / Math.max(0.2, w.radius) + w.angVel.x * 0.35;
       w.spinGroup.rotation.x += rollRate * clampedDt;
 
+      const isAirborne = w.pivot.position.y > groundY + 0.015;
       const energy = w.vel.lengthSq() + w.angVel.lengthSq() * 0.04;
-      if (energy > 0.015) {
+      if (isAirborne || energy > 0.015) {
         anyMoving = true;
       } else {
         w.vel.set(0, 0, 0);
@@ -2564,21 +2567,19 @@ export class BMWSceneController {
         this.emitTelemetry(false, stepTelemetry);
         stillActive = true;
       } else {
-        // Continue tumbling any detached panels, wheels, mirrors, or lenses even after chassis settles!
+        // Continue tumbling ALL detached panels, wheels, mirrors, and lenses even after chassis settles (no || short-circuit!)
         let moving = false;
         if (this.activeEntry) {
-          moving =
-            this.activeEntry.deformer.stepDetachedParts(simDt, this.physics) ||
-            this.stepDetachedWheelsFor(this.activeEntry, simDt) ||
-            this.activeEntry.rigidAnchors.update(this.physics, simDt) ||
-            moving;
+          const mParts = this.activeEntry.deformer.stepDetachedParts(simDt, this.physics);
+          const mWheels = this.stepDetachedWheelsFor(this.activeEntry, simDt);
+          const mAnchors = this.activeEntry.rigidAnchors.update(this.physics, simDt);
+          moving = mParts || mWheels || mAnchors || moving;
         }
         if (isC2C && this.opponentEntry) {
-          moving =
-            this.opponentEntry.deformer.stepDetachedParts(simDt, this.opponentPhysics) ||
-            this.stepDetachedWheelsFor(this.opponentEntry, simDt) ||
-            this.opponentEntry.rigidAnchors.update(this.opponentPhysics, simDt) ||
-            moving;
+          const mParts = this.opponentEntry.deformer.stepDetachedParts(simDt, this.opponentPhysics);
+          const mWheels = this.stepDetachedWheelsFor(this.opponentEntry, simDt);
+          const mAnchors = this.opponentEntry.rigidAnchors.update(this.opponentPhysics, simDt);
+          moving = mParts || mWheels || mAnchors || moving;
         }
         if (moving) stillActive = true;
       }
