@@ -278,12 +278,12 @@ export class BMWSceneController {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
-    this.maxPixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.25);
+    this.maxPixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.0);
     this.currentPixelRatio = this.maxPixelRatio;
     this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     this.renderer.domElement.style.display = 'block';
@@ -2313,6 +2313,10 @@ export class BMWSceneController {
 
     // 1. Shadow quality & PBR environment intensity per Graphics Quality tier
     const theme = getStudioTheme(this.state.studio);
+    const desiredShadowType = q === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    if (this.renderer.shadowMap.type !== desiredShadowType) {
+      this.renderer.shadowMap.type = desiredShadowType;
+    }
     if (q === 'low') {
       this.renderer.shadowMap.enabled = false;
       this.studio.setShadowQuality(false, 512);
@@ -2325,10 +2329,14 @@ export class BMWSceneController {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 2048);
       this.scene.environmentIntensity = theme.envIntensity * 1.06;
-    } else {
-      // 'high' and 'auto'
+    } else if (q === 'high') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 1536);
+      this.scene.environmentIntensity = theme.envIntensity;
+    } else {
+      // 'auto': balanced 1024 shadow map + 4-tap PCF for smooth 60 FPS even during screen recording
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.studio.setShadowQuality(true, 1024);
       this.scene.environmentIntensity = theme.envIntensity;
     }
 
@@ -2340,12 +2348,14 @@ export class BMWSceneController {
     } else {
       const targetCap =
         q === 'low'
-          ? 0.85
+          ? 0.75
           : q === 'medium'
-            ? Math.min(dpr, 1.05)
-            : q === 'ultra'
-              ? Math.min(dpr, 2.0)
-              : Math.min(dpr, 1.25);
+            ? Math.min(dpr, 0.95)
+            : q === 'high'
+              ? Math.min(dpr, 1.25)
+              : q === 'ultra'
+                ? Math.min(dpr, 2.0)
+                : Math.min(dpr, 1.0);
       this.maxPixelRatio = this.isSoftwareGl ? 1 : targetCap;
       this.currentPixelRatio = this.maxPixelRatio;
     }
@@ -2784,22 +2794,22 @@ export class BMWSceneController {
         rawFrameMs > 2 &&
         rawFrameMs < 120
       ) {
-        this.emaFrameMs = this.emaFrameMs * 0.88 + rawFrameMs * 0.12;
-        if (now - this.lastDprAdjustMs > 600) {
+        this.emaFrameMs = this.emaFrameMs * 0.85 + rawFrameMs * 0.15;
+        if (now - this.lastDprAdjustMs > 400) {
           let nextDpr = this.currentPixelRatio;
-          if (this.emaFrameMs > 21 && this.currentPixelRatio > 0.72) {
+          if (this.emaFrameMs > 19.5 && this.currentPixelRatio > 0.65) {
             nextDpr =
-              this.currentPixelRatio > 1.05
-                ? 1.0
-                : this.currentPixelRatio > 0.88
-                  ? 0.85
-                  : 0.72;
-          } else if (this.emaFrameMs < 13.5 && this.currentPixelRatio < this.maxPixelRatio) {
-            nextDpr =
-              this.currentPixelRatio < 0.8
+              this.currentPixelRatio > 0.92
                 ? 0.85
-                : this.currentPixelRatio < 0.95
-                  ? 1.0
+                : this.currentPixelRatio > 0.78
+                  ? 0.75
+                  : 0.65;
+          } else if (this.emaFrameMs < 13.0 && this.currentPixelRatio < this.maxPixelRatio) {
+            nextDpr =
+              this.currentPixelRatio < 0.72
+                ? 0.75
+                : this.currentPixelRatio < 0.82
+                  ? 0.85
                   : this.maxPixelRatio;
           }
           if (nextDpr !== this.currentPixelRatio) {

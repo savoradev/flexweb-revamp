@@ -559,22 +559,17 @@ export class CarMeshDeformer {
         }
       }
 
-      // Kick detached front bumper/grille cleanly outward & backward so it tumbles visibly beside the wrecked nose
-      const sideSign = ev.vx >= 0 ? 1 : -1;
-      const launchVx = isFrontFascia
-        ? sideSign * Math.max(2.6, Math.min(4.8, Math.abs(ev.vx) + 1.0))
-        : ev.vx;
-
+      // Start detached part at its EXACT live crumpled world position & orientation (ZERO teleport pop!)
       const detState: DetachedPartState = {
         active: true,
         version: 1,
-        cx: isFrontFascia ? cx + sideSign * 0.28 : cx,
+        cx,
         cy,
         cz,
-        vx: launchVx,
+        vx: ev.vx,
         vy: ev.vy,
         vz: ev.vz,
-        rx: isFrontFascia ? 0.35 : 0,
+        rx: 0,
         ry: 0,
         rz: 0,
         vrx: ev.angX,
@@ -618,6 +613,7 @@ export class CarMeshDeformer {
     const wallZ = GRID_MAP_SPEC.wallFrontZ + backstopOff - 0.08;
     let anyMoving = false;
     const clampedDt = Math.min(0.04, Math.max(0.0005, dt));
+    const airDrag = Math.exp(-0.55 * clampedDt);
 
     for (const [groupId, st] of this.detachedStates.entries()) {
       if (!st.active) continue;
@@ -625,7 +621,17 @@ export class CarMeshDeformer {
         groupId === 'bumper_F' ||
         groupId === 'bumper_R' ||
         groupId === 'grille_F';
+      const isSidePanel =
+        groupId === 'door_L_hinge' ||
+        groupId === 'door_R_hinge' ||
+        groupId === 'door_RL_hinge' ||
+        groupId === 'door_RR_hinge' ||
+        groupId === 'fender_L' ||
+        groupId === 'fender_R';
+
       st.vy -= 9.81 * clampedDt;
+      st.vx *= airDrag;
+      st.vz *= airDrag;
       st.cx += st.vx * clampedDt;
       st.cy += st.vy * clampedDt;
       st.cz += st.vz * clampedDt;
@@ -634,12 +640,12 @@ export class CarMeshDeformer {
       if (st.cz > wallZ) {
         st.cz = wallZ;
         if (st.vz > 0) {
-          st.vz = -st.vz * 0.38;
-          st.vx *= 0.85;
+          st.vz = -st.vz * 0.26;
+          st.vx *= 0.78;
         }
       }
 
-      // Compute true rotated vertical half-extent so wide detached bumpers NEVER clip into tarmac!
+      // Compute true rotated vertical half-extent so wide detached panels NEVER clip into tarmac!
       this.rotEuler.set(st.rx, st.ry, st.rz, 'YXZ');
       this.rotMat.makeRotationFromEuler(this.rotEuler);
       const rm = this.rotMat.elements;
@@ -648,33 +654,35 @@ export class CarMeshDeformer {
         Math.abs(rm[1]) * st.extX * 0.85 + Math.abs(rm[5]) * st.extY * 0.85 + Math.abs(rm[9]) * st.extZ * 0.85
       );
 
-      // Flat resting pitch: front bumpers/grilles are thin in Z and tall in Y, so gravity lays them FACE-DOWN/UP (rx = +-PI/2)!
+      // Flat resting orientation: bumpers/grilles lay flat in X; doors/fenders are thin in X so gravity tips them flat on their side (rz = +-PI/2)!
       const targetFlatX = isFlatFascia
         ? (st.rx >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5)
         : Math.round(st.rx / Math.PI) * Math.PI;
-      const targetFlatZ = Math.round(st.rz / Math.PI) * Math.PI;
+      const targetFlatZ = isSidePanel
+        ? (st.rz >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5)
+        : Math.round(st.rz / Math.PI) * Math.PI;
 
-      // Ground tarmac bounce, clatter, sliding friction & gravity flat-settling torque!
+      // Heavy steel tarmac thud, scraping friction & gravity flat-settling torque (no rubbery bouncing!)
       if (st.cy < groundClearY) {
         st.cy = groundClearY;
-        if (Math.abs(st.vy) > 0.55) {
-          st.vy = -st.vy * 0.32;
-          st.vx *= 0.68;
-          st.vz *= 0.68;
-          st.vrx *= 0.55;
-          st.vry *= 0.72;
-          st.vrz *= 0.55;
+        if (Math.abs(st.vy) > 0.75) {
+          st.vy = -st.vy * 0.18;
+          st.vx *= 0.62;
+          st.vz *= 0.62;
+          st.vrx *= 0.45;
+          st.vry *= 0.60;
+          st.vrz *= 0.45;
         } else {
           st.vy = 0;
-          const slide = Math.exp(-5.8 * clampedDt);
+          const slide = Math.exp(-6.8 * clampedDt);
           st.vx *= slide;
           st.vz *= slide;
           st.vry *= slide;
-          const flatLerp = 1 - Math.exp(-9.5 * clampedDt);
+          const flatLerp = 1 - Math.exp(-8.5 * clampedDt);
           st.rx += (targetFlatX - st.rx) * flatLerp;
           st.rz += (targetFlatZ - st.rz) * flatLerp;
-          st.vrx *= Math.exp(-10 * clampedDt);
-          st.vrz *= Math.exp(-10 * clampedDt);
+          st.vrx *= Math.exp(-11 * clampedDt);
+          st.vrz *= Math.exp(-11 * clampedDt);
         }
       }
 
