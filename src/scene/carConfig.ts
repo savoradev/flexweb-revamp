@@ -24,9 +24,13 @@ export type ImpactType =
   | 'c2c-headon'
   | 'c2c-tbone'
   | 'ramp'
+  | 'stunt-jump'
+  | 'half-ramp'
   | 'pillars'
   | 'blocks'
   | 'wedge'
+  | 'bollard'
+  | 'split-wall'
   | 'bumps';
 
 export interface CarModelSpec {
@@ -138,6 +142,20 @@ export const IMPACT_TYPE_PRESETS: ImpactTypePreset[] = [
     category: 'beamng',
   },
   {
+    id: 'stunt-jump',
+    label: 'Jump Ramp',
+    tag: 'Big Air Launch',
+    description: 'Steep full-width curved ramp for massive air & hard tarmac slam',
+    category: 'beamng',
+  },
+  {
+    id: 'half-ramp',
+    label: 'Kicker Ramp',
+    tag: '1-Side Flip Ramp',
+    description: 'Narrow steep 1-wheel kicker ramp for violent side flips',
+    category: 'beamng',
+  },
+  {
     id: 'pillars',
     label: 'Concrete Pillars',
     tag: 'Multi-Impact Slalom',
@@ -156,6 +174,20 @@ export const IMPACT_TYPE_PRESETS: ImpactTypePreset[] = [
     label: 'Steel Wedge',
     tag: 'Deflection Wedge',
     description: 'Angled steel wedge for side deflection & shearing',
+    category: 'beamng',
+  },
+  {
+    id: 'bollard',
+    label: 'Steel Bollards',
+    tag: '5-Post Crash Row',
+    description: 'Row of rigid steel bollards that rip front & wheel corners',
+    category: 'beamng',
+  },
+  {
+    id: 'split-wall',
+    label: 'V-Funnel Wall',
+    tag: 'Twin Steel Crusher',
+    description: 'Twin angled steel walls that crush both front corners inward',
     category: 'beamng',
   },
   {
@@ -359,11 +391,15 @@ export const PERMANENT_OBSTACLE_LANES: Record<ImpactType, number> = {
   'side-pole': 22,
   offset40: 40,
   small25: 58,
+  'stunt-jump': 76,
+  'half-ramp': 94,
+  bollard: 112,
   bumps: -22,
   ramp: -40,
   pillars: -58,
   blocks: -76,
   wedge: -94,
+  'split-wall': -112,
   'side-mdb': 0,
   'c2c-headon': 0,
   'c2c-tbone': 0,

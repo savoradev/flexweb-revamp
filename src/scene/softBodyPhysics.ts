@@ -468,6 +468,40 @@ export const OBSTACLE_SPEC = {
     height: 1.48,
     backstopOffset: 28.0,
   },
+  'stunt-jump': {
+    zStartOffset: -8.5,
+    length: 9.2,
+    halfW: 2.35,
+    maxHeight: 2.45,
+    backstopOffset: 65.0,
+  },
+  'half-ramp': {
+    zStartOffset: -5.2,
+    length: 5.0,
+    xMin: 0.08,
+    xMax: 1.65,
+    maxHeight: 1.50,
+    backstopOffset: 48.0,
+  },
+  bollard: {
+    height: 1.35,
+    posts: [
+      { x: -1.65, zOff: -1.2, r: 0.24 },
+      { x: 1.65, zOff: -1.2, r: 0.24 },
+      { x: -0.78, zOff: 1.6, r: 0.24 },
+      { x: 0.78, zOff: 1.6, r: 0.24 },
+      { x: 0.0, zOff: 4.4, r: 0.26 },
+    ],
+    backstopOffset: 24.0,
+  },
+  'split-wall': {
+    zStartOffset: -2.2,
+    length: 4.6,
+    outerHalfW: 2.95,
+    innerGapHalfW: 0.52,
+    height: 2.6,
+    backstopOffset: 22.0,
+  },
   bumps: {
     ridges: [
       // 4 staggered concrete axle-breaker ridges alternating left/right/full across the lane
@@ -489,6 +523,22 @@ export function sampleRampHeight(x: number, z: number, wallZ: number): number {
   const xFrac = clamp((x - r.xMin) / (r.xMax - r.xMin), 0, 1);
   const lateralTwist = 0.52 + xFrac * 0.48;
   return curve * (r.maxHeight + xFrac * r.outerTwist) * lateralTwist;
+}
+
+export function sampleStuntJumpHeight(_x: number, z: number, wallZ: number): number {
+  const r = OBSTACLE_SPEC['stunt-jump'];
+  const z0 = wallZ + r.zStartOffset;
+  const u = clamp((z - z0) / r.length, 0, 1);
+  // Smooth parabolic kicker for huge symmetrical air & dramatic hard flat slam!
+  return r.maxHeight * u * u * (0.55 + 0.45 * u);
+}
+
+export function sampleHalfRampHeight(_x: number, z: number, wallZ: number): number {
+  const r = OBSTACLE_SPEC['half-ramp'];
+  const z0 = wallZ + r.zStartOffset;
+  const u = clamp((z - z0) / r.length, 0, 1);
+  // Steep 1-wheel narrow kicker ramp -> violent unilateral flip/roll!
+  return r.maxHeight * Math.pow(u, 1.55);
 }
 
 /**
@@ -2368,11 +2418,19 @@ export class SoftBodyCarPhysics {
     const obstacleStartZ =
       this.impactType === 'ramp'
         ? GRID_MAP_SPEC.wallFrontZ + OBSTACLE_SPEC.ramp.zStartOffset
-        : this.impactType === 'wedge'
-          ? GRID_MAP_SPEC.wallFrontZ + OBSTACLE_SPEC.wedge.zStartOffset
-          : this.impactType === 'bumps'
-            ? GRID_MAP_SPEC.wallFrontZ + OBSTACLE_SPEC.bumps.ridges[0].zOff - OBSTACLE_SPEC.bumps.ridges[0].halfD
-            : GRID_MAP_SPEC.wallFrontZ;
+        : this.impactType === 'stunt-jump'
+          ? GRID_MAP_SPEC.wallFrontZ + OBSTACLE_SPEC['stunt-jump'].zStartOffset
+          : this.impactType === 'half-ramp'
+            ? GRID_MAP_SPEC.wallFrontZ + OBSTACLE_SPEC['half-ramp'].zStartOffset
+            : this.impactType === 'wedge'
+              ? GRID_MAP_SPEC.wallFrontZ + OBSTACLE_SPEC.wedge.zStartOffset
+              : this.impactType === 'split-wall'
+                ? GRID_MAP_SPEC.wallFrontZ + OBSTACLE_SPEC['split-wall'].zStartOffset
+                : this.impactType === 'bollard'
+                  ? GRID_MAP_SPEC.wallFrontZ + OBSTACLE_SPEC.bollard.posts[0].zOff - OBSTACLE_SPEC.bollard.posts[0].r
+                  : this.impactType === 'bumps'
+                    ? GRID_MAP_SPEC.wallFrontZ + OBSTACLE_SPEC.bumps.ridges[0].zOff - OBSTACLE_SPEC.bumps.ridges[0].halfD
+                    : GRID_MAP_SPEC.wallFrontZ;
 
     const cosY = Math.cos(this.launchYawRad);
     const sinY = Math.sin(this.launchYawRad);
@@ -2628,6 +2686,32 @@ export class SoftBodyCarPhysics {
       const z0 = wallZ + spec.zStartOffset;
       return n.z >= z0 - 0.008 && n.z <= z0 + spec.length + 0.12 && lx >= spec.xMin && lx <= spec.xMax;
     }
+    if (type === 'stunt-jump') {
+      const spec = OBSTACLE_SPEC['stunt-jump'];
+      const z0 = wallZ + spec.zStartOffset;
+      return n.z >= z0 - 0.01 && n.z <= z0 + spec.length + 0.12 && Math.abs(lx) <= spec.halfW;
+    }
+    if (type === 'half-ramp') {
+      const spec = OBSTACLE_SPEC['half-ramp'];
+      const z0 = wallZ + spec.zStartOffset;
+      return n.z >= z0 - 0.01 && n.z <= z0 + spec.length + 0.12 && lx >= spec.xMin && lx <= spec.xMax;
+    }
+    if (type === 'bollard') {
+      for (const post of OBSTACLE_SPEC.bollard.posts) {
+        if (Math.hypot(lx - post.x, n.z - (wallZ + post.zOff)) <= post.r + 0.04) return true;
+      }
+      return false;
+    }
+    if (type === 'split-wall') {
+      const spec = OBSTACLE_SPEC['split-wall'];
+      const z0 = wallZ + spec.zStartOffset;
+      if (n.z >= z0 - 0.02 && n.z <= z0 + spec.length + 0.1) {
+        const u = clamp((n.z - z0) / spec.length, 0, 1);
+        const innerX = spec.outerHalfW - u * (spec.outerHalfW - spec.innerGapHalfW);
+        return Math.abs(lx) >= innerX - 0.04 && Math.abs(lx) <= spec.outerHalfW + 0.45;
+      }
+      return false;
+    }
     if (type === 'pillars') {
       for (const cyl of OBSTACLE_SPEC.pillars.cylinders) {
         if (Math.hypot(lx - cyl.x, n.z - (wallZ + cyl.zOff)) <= cyl.r + 0.02) return true;
@@ -2687,9 +2771,13 @@ export class SoftBodyCarPhysics {
       'offset40',
       'small25',
       'ramp',
+      'stunt-jump',
+      'half-ramp',
       'pillars',
       'blocks',
       'wedge',
+      'bollard',
+      'split-wall',
     ];
     for (let i = 0; i < candidates.length; i++) {
       const t = candidates[i];
@@ -3491,6 +3579,178 @@ export class SoftBodyCarPhysics {
       return hit;
     }
 
+    if (this.impactType === 'stunt-jump') {
+      const spec = OBSTACLE_SPEC['stunt-jump'];
+      const zStart = wallZ + spec.zStartOffset;
+      const zEnd = zStart + spec.length;
+      let hit = false;
+      if (n.z >= zStart && n.z <= zEnd + 0.12 && Math.abs(n.x) <= spec.halfW) {
+        const surfY = sampleStuntJumpHeight(n.x, n.z, wallZ);
+        const clearance = n.zone === 'wheelHub' ? 0.34 : 0.09;
+        if (surfY > 0.005 && n.y < surfY + clearance) {
+          const eps = 0.08;
+          const hZ = sampleStuntJumpHeight(n.x, clamp(n.z + eps, zStart, zEnd), wallZ);
+          const dHdz = (hZ - surfY) / eps;
+          const nLen = Math.hypot(1, dHdz) || 1;
+          const ny = 1 / nLen;
+          const nz = -dHdz / nLen;
+          n.y = surfY + clearance;
+          const vn = n.vy * ny + n.vz * nz;
+          if (vn < 0) {
+            const bounce = n.zone === 'wheelHub' ? 1.04 : 1.02;
+            n.vy -= bounce * vn * ny;
+            n.vz -= bounce * vn * nz;
+            const slideSpd = Math.hypot(n.vx, n.vz);
+            if (slideSpd > 5.0 && n.zone !== 'wheelHub') {
+              n.abrasion = Math.min(1, n.abrasion + 0.012);
+              this.emitScrapeSpark(n.x, surfY + 0.04, n.z, 0, 1.5, -n.vz * 0.2, clamp(slideSpd / 28, 0.3, 1.0));
+            }
+            hit = true;
+          }
+        }
+      }
+      if (!this.enableWorldObstacles) {
+        const backstopZ = wallZ + spec.backstopOffset;
+        if (n.z >= backstopZ) {
+          n.z = backstopZ;
+          if (n.vz > 0) {
+            n.vz = -n.vz * 0.14;
+            n.vx *= 0.72;
+            hit = true;
+          }
+        }
+      }
+      return hit;
+    }
+
+    if (this.impactType === 'half-ramp') {
+      const spec = OBSTACLE_SPEC['half-ramp'];
+      const zStart = wallZ + spec.zStartOffset;
+      const zEnd = zStart + spec.length;
+      let hit = false;
+      if (n.z >= zStart && n.z <= zEnd + 0.12 && n.x >= spec.xMin && n.x <= spec.xMax) {
+        const surfY = sampleHalfRampHeight(n.x, n.z, wallZ);
+        const clearance = n.zone === 'wheelHub' ? 0.34 : 0.09;
+        if (surfY > 0.005 && n.y < surfY + clearance) {
+          const eps = 0.08;
+          const hZ = sampleHalfRampHeight(n.x, clamp(n.z + eps, zStart, zEnd), wallZ);
+          const dHdz = (hZ - surfY) / eps;
+          const nLen = Math.hypot(1, dHdz) || 1;
+          const ny = 1 / nLen;
+          const nz = -dHdz / nLen;
+          n.y = surfY + clearance;
+          const vn = n.vy * ny + n.vz * nz;
+          if (vn < 0) {
+            const bounce = n.zone === 'wheelHub' ? 1.05 : 1.02;
+            n.vy -= bounce * vn * ny;
+            n.vz -= bounce * vn * nz;
+            if (n.vz > 6 && n.z > zStart + spec.length * 0.45) {
+              n.vy += Math.min(2.2, n.vz * 0.065);
+            }
+            hit = true;
+          }
+        }
+      }
+      if (!this.enableWorldObstacles) {
+        const backstopZ = wallZ + spec.backstopOffset;
+        if (n.z >= backstopZ) {
+          n.z = backstopZ;
+          if (n.vz > 0) {
+            n.vz = -n.vz * 0.14;
+            n.vx *= 0.72;
+            hit = true;
+          }
+        }
+      }
+      return hit;
+    }
+
+    if (this.impactType === 'bollard') {
+      const spec = OBSTACLE_SPEC.bollard;
+      let hit = false;
+      for (const post of spec.posts) {
+        const pcx = post.x;
+        const pcz = wallZ + post.zOff;
+        const r = post.r;
+        const dx = n.x - pcx;
+        const dz = n.z - pcz;
+        const d = Math.hypot(dx, dz);
+        if (d < r && n.y < spec.height) {
+          const safeD = Math.max(1e-4, d);
+          const unx = d > 1e-4 ? dx / safeD : 0;
+          const unz = d > 1e-4 ? dz / safeD : -1;
+          n.x = pcx + unx * r;
+          n.z = pcz + unz * r;
+          const vn = n.vx * unx + n.vz * unz;
+          if (vn < 0) {
+            n.abrasion = Math.min(1, n.abrasion + Math.min(0.6, Math.abs(vn) * 0.03));
+            if (Math.abs(vn) > 3.5) {
+              this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.2, 2.2, unz * 4.2, clamp(Math.abs(vn) / 18, 0.4, 1.5));
+            }
+            n.vx -= 1.12 * vn * unx;
+            n.vz -= 1.12 * vn * unz;
+            n.vy *= 0.85;
+            hit = true;
+          }
+        }
+      }
+      if (!this.enableWorldObstacles) {
+        const backstopZ = wallZ + spec.backstopOffset;
+        if (n.z >= backstopZ) {
+          n.z = backstopZ;
+          if (n.vz > 0) {
+            n.vz = -n.vz * 0.12;
+            n.vx *= 0.72;
+            hit = true;
+          }
+        }
+      }
+      return hit;
+    }
+
+    if (this.impactType === 'split-wall') {
+      const spec = OBSTACLE_SPEC['split-wall'];
+      const zStart = wallZ + spec.zStartOffset;
+      const zEnd = zStart + spec.length;
+      let hit = false;
+      if (n.z >= zStart && n.z <= zEnd && n.y < spec.height) {
+        const u = clamp((n.z - zStart) / spec.length, 0, 1);
+        const innerX = spec.outerHalfW - u * (spec.outerHalfW - spec.innerGapHalfW);
+        if (Math.abs(n.x) >= innerX && Math.abs(n.x) <= spec.outerHalfW + 0.5) {
+          const sideSign = n.x >= 0 ? 1 : -1;
+          // Inward-pointing wall normal of the V-funnel steel jaws
+          const slopeX = spec.outerHalfW - spec.innerGapHalfW;
+          const slopeZ = spec.length;
+          const nLen = Math.hypot(slopeZ, slopeX) || 1;
+          const unx = (-sideSign * slopeZ) / nLen;
+          const unz = -slopeX / nLen;
+          n.x = sideSign * (innerX - 0.015);
+          const vn = n.vx * unx + n.vz * unz;
+          if (vn < 0) {
+            n.abrasion = Math.min(1, n.abrasion + Math.min(0.65, Math.abs(vn) * 0.032));
+            if (Math.abs(vn) > 3.5) {
+              this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.5, 2.2, unz * 4.5, clamp(Math.abs(vn) / 18, 0.45, 1.6));
+            }
+            n.vx -= 1.08 * vn * unx;
+            n.vz -= 1.08 * vn * unz;
+            hit = true;
+          }
+        }
+      }
+      if (!this.enableWorldObstacles) {
+        const backstopZ = wallZ + spec.backstopOffset;
+        if (n.z >= backstopZ) {
+          n.z = backstopZ;
+          if (n.vz > 0) {
+            n.vz = -n.vz * 0.12;
+            n.vx *= 0.72;
+            hit = true;
+          }
+        }
+      }
+      return hit;
+    }
+
     if (this.impactType === 'pillars') {
       // 3 Staggered Reinforced Concrete Pillars for multi-impact ricochet & panel tearing!
       const spec = OBSTACLE_SPEC.pillars;
@@ -3742,13 +4002,21 @@ export class SoftBodyCarPhysics {
     const obstacleEntryZ =
       this.impactType === 'ramp'
         ? wallZ + OBSTACLE_SPEC.ramp.zStartOffset
-        : this.impactType === 'wedge'
-          ? wallZ + OBSTACLE_SPEC.wedge.zStartOffset
-          : this.impactType === 'bumps'
-            ? wallZ + OBSTACLE_SPEC.bumps.ridges[0].zOff - OBSTACLE_SPEC.bumps.ridges[0].halfD
-            : this.impactType === 'blocks'
-              ? wallZ + OBSTACLE_SPEC.blocks.items[0].zOff - OBSTACLE_SPEC.blocks.items[0].halfD
-              : wallZ;
+        : this.impactType === 'stunt-jump'
+          ? wallZ + OBSTACLE_SPEC['stunt-jump'].zStartOffset
+          : this.impactType === 'half-ramp'
+            ? wallZ + OBSTACLE_SPEC['half-ramp'].zStartOffset
+            : this.impactType === 'wedge'
+              ? wallZ + OBSTACLE_SPEC.wedge.zStartOffset
+              : this.impactType === 'split-wall'
+                ? wallZ + OBSTACLE_SPEC['split-wall'].zStartOffset
+                : this.impactType === 'bollard'
+                  ? wallZ + OBSTACLE_SPEC.bollard.posts[0].zOff - OBSTACLE_SPEC.bollard.posts[0].r
+                  : this.impactType === 'bumps'
+                    ? wallZ + OBSTACLE_SPEC.bumps.ridges[0].zOff - OBSTACLE_SPEC.bumps.ridges[0].halfD
+                    : this.impactType === 'blocks'
+                      ? wallZ + OBSTACLE_SPEC.blocks.items[0].zOff - OBSTACLE_SPEC.blocks.items[0].halfD
+                      : wallZ;
 
     // 0. BeamNG Free-Drive Mode (interactive WASD/ZQSD steering + instant 1000Hz impact handoff)
     if (this.phase === 'driving') {
@@ -5068,8 +5336,12 @@ export class SoftBodyCarPhysics {
         const rearLeftHubDmg = Math.max(nRearHubL.damage, wNodeRL.damage);
         const rearRightHubDmg = Math.max(nRearHubR.damage, wNodeRR.damage);
         const roofDmg = Math.max(nRoofC.damage, this.getNode(2, 5, 1).damage, this.getNode(2, 5, 3).damage);
-        const isAirborneRamp = this.impactType === 'ramp' && !this.hasGroundSlamAfterRoll;
-        const rolledOver = this.impactType === 'ramp' ? this.hasGroundSlamAfterRoll && this.maxRollDeg > 78 : this.maxRollDeg > 78;
+        const isAnyRamp =
+          this.impactType === 'ramp' ||
+          this.impactType === 'stunt-jump' ||
+          this.impactType === 'half-ramp';
+        const isAirborneRamp = isAnyRamp && !this.hasGroundSlamAfterRoll;
+        const rolledOver = isAnyRamp ? this.hasGroundSlamAfterRoll && this.maxRollDeg > 78 : this.maxRollDeg > 78;
 
         // Trigger debris burst ONLY when ramp rollover physically slams into the tarmac (NEVER in mid-air!)
         if (this.impactType === 'ramp' && !this.hasEmittedImpactBurst && this.hasGroundSlamAfterRoll) {

@@ -8,7 +8,14 @@ import {
   StudioId,
   StudioTheme,
 } from './carConfig';
-import { BARRIER_SPEC, MdbTrolleyState, OBSTACLE_SPEC, sampleRampHeight } from './softBodyPhysics';
+import {
+  BARRIER_SPEC,
+  MdbTrolleyState,
+  OBSTACLE_SPEC,
+  sampleHalfRampHeight,
+  sampleRampHeight,
+  sampleStuntJumpHeight,
+} from './softBodyPhysics';
 import {
   ProceduralTextureSet,
   createDistanceBoardTexture,
@@ -1356,6 +1363,7 @@ export function buildAutomotiveStudio(
   sideLaneGuideGeo.rotateX(-Math.PI / 2);
   disposables.push(sideLaneGuideGeo);
   for (const laneX of [
+    PERMANENT_OBSTACLE_LANES['split-wall'],
     PERMANENT_OBSTACLE_LANES.wedge,
     PERMANENT_OBSTACLE_LANES.blocks,
     PERMANENT_OBSTACLE_LANES.pillars,
@@ -1364,6 +1372,9 @@ export function buildAutomotiveStudio(
     PERMANENT_OBSTACLE_LANES.pole,
     PERMANENT_OBSTACLE_LANES.offset40,
     PERMANENT_OBSTACLE_LANES.small25,
+    PERMANENT_OBSTACLE_LANES['stunt-jump'],
+    PERMANENT_OBSTACLE_LANES['half-ramp'],
+    PERMANENT_OBSTACLE_LANES.bollard,
   ]) {
     const isSusp = laneX === PERMANENT_OBSTACLE_LANES.bumps;
     const halfW = isSusp ? 3.2 : 2.6;
@@ -1515,317 +1526,169 @@ export function buildAutomotiveStudio(
   group.add(bumpsObstacle);
   group.add(mdbTrolley);
 
-  // 3B. Rich BeamNG Gridmap v2 Proving-Ground Structures & Props (instanced & frozen for zero FPS drop!)
+  // 3B. 4 Additional Real Physical Crash Obstacles & Ramps (100% matched to OBSTACLE_SPEC — zero decorative fluff!)
   {
-    const arenaGroup = new THREE.Group();
-    arenaGroup.name = 'GridMap_Arena_Props';
+    const frontZ = GRID_MAP_SPEC.wallFrontZ;
     const steelDarkMat = new THREE.MeshStandardMaterial({
       color: '#1e2631',
       roughness: 0.48,
       metalness: 0.62,
     });
     const concreteMat = new THREE.MeshStandardMaterial({
-      color: '#7e8690',
-      roughness: 0.88,
-      metalness: 0.04,
+      color: '#889099',
+      roughness: 0.86,
+      metalness: 0.05,
     });
     const safetyOrangeMat = new THREE.MeshStandardMaterial({
-      color: '#f97316',
+      color: '#ea580c',
       roughness: 0.42,
+      metalness: 0.14,
+    });
+    const hazardYellowMat = new THREE.MeshStandardMaterial({
+      color: '#eab308',
+      roughness: 0.40,
       metalness: 0.12,
     });
-    const safetyWhiteMat = new THREE.MeshStandardMaterial({
-      color: '#f1f5f9',
-      roughness: 0.45,
-      metalness: 0.05,
+    const redSteelMat = new THREE.MeshStandardMaterial({
+      color: '#b91c1c',
+      roughness: 0.40,
+      metalness: 0.25,
     });
-    const kerbRedMat = new THREE.MeshStandardMaterial({
-      color: '#dc2626',
-      roughness: 0.52,
-      metalness: 0.05,
-    });
-    const tireRubberMat = new THREE.MeshStandardMaterial({
-      color: '#181a1f',
-      roughness: 0.90,
-      metalness: 0.05,
-    });
-    const glassTowerMat = new THREE.MeshStandardMaterial({
-      color: '#0f1c2e',
-      roughness: 0.12,
-      metalness: 0.72,
-      envMapIntensity: 1.4,
-    });
-    const beaconAmberMat = new THREE.MeshStandardMaterial({
-      color: '#ff9500',
-      emissive: '#ff7b00',
-      emissiveIntensity: 3.2,
-      roughness: 0.2,
-      toneMapped: false,
-    });
-    disposables.push(
-      steelDarkMat,
-      concreteMat,
-      safetyOrangeMat,
-      safetyWhiteMat,
-      kerbRedMat,
-      tireRubberMat,
-      glassTowerMat,
-      beaconAmberMat
-    );
+    disposables.push(steelDarkMat, concreteMat, safetyOrangeMat, hazardYellowMat, redSteelMat);
 
-    // (1) Overhead Speed-Trap Truss Gantry Arch spanning the main 100m crash runway at z = 52m
-    const gantryGroup = new THREE.Group();
-    gantryGroup.position.set(0, 0, 52);
-    const gantryPostGeo = new THREE.BoxGeometry(0.55, 6.2, 0.55);
-    const gantrySpanGeo = new THREE.BoxGeometry(22.2, 0.75, 0.7);
-    const gantrySignGeo = new THREE.BoxGeometry(9.2, 1.35, 0.22);
-    const gantryBeaconGeo = new THREE.BoxGeometry(0.45, 0.22, 0.28);
-    disposables.push(gantryPostGeo, gantrySpanGeo, gantrySignGeo, gantryBeaconGeo);
-
-    const signCanvas = document.createElement('canvas');
-    signCanvas.width = 512;
-    signCanvas.height = 96;
-    const sctx = signCanvas.getContext('2d');
-    if (sctx) {
-      sctx.fillStyle = '#0f172a';
-      sctx.fillRect(0, 0, 512, 96);
-      sctx.fillStyle = '#f59e0b';
-      sctx.fillRect(0, 0, 512, 10);
-      sctx.fillRect(0, 86, 512, 10);
-      sctx.fillStyle = '#f8fafc';
-      sctx.font = '900 36px system-ui, sans-serif';
-      sctx.textAlign = 'center';
-      sctx.textBaseline = 'middle';
-      sctx.fillText('APEX CRASH LAB · 50M SPEED TRAP', 256, 49);
-    }
-    const gantrySignTex = new THREE.CanvasTexture(signCanvas);
-    gantrySignTex.colorSpace = THREE.SRGBColorSpace;
-    const gantrySignMat = new THREE.MeshStandardMaterial({
-      map: gantrySignTex,
-      roughness: 0.35,
-      metalness: 0.15,
-      emissive: '#ffffff',
-      emissiveMap: gantrySignTex,
-      emissiveIntensity: 0.45,
-    });
-    disposables.push(gantrySignTex, gantrySignMat);
-
-    for (const sx of [-10.8, 10.8]) {
-      const p = new THREE.Mesh(gantryPostGeo, steelDarkMat);
-      p.position.set(sx, 3.1, 0);
-      p.castShadow = true;
-      p.receiveShadow = true;
-      gantryGroup.add(p);
-    }
-    const span = new THREE.Mesh(gantrySpanGeo, steelDarkMat);
-    span.position.set(0, 6.2, 0);
-    span.castShadow = true;
-    gantryGroup.add(span);
-
-    const gantrySign = new THREE.Mesh(gantrySignGeo, [
-      steelDarkMat,
-      steelDarkMat,
-      steelDarkMat,
-      steelDarkMat,
-      gantrySignMat,
-      gantrySignMat,
-    ]);
-    gantrySign.position.set(0, 6.2, 0);
-    gantryGroup.add(gantrySign);
-
-    for (const bx of [-5.4, 5.4]) {
-      const bcn = new THREE.Mesh(gantryBeaconGeo, beaconAmberMat);
-      bcn.position.set(bx, 6.72, 0);
-      gantryGroup.add(bcn);
-    }
-    arenaGroup.add(gantryGroup);
-
-    // (2) Drift Skidpad / Donut Circle on the right proving ground (x = +84m, z = 48m)
-    const skidCenterX = 84;
-    const skidCenterZ = 48;
-    for (const [rIn, rOut, mat] of [
-      [9.6, 10.0, safetyWhiteMat],
-      [15.6, 16.0, safetyOrangeMat],
-      [21.6, 22.1, safetyWhiteMat],
-    ] as const) {
-      const ringGeo = new THREE.RingGeometry(rIn, rOut, 48);
-      ringGeo.rotateX(-Math.PI / 2);
-      disposables.push(ringGeo);
-      const ring = new THREE.Mesh(ringGeo, mat);
-      ring.position.set(skidCenterX, 0.015, skidCenterZ);
-      ring.receiveShadow = true;
-      arenaGroup.add(ring);
-    }
-    const centerPylonGeo = new THREE.CylinderGeometry(0.45, 0.55, 1.8, 12);
-    disposables.push(centerPylonGeo);
-    const centerPylon = new THREE.Mesh(centerPylonGeo, safetyOrangeMat);
-    centerPylon.position.set(skidCenterX, 0.9, skidCenterZ);
-    arenaGroup.add(centerPylon);
-
-    // 16 FIA red/white apex kerbs around the 22m drift circle (2 InstancedMeshes)
-    const kerbGeo = new THREE.BoxGeometry(2.4, 0.09, 0.65);
-    disposables.push(kerbGeo);
-    const kerbRedInst = new THREE.InstancedMesh(kerbGeo, kerbRedMat, 8);
-    const kerbWhiteInst = new THREE.InstancedMesh(kerbGeo, safetyWhiteMat, 8);
-    const dummyObj = new THREE.Object3D();
-    for (let i = 0; i < 16; i++) {
-      const ang = (i / 16) * Math.PI * 2;
-      dummyObj.position.set(
-        skidCenterX + Math.cos(ang) * 22.8,
-        0.045,
-        skidCenterZ + Math.sin(ang) * 22.8
-      );
-      dummyObj.rotation.set(0, -ang + Math.PI / 2, 0);
-      dummyObj.scale.set(1, 1, 1);
-      dummyObj.updateMatrix();
-      if (i % 2 === 0) kerbRedInst.setMatrixAt(i >> 1, dummyObj.matrix);
-      else kerbWhiteInst.setMatrixAt(i >> 1, dummyObj.matrix);
-    }
-    kerbRedInst.instanceMatrix.needsUpdate = true;
-    kerbWhiteInst.instanceMatrix.needsUpdate = true;
-    arenaGroup.add(kerbRedInst, kerbWhiteInst);
-
-    // (3) Slalom Cones & Pit-Lane Safety Cones (single InstancedMesh for 36 cones!)
-    const coneGeo = new THREE.ConeGeometry(0.24, 0.72, 8);
-    disposables.push(coneGeo);
-    const conePositions: Array<[number, number]> = [];
-    // 12 slalom cones at x = +74m
-    for (let i = 0; i < 12; i++) {
-      conePositions.push([74 + (i % 2 === 0 ? -1.4 : 1.4), -6 + i * 7.5]);
-    }
-    // 12 cones lining the suspension course entry
-    for (let i = 0; i < 6; i++) {
-      conePositions.push([-17.2, 10 + i * 12]);
-      conePositions.push([-26.8, 10 + i * 12]);
-    }
-    // 12 cones lining the runway entry pit lane
-    for (let i = 0; i < 6; i++) {
-      conePositions.push([-6.5, -10 + i * 5]);
-      conePositions.push([6.5, -10 + i * 5]);
-    }
-    const coneInst = new THREE.InstancedMesh(coneGeo, safetyOrangeMat, conePositions.length);
-    for (let i = 0; i < conePositions.length; i++) {
-      dummyObj.position.set(conePositions[i][0], 0.36, conePositions[i][1]);
-      dummyObj.rotation.set(0, 0, 0);
-      dummyObj.scale.set(1, 1, 1);
-      dummyObj.updateMatrix();
-      coneInst.setMatrixAt(i, dummyObj.matrix);
-    }
-    coneInst.instanceMatrix.needsUpdate = true;
-    arenaGroup.add(coneInst);
-
-    // (4) Mega Stunt Jump Ramp + Concrete Landing Deck (x = +116m, z = 34m..74m)
-    const jumpShape = new THREE.Shape();
-    jumpShape.moveTo(0, 0);
-    jumpShape.lineTo(12, 0);
-    jumpShape.lineTo(12, 3.0);
-    jumpShape.quadraticCurveTo(5.5, 0.9, 0, 0);
-    const jumpGeo = new THREE.ExtrudeGeometry(jumpShape, { depth: 7.2, bevelEnabled: false });
-    jumpGeo.rotateY(-Math.PI / 2);
-    jumpGeo.translate(3.6, 0, 0);
-    disposables.push(jumpGeo);
-
-    const launchRamp = new THREE.Mesh(jumpGeo, safetyOrangeMat);
-    launchRamp.position.set(116, 0, 34);
-    launchRamp.receiveShadow = true;
-    arenaGroup.add(launchRamp);
-
-    const landRamp = new THREE.Mesh(jumpGeo, steelDarkMat);
-    landRamp.rotation.y = Math.PI;
-    landRamp.position.set(116, 0, 74);
-    landRamp.receiveShadow = true;
-    arenaGroup.add(landRamp);
-
-    const landDeckGeo = new THREE.BoxGeometry(7.2, 3.0, 8.0);
-    disposables.push(landDeckGeo);
-    const landDeck = new THREE.Mesh(landDeckGeo, concreteMat);
-    landDeck.position.set(116, 1.5, 62);
-    landDeck.receiveShadow = true;
-    arenaGroup.add(landDeck);
-
-    // (5) Crash Lab Telemetry Observation Tower (x = -14.5m, z = 84m overlooking impact wall)
-    const towerGroup = new THREE.Group();
-    towerGroup.position.set(-14.5, 0, 84);
-    const towerBaseGeo = new THREE.BoxGeometry(5.2, 3.6, 4.6);
-    const towerDeckGeo = new THREE.BoxGeometry(6.0, 3.0, 5.4);
-    const towerGlassGeo = new THREE.BoxGeometry(6.12, 1.55, 5.52);
-    const towerRoofGeo = new THREE.BoxGeometry(6.4, 0.35, 5.8);
-    disposables.push(towerBaseGeo, towerDeckGeo, towerGlassGeo, towerRoofGeo);
-
-    const tBase = new THREE.Mesh(towerBaseGeo, concreteMat);
-    tBase.position.y = 1.8;
-    tBase.castShadow = true;
-    tBase.receiveShadow = true;
-    const tDeck = new THREE.Mesh(towerDeckGeo, steelDarkMat);
-    tDeck.position.y = 5.1;
-    tDeck.castShadow = true;
-    const tGlass = new THREE.Mesh(towerGlassGeo, glassTowerMat);
-    tGlass.position.y = 5.25;
-    const tRoof = new THREE.Mesh(towerRoofGeo, safetyOrangeMat);
-    tRoof.position.y = 6.75;
-    towerGroup.add(tBase, tDeck, tGlass, tRoof);
-    arenaGroup.add(towerGroup);
-
-    // (6) Perimeter Concrete Jersey Barriers & Rubber Tire Stacks (2 InstancedMeshes!)
-    const jerseyGeo = new THREE.BoxGeometry(0.65, 0.92, 3.4);
-    disposables.push(jerseyGeo);
-    const jerseyCoords: Array<[number, number, number]> = [];
-    for (let i = 0; i < 6; i++) {
-      jerseyCoords.push([-10.6, -12 + i * 3.7, 0]);
-      jerseyCoords.push([10.6, -12 + i * 3.7, 0]);
-    }
-    for (let i = 0; i < 4; i++) {
-      jerseyCoords.push([-10.6, 62 + i * 3.7, 0]);
-      jerseyCoords.push([10.6, 62 + i * 3.7, 0]);
-    }
-    const jerseyInst = new THREE.InstancedMesh(jerseyGeo, concreteMat, jerseyCoords.length);
-    for (let i = 0; i < jerseyCoords.length; i++) {
-      dummyObj.position.set(jerseyCoords[i][0], 0.46, jerseyCoords[i][1]);
-      dummyObj.rotation.set(0, jerseyCoords[i][2], 0);
-      dummyObj.scale.set(1, 1, 1);
-      dummyObj.updateMatrix();
-      jerseyInst.setMatrixAt(i, dummyObj.matrix);
-    }
-    jerseyInst.instanceMatrix.needsUpdate = true;
-    arenaGroup.add(jerseyInst);
-
-    const tireStackGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.28, 12);
-    disposables.push(tireStackGeo);
-    const tirePositions: Array<[number, number, number]> = [];
-    for (const [tx, tz] of [
-      [-11.2, 48], [-11.2, 49.0], [11.2, 48], [11.2, 49.0],
-      [62, 45], [62, 46.0], [62, 47.0],
-      [-32, 82], [-32, 83.0], [-32, 84.0],
-    ] as const) {
-      for (let h = 0; h < 3; h++) {
-        tirePositions.push([tx, 0.14 + h * 0.28, tz]);
+    // Helper: build exact solid ramp geometry directly from a physics height sampler
+    const buildRampMesh = (
+      xMin: number,
+      xMax: number,
+      zStartOffset: number,
+      length: number,
+      sampler: (x: number, z: number, wallZ: number) => number,
+      mat: THREE.Material
+    ): THREE.Mesh => {
+      const z0 = frontZ + zStartOffset;
+      const zSegs = 20;
+      const positions: number[] = [];
+      const addTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+        positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      };
+      for (let iz = 0; iz < zSegs; iz++) {
+        const za = z0 + (iz / zSegs) * length;
+        const zb = z0 + ((iz + 1) / zSegs) * length;
+        const ha = Math.max(0.015, sampler(0, za, frontZ));
+        const hb = Math.max(0.015, sampler(0, zb, frontZ));
+        // Top deck
+        addTri([xMin, ha, za], [xMin, hb, zb], [xMax, hb, zb]);
+        addTri([xMin, ha, za], [xMax, hb, zb], [xMax, ha, za]);
+        // Left side cheek
+        addTri([xMin, 0, za], [xMin, 0, zb], [xMin, hb, zb]);
+        addTri([xMin, 0, za], [xMin, hb, zb], [xMin, ha, za]);
+        // Right side cheek
+        addTri([xMax, 0, za], [xMax, ha, za], [xMax, hb, zb]);
+        addTri([xMax, 0, za], [xMax, hb, zb], [xMax, 0, zb]);
       }
-    }
-    const tireInst = new THREE.InstancedMesh(tireStackGeo, tireRubberMat, tirePositions.length);
-    for (let i = 0; i < tirePositions.length; i++) {
-      dummyObj.position.set(tirePositions[i][0], tirePositions[i][1], tirePositions[i][2]);
-      dummyObj.rotation.set(0, 0, 0);
-      dummyObj.scale.set(1, 1, 1);
-      dummyObj.updateMatrix();
-      tireInst.setMatrixAt(i, dummyObj.matrix);
-    }
-    tireInst.instanceMatrix.needsUpdate = true;
-    arenaGroup.add(tireInst);
+      // Back wall face
+      const zBack = z0 + length;
+      const hBack = Math.max(0.015, sampler(0, zBack, frontZ));
+      addTri([xMin, 0, zBack], [xMax, 0, zBack], [xMax, hBack, zBack]);
+      addTri([xMin, 0, zBack], [xMax, hBack, zBack], [xMin, hBack, zBack]);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.computeVertexNormals();
+      disposables.push(geo);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      return mesh;
+    };
 
-    // (7) Proving Ground Shipping Containers on far left (x = -114m)
-    const containerGeo = new THREE.BoxGeometry(2.5, 2.6, 12.0);
-    const contBlueMat = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.62, metalness: 0.28 });
-    disposables.push(containerGeo, contBlueMat);
-    const c1 = new THREE.Mesh(containerGeo, kerbRedMat);
-    c1.position.set(-114, 1.3, 46);
-    const c2 = new THREE.Mesh(containerGeo, contBlueMat);
-    c2.position.set(-114, 1.3, 62);
-    const c3 = new THREE.Mesh(containerGeo, steelDarkMat);
-    c3.position.set(-114, 3.9, 54);
-    c3.rotation.y = 0.08;
-    arenaGroup.add(c1, c2, c3);
+    // (1) Full-Width Stunt Jump Ramp (x = +76m)
+    const sjSpec = OBSTACLE_SPEC['stunt-jump'];
+    const stuntJumpGroup = new THREE.Group();
+    stuntJumpGroup.name = 'Obstacle_StuntJump';
+    stuntJumpGroup.position.x = PERMANENT_OBSTACLE_LANES['stunt-jump'];
+    stuntJumpGroup.add(
+      buildRampMesh(
+        -sjSpec.halfW,
+        sjSpec.halfW,
+        sjSpec.zStartOffset,
+        sjSpec.length,
+        sampleStuntJumpHeight,
+        safetyOrangeMat
+      )
+    );
+    const lipGeo = new THREE.BoxGeometry(sjSpec.halfW * 2, 0.08, 0.45);
+    disposables.push(lipGeo);
+    const lip = new THREE.Mesh(lipGeo, hazardYellowMat);
+    lip.position.set(0, sjSpec.maxHeight - 0.04, frontZ + sjSpec.zStartOffset + sjSpec.length - 0.22);
+    stuntJumpGroup.add(lip);
+    group.add(stuntJumpGroup);
 
-    group.add(arenaGroup);
+    // (2) Narrow 1-Wheel Kicker Ramp (x = +94m)
+    const hrSpec = OBSTACLE_SPEC['half-ramp'];
+    const halfRampGroup = new THREE.Group();
+    halfRampGroup.name = 'Obstacle_HalfRamp';
+    halfRampGroup.position.x = PERMANENT_OBSTACLE_LANES['half-ramp'];
+    halfRampGroup.add(
+      buildRampMesh(
+        hrSpec.xMin,
+        hrSpec.xMax,
+        hrSpec.zStartOffset,
+        hrSpec.length,
+        sampleHalfRampHeight,
+        hazardYellowMat
+      )
+    );
+    group.add(halfRampGroup);
+
+    // (3) 5-Post Steel Crash Bollards (x = +112m)
+    const bSpec = OBSTACLE_SPEC.bollard;
+    const bollardGroup = new THREE.Group();
+    bollardGroup.name = 'Obstacle_Bollards';
+    bollardGroup.position.x = PERMANENT_OBSTACLE_LANES.bollard;
+    const bandGeo = new THREE.CylinderGeometry(0.255, 0.255, 0.18, 16);
+    disposables.push(bandGeo);
+    for (const post of bSpec.posts) {
+      const pGeo = new THREE.CylinderGeometry(post.r, post.r, bSpec.height, 16);
+      disposables.push(pGeo);
+      const pMesh = new THREE.Mesh(pGeo, redSteelMat);
+      pMesh.position.set(post.x, bSpec.height * 0.5, frontZ + post.zOff);
+      pMesh.castShadow = true;
+      pMesh.receiveShadow = true;
+      bollardGroup.add(pMesh);
+
+      const band = new THREE.Mesh(bandGeo, hazardYellowMat);
+      band.position.set(post.x, bSpec.height * 0.72, frontZ + post.zOff);
+      bollardGroup.add(band);
+    }
+    group.add(bollardGroup);
+
+    // (4) V-Funnel Twin Angled Steel Crusher Walls (x = -112m)
+    const swSpec = OBSTACLE_SPEC['split-wall'];
+    const splitWallGroup = new THREE.Group();
+    splitWallGroup.name = 'Obstacle_SplitWall';
+    splitWallGroup.position.x = PERMANENT_OBSTACLE_LANES['split-wall'];
+    const dxW = swSpec.outerHalfW - swSpec.innerGapHalfW;
+    const wallLen = Math.hypot(swSpec.length, dxW);
+    const wallAngle = Math.atan2(dxW, swSpec.length);
+    const wingGeo = new THREE.BoxGeometry(0.55, swSpec.height, wallLen);
+    const trimGeo = new THREE.BoxGeometry(0.62, 0.26, wallLen);
+    disposables.push(wingGeo, trimGeo);
+    const midZ = frontZ + swSpec.zStartOffset + swSpec.length * 0.5;
+    const midX = (swSpec.outerHalfW + swSpec.innerGapHalfW) * 0.5 + 0.26;
+    for (const side of [-1, 1] as const) {
+      const wMesh = new THREE.Mesh(wingGeo, concreteMat);
+      wMesh.position.set(side * midX, swSpec.height * 0.5, midZ);
+      wMesh.rotation.y = side * wallAngle;
+      wMesh.castShadow = true;
+      wMesh.receiveShadow = true;
+      splitWallGroup.add(wMesh);
+
+      const tMesh = new THREE.Mesh(trimGeo, steelDarkMat);
+      tMesh.position.set(side * midX, swSpec.height - 0.13, midZ);
+      tMesh.rotation.y = side * wallAngle;
+      splitWallGroup.add(tMesh);
+    }
+    group.add(splitWallGroup);
   }
 
   // 4. Soft Grounded Radial Contact Shadow beneath chassis (tracks car cleanly, no per-tire shadows)
