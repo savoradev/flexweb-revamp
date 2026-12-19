@@ -798,6 +798,7 @@ export class CarMeshDeformer {
       }
       this.gpuSkin?.setActive(false);
       this.gpuSkin?.setWallClampZ(1e6);
+      this.gpuSkin?.setChassisSplit(false, -0.15, 0, 0, 0, 0, 0, 0);
       const pose = physics.livePose;
       applyRigidPoseToGroup(this.bodyAssembly, pose);
       // Shift from cabin origin (0, 0.65, 0) back to car ground origin (0, 0, 0) in rotated basis
@@ -842,6 +843,17 @@ export class CarMeshDeformer {
 
       this.gpuSkin.setWallClampZ(
         physics.impactType === 'full' ? GRID_MAP_SPEC.wallFrontZ + 0.012 : 1e6
+      );
+      const cs = physics.chassisSplit;
+      this.gpuSkin.setChassisSplit(
+        cs.active,
+        cs.splitZRest,
+        cs.rearOffsetX,
+        cs.rearOffsetY,
+        cs.rearOffsetZ,
+        cs.rearPitch,
+        cs.rearYaw,
+        cs.rearRoll
       );
       this.gpuSkin.uploadNodeState(
         this.nodeDisp,

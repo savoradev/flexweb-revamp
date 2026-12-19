@@ -697,6 +697,25 @@ export class SoftBodyCarPhysics {
     rearGlass: false,
   };
 
+  /** Genuine CrashBreakup-style two-half chassis split state (front/rear independent rigid separation). */
+  public chassisSplit = {
+    active: false,
+    splitZRest: -0.15,
+    splitTime: 0,
+    rearOffsetX: 0,
+    rearOffsetY: 0,
+    rearOffsetZ: 0,
+    rearVelX: 0,
+    rearVelY: 0,
+    rearVelZ: 0,
+    rearPitch: 0,
+    rearYaw: 0,
+    rearRoll: 0,
+    rearAngVelX: 0,
+    rearAngVelY: 0,
+    rearAngVelZ: 0,
+  };
+
   public engineSmokeIntensity = 0;
   public engineFireIntensity = 0;
   public impactShakeIntensity = 0;
@@ -2163,6 +2182,22 @@ export class SoftBodyCarPhysics {
     this.glassBroken.doorGlassL = false;
     this.glassBroken.doorGlassR = false;
     this.glassBroken.rearGlass = false;
+
+    this.chassisSplit.active = false;
+    this.chassisSplit.splitZRest = -0.15;
+    this.chassisSplit.splitTime = 0;
+    this.chassisSplit.rearOffsetX = 0;
+    this.chassisSplit.rearOffsetY = 0;
+    this.chassisSplit.rearOffsetZ = 0;
+    this.chassisSplit.rearVelX = 0;
+    this.chassisSplit.rearVelY = 0;
+    this.chassisSplit.rearVelZ = 0;
+    this.chassisSplit.rearPitch = 0;
+    this.chassisSplit.rearYaw = 0;
+    this.chassisSplit.rearRoll = 0;
+    this.chassisSplit.rearAngVelX = 0;
+    this.chassisSplit.rearAngVelY = 0;
+    this.chassisSplit.rearAngVelZ = 0;
 
     this.engineSmokeIntensity = 0;
     this.engineFireIntensity = 0;
@@ -6088,6 +6123,100 @@ export class SoftBodyCarPhysics {
         ) {
           const impScale = Math.min(1.25, intensity);
           this.triggerBreakGroup('trunk_hinge', nRearC.x, nRearC.y + 0.10, nRearC.z, nRearC.vx * 0.55 + 0.9, Math.max(0.35, nRearC.vy * 0.4 + 0.85 * impScale), nRearC.vz * 0.5 - 0.9, 1.8, -1.5, 1.2, intensity);
+        }
+
+        // Genuine CrashBreakup-style two-half chassis split on extreme high-speed slicing impacts!
+        const cs = this.chassisSplit;
+        const speedFactor = clamp(this.targetSpeedKmh / 160, 0.7, 1.9);
+        const shouldSplit =
+          !cs.active &&
+          !isAirborneRamp &&
+          ((this.impactType === 'side-pole' && this.targetSpeedKmh >= 135 && impactAge > 0.04) ||
+            (this.impactType === 'pole' && this.targetSpeedKmh >= 185 && impactAge > 0.055) ||
+            (this.impactType === 'wedge' && this.targetSpeedKmh >= 165 && impactAge > 0.05) ||
+            ((this.impactType === 'pillars' || this.impactType === 'split-wall') &&
+              this.targetSpeedKmh >= 175 &&
+              impactAge > 0.055));
+        if (shouldSplit) {
+          cs.active = true;
+          cs.splitZRest = this.impactType === 'side-pole' ? -0.05 : -0.28;
+          cs.splitTime = 0;
+          const latSign = this.impactType === 'side-pole' ? 1.0 : this.cabinYawRad >= 0 ? -1.0 : 1.0;
+          cs.rearVelX = latSign * (2.6 + speedFactor * 1.45);
+          cs.rearVelY = 1.65 + speedFactor * 0.75;
+          cs.rearVelZ = -(2.4 + speedFactor * 1.85);
+          cs.rearAngVelX = 0.85 * speedFactor;
+          cs.rearAngVelY = latSign * (1.75 + speedFactor * 0.65);
+          cs.rearAngVelZ = -latSign * 0.95 * speedFactor;
+          // Emit dramatic sparks & debris burst right at the torn chassis seam!
+          this.pendingBursts.push({
+            x: this.cabinCenterX,
+            y: Math.max(0.45, this.cabinCenterY),
+            z: this.cabinCenterZ,
+            intensity: clamp(1.35 * speedFactor, 1.1, 2.2),
+            impactType: this.impactType,
+          });
+          for (let sp = 0; sp < 10; sp++) {
+            this.emitScrapeSpark(
+              this.cabinCenterX + (sp - 4.5) * 0.14,
+              Math.max(0.32, this.cabinCenterY - 0.1 + (sp % 3) * 0.18),
+              this.cabinCenterZ,
+              latSign * (1.5 + (sp % 4) * 1.1),
+              1.8 + (sp % 3) * 1.3,
+              -1.2 - (sp % 5) * 0.7,
+              1.6
+            );
+          }
+        }
+        if (cs.active) {
+          cs.splitTime += evalDt;
+          // Integrate rear-half rigid separation with gravity, ground bounce, tarmac friction & settling
+          cs.rearVelY -= 9.81 * evalDt;
+          cs.rearOffsetX += cs.rearVelX * evalDt;
+          cs.rearOffsetY += cs.rearVelY * evalDt;
+          cs.rearOffsetZ += cs.rearVelZ * evalDt;
+          cs.rearPitch += cs.rearAngVelX * evalDt;
+          cs.rearYaw += cs.rearAngVelY * evalDt;
+          cs.rearRoll += cs.rearAngVelZ * evalDt;
+
+          // Keep separated rear half resting flat on the tarmac plane (never sinking underground)
+          if (cs.rearOffsetY < -0.04) {
+            cs.rearOffsetY = -0.04;
+            if (cs.rearVelY < -0.8) {
+              cs.rearVelY = -cs.rearVelY * 0.24;
+              this.emitScrapeSpark(
+                this.cabinCenterX + cs.rearOffsetX,
+                0.08,
+                this.cabinCenterZ + cs.rearOffsetZ,
+                cs.rearVelX * 0.3,
+                1.2,
+                cs.rearVelZ * 0.3,
+                0.9
+              );
+            } else {
+              cs.rearVelY = 0;
+            }
+            const friction = Math.exp(-3.4 * evalDt);
+            cs.rearVelX *= friction;
+            cs.rearVelZ *= friction;
+            cs.rearAngVelX *= Math.exp(-4.2 * evalDt);
+            cs.rearAngVelY *= Math.exp(-3.2 * evalDt);
+            cs.rearAngVelZ *= Math.exp(-4.2 * evalDt);
+            // Gently settle pitch/roll toward flat on tarmac once slow
+            const speedRear = Math.hypot(cs.rearVelX, cs.rearVelZ);
+            if (speedRear < 1.2) {
+              cs.rearPitch *= Math.exp(-3.0 * evalDt);
+              cs.rearRoll *= Math.exp(-3.0 * evalDt);
+            }
+          } else {
+            const airDamp = Math.exp(-0.35 * evalDt);
+            cs.rearAngVelX *= airDamp;
+            cs.rearAngVelY *= airDamp;
+            cs.rearAngVelZ *= airDamp;
+          }
+          // Soft bound so the severed half never flies off into infinity
+          cs.rearOffsetX = clamp(cs.rearOffsetX, -14, 14);
+          cs.rearOffsetZ = clamp(cs.rearOffsetZ, -14, 14);
         }
 
         // Dynamic angular spring-damper solver for all 4 hinged panels (hood, doorL, doorR, trunk)

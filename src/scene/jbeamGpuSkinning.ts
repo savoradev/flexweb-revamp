@@ -29,9 +29,15 @@ export class JBeamGpuSkinningState {
     uCarScale: { value: THREE.Vector3 };
     uPanelDetached: { value: Float32Array };
     uWallClampZ: { value: number };
+    uChassisSplitActive: { value: number };
+    uChassisSplitZ: { value: number };
+    uRearSplitOffset: { value: THREE.Vector3 };
+    uRearSplitRot: { value: THREE.Matrix3 };
   };
 
   private readonly patchedMaterials = new WeakSet<THREE.Material>();
+  private readonly splitEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly splitMat4 = new THREE.Matrix4();
 
   constructor(nodeCount: number, restPositions?: Float32Array) {
     this.nodeCount = Math.min(JBEAM_TEX_WIDTH, nodeCount);
@@ -64,6 +70,10 @@ export class JBeamGpuSkinningState {
       uCarScale: { value: new THREE.Vector3(1, 1, 1) },
       uPanelDetached: { value: new Float32Array(MAX_JBEAM_PANELS) },
       uWallClampZ: { value: 1e6 },
+      uChassisSplitActive: { value: 0 },
+      uChassisSplitZ: { value: -0.15 },
+      uRearSplitOffset: { value: new THREE.Vector3(0, 0, 0) },
+      uRearSplitRot: { value: new THREE.Matrix3() },
     };
 
     // Dedicated GPU-deformed shadow depth material so real-time car shadows match crumpled bodywork!
@@ -99,6 +109,28 @@ export class JBeamGpuSkinningState {
 
   public setWallClampZ(clampZ: number): void {
     this.uniforms.uWallClampZ.value = clampZ;
+  }
+
+  public setChassisSplit(
+    active: boolean,
+    splitZ: number,
+    ox: number,
+    oy: number,
+    oz: number,
+    pitch: number,
+    yaw: number,
+    roll: number
+  ): void {
+    this.uniforms.uChassisSplitActive.value = active ? 1 : 0;
+    this.uniforms.uChassisSplitZ.value = splitZ;
+    this.uniforms.uRearSplitOffset.value.set(ox, oy, oz);
+    if (active) {
+      this.splitEuler.set(pitch, yaw, roll, 'YXZ');
+      this.splitMat4.makeRotationFromEuler(this.splitEuler);
+      this.uniforms.uRearSplitRot.value.setFromMatrix4(this.splitMat4);
+    } else {
+      this.uniforms.uRearSplitRot.value.identity();
+    }
   }
 
   public setPanelDetached(panelCode: number, detached: boolean): void {
@@ -189,6 +221,10 @@ uniform vec2 uFireSoot;
 uniform vec3 uCarScale;
 uniform float uPanelDetached[${MAX_JBEAM_PANELS}];
 uniform float uWallClampZ;
+uniform float uChassisSplitActive;
+uniform float uChassisSplitZ;
+uniform vec3 uRearSplitOffset;
+uniform mat3 uRearSplitRot;
 
 attribute vec3 aRestCarPos;
 attribute vec4 aNodeIdx0;
@@ -526,10 +562,10 @@ export function patchMaterialForJBeamGpuSkinning(
 ): void {
   const prevCompile = mat.onBeforeCompile;
   const cacheSuffix = isDepthOnly
-    ? 'jbeam-gpu-depth-v3'
+    ? 'jbeam-gpu-depth-v4'
     : isCarPaint
-      ? 'jbeam-gpu-paint-v3'
-      : 'jbeam-gpu-std-v3';
+      ? 'jbeam-gpu-paint-v4'
+      : 'jbeam-gpu-std-v4';
 
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
@@ -546,6 +582,10 @@ export function patchMaterialForJBeamGpuSkinning(
     shader.uniforms.uCarScale = state.uniforms.uCarScale;
     shader.uniforms.uPanelDetached = state.uniforms.uPanelDetached;
     shader.uniforms.uWallClampZ = state.uniforms.uWallClampZ;
+    shader.uniforms.uChassisSplitActive = state.uniforms.uChassisSplitActive;
+    shader.uniforms.uChassisSplitZ = state.uniforms.uChassisSplitZ;
+    shader.uniforms.uRearSplitOffset = state.uniforms.uRearSplitOffset;
+    shader.uniforms.uRearSplitRot = state.uniforms.uRearSplitRot;
 
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
@@ -563,8 +603,28 @@ export function patchMaterialForJBeamGpuSkinning(
         vJBeamCreaseWave = jbRes.creaseWave;
         if (jbRes.applied) {
           transformed += jbRes.posDelta;
+        }
+        if (uChassisSplitActive > 0.5 && aRestCarPos.z < uChassisSplitZ) {
+          vec3 splitPivot = vec3(0.0, 0.55, uChassisSplitZ);
+          transformed = uRearSplitRot * (transformed - splitPivot) + splitPivot + uRearSplitOffset;
         }`
       );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uChassisSplitActive;
+          uniform float uChassisSplitZ;
+          varying vec3 vJBeamRestPos;`
+        )
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
+          if (uChassisSplitActive > 0.5) {
+            float cutN = (fract(sin(dot(floor(vJBeamRestPos.xy * 12.0), vec2(127.1, 311.7))) * 43758.5453) - 0.5) * 0.14;
+            if (abs(vJBeamRestPos.z - (uChassisSplitZ + cutN)) < 0.085) discard;
+          }`
+        );
       return;
     }
 
@@ -586,6 +646,9 @@ export function patchMaterialForJBeamGpuSkinning(
             if (jbNLenSq > 1e-8) {
               objectNormal = jbNorm * inversesqrt(jbNLenSq);
             }
+          }
+          if (uChassisSplitActive > 0.5 && aRestCarPos.z < uChassisSplitZ) {
+            objectNormal = uRearSplitRot * objectNormal;
           }`
         )
         .replace(
@@ -593,6 +656,10 @@ export function patchMaterialForJBeamGpuSkinning(
           `#include <begin_vertex>
           if (jbRes.applied) {
             transformed += jbRes.posDelta;
+          }
+          if (uChassisSplitActive > 0.5 && aRestCarPos.z < uChassisSplitZ) {
+            vec3 splitPivot = vec3(0.0, 0.55, uChassisSplitZ);
+            transformed = uRearSplitRot * (transformed - splitPivot) + splitPivot + uRearSplitOffset;
           }`
         );
     } else {
@@ -606,15 +673,22 @@ export function patchMaterialForJBeamGpuSkinning(
         vJBeamCreaseWave = jbRes.creaseWave;
         if (jbRes.applied) {
           transformed += jbRes.posDelta;
+        }
+        if (uChassisSplitActive > 0.5 && aRestCarPos.z < uChassisSplitZ) {
+          vec3 splitPivot = vec3(0.0, 0.55, uChassisSplitZ);
+          transformed = uRearSplitRot * (transformed - splitPivot) + splitPivot + uRearSplitOffset;
         }`
       );
     }
 
     // Fragment shader: ZERO dFdx/dFdy flat-triangle normal injection! 100% silky-smooth Phong reflections!
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <common>',
-      `#include <common>
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
       uniform float uJBeamActive;
+      uniform float uChassisSplitActive;
+      uniform float uChassisSplitZ;
       varying float vJBeamDmg;
       varying float vJBeamSoot;
       varying vec3 vJBeamRestPos;
@@ -632,7 +706,15 @@ export function patchMaterialForJBeamGpuSkinning(
         float d = jbeamSootHash(i + vec2(1.0, 1.0));
         return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
       }`
-    );
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>
+        if (uChassisSplitActive > 0.5) {
+          float tearN = (jbeamSootNoise(vec2(vJBeamRestPos.x * 5.2, vJBeamRestPos.y * 6.4)) - 0.5) * 0.14;
+          if (abs(vJBeamRestPos.z - (uChassisSplitZ + tearN)) < 0.085) discard;
+        }`
+      );
 
     if (isCarPaint) {
       // Pure glossy UE5 metallic micro-flake clearcoat paint with subtle crease-valley depth & engine fire soot (ZERO grey scratches!)
@@ -640,6 +722,13 @@ export function patchMaterialForJBeamGpuSkinning(
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+          if (uChassisSplitActive > 0.5) {
+            float tearRimN = (jbeamSootNoise(vec2(vJBeamRestPos.x * 5.2, vJBeamRestPos.y * 6.4)) - 0.5) * 0.14;
+            float cutDist = abs(vJBeamRestPos.z - (uChassisSplitZ + tearRimN));
+            if (cutDist < 0.17) {
+              diffuseColor.rgb = mix(vec3(0.09, 0.075, 0.07), diffuseColor.rgb, smoothstep(0.085, 0.17, cutDist));
+            }
+          }
           if (uJBeamActive > 0.5) {
             if (vJBeamDmg > 0.08) {
               float creaseShade = clamp(1.0 - (vJBeamDmg - 0.08) * (0.18 + vJBeamCreaseWave * 0.08), 0.64, 1.0);
