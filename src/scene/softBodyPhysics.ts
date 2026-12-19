@@ -2815,7 +2815,9 @@ export class SoftBodyCarPhysics {
     if (type === 'offset40' || type === 'small25') {
       const edgeX =
         type === 'offset40' ? BARRIER_SPEC.offset40EdgeX : BARRIER_SPEC.small25EdgeX;
-      return n.z >= wallZ - 0.006 && n.z <= wallZ + 4.4 && lx >= edgeX - 0.01 && lx <= 4.6;
+      const maxX = type === 'offset40' ? 4.54 : 3.66;
+      const maxDepth = type === 'offset40' ? 2.08 : 2.04;
+      return n.z >= wallZ - 0.006 && n.z <= wallZ + maxDepth && lx >= edgeX - 0.01 && lx <= maxX;
     }
     if (type === 'pole' || type === 'side-pole') {
       const pcz = wallZ + BARRIER_SPEC.poleRadius;
@@ -2881,7 +2883,7 @@ export class SoftBodyCarPhysics {
       if (n.z >= z0 - 0.02 && n.z <= z0 + spec.length + 0.1) {
         const u = clamp((n.z - z0) / spec.length, 0, 1);
         const innerX = spec.outerHalfW - u * (spec.outerHalfW - spec.innerGapHalfW);
-        return Math.abs(lx) >= innerX - 0.04 && Math.abs(lx) <= spec.outerHalfW + 0.45;
+        return Math.abs(lx) >= innerX - 0.04 && Math.abs(lx) <= innerX + 0.72;
       }
       return false;
     }
@@ -3530,11 +3532,13 @@ export class SoftBodyCarPhysics {
         this.impactType === 'offset40'
           ? BARRIER_SPEC.offset40EdgeX
           : BARRIER_SPEC.small25EdgeX;
+      const maxX = this.impactType === 'offset40' ? 4.54 : 3.66;
+      const maxDepth = this.impactType === 'offset40' ? 2.08 : 2.04;
       const r = BARRIER_SPEC.cornerRadius;
 
-      // Primary front face for x >= edgeX + r
-      if (n.x >= edgeX + r) {
-        if (n.z >= wallZ) {
+      // Primary front face strictly within visible barrier box [edgeX + r, maxX] x [wallZ, wallZ + maxDepth]
+      if (n.x >= edgeX + r && n.x <= maxX) {
+        if (n.z >= wallZ && n.z <= wallZ + maxDepth) {
           n.z = wallZ;
           if (n.vz > 0) {
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.42, n.vz * 0.018));
@@ -3551,7 +3555,7 @@ export class SoftBodyCarPhysics {
       }
 
       // Rounded rigid corner at (edgeX + r, wallZ + r) — causes realistic glancing lateral kick & yaw!
-      if (n.z >= wallZ && n.z <= wallZ + 4.0) {
+      if (n.z >= wallZ && n.z <= wallZ + maxDepth) {
         if (n.z <= wallZ + r) {
           const cx = edgeX + r;
           const cz = wallZ + r;
@@ -3893,7 +3897,7 @@ export class SoftBodyCarPhysics {
       if (n.z >= zStart && n.z <= zEnd && n.y < spec.height) {
         const u = clamp((n.z - zStart) / spec.length, 0, 1);
         const innerX = spec.outerHalfW - u * (spec.outerHalfW - spec.innerGapHalfW);
-        if (Math.abs(n.x) >= innerX && Math.abs(n.x) <= spec.outerHalfW + 0.5) {
+        if (Math.abs(n.x) >= innerX && Math.abs(n.x) <= innerX + 0.72) {
           const sideSign = n.x >= 0 ? 1 : -1;
           // Inward-pointing wall normal of the V-funnel steel jaws
           const slopeX = spec.outerHalfW - spec.innerGapHalfW;
@@ -4009,7 +4013,7 @@ export class SoftBodyCarPhysics {
       const zStart = wallZ + spec.zStartOffset;
       const zEnd = zStart + spec.depth;
       let hit = false;
-      if (n.z >= zStart && n.z <= zEnd && n.y < spec.height && Math.abs(n.x) >= spec.gapHalfW && Math.abs(n.x) <= spec.outerHalfW + 0.2) {
+      if (n.z >= zStart && n.z <= zEnd && n.y < spec.height && Math.abs(n.x) >= spec.gapHalfW && Math.abs(n.x) <= spec.outerHalfW + 0.08) {
         const sideSign = n.x >= 0 ? 1 : -1;
         const distFront = n.z - zStart;
         const distSide = Math.abs(n.x) - spec.gapHalfW;

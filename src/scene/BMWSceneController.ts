@@ -330,6 +330,8 @@ export class BMWSceneController {
     this.controls.maxPolarAngle = Math.PI * 0.492;
     this.controls.minPolarAngle = 0.08;
     this.controls.enablePan = true;
+    this.controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+    this.renderer.domElement.style.touchAction = 'none';
     this.controls.update();
 
     this.controls.addEventListener('start', () => {

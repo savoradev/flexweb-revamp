@@ -25,19 +25,55 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
     const mutedLabel = isLight ? 'text-[#475569]' : 'text-[#94a3b8]';
     const gripLine = isLight ? 'bg-[#cbd5e1]' : 'bg-white/20';
 
-    const bindHold = (onDown: () => void, onUp: () => void) => ({
-      onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
-        e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        onDown();
-      },
-      onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
-        e.preventDefault();
-        onUp();
-      },
-      onPointerCancel: () => onUp(),
-      onLostPointerCapture: () => onUp(),
-    });
+    const activePointersRef = React.useRef<Record<string, Set<number>>>({});
+
+    const bindHold = (key: string, onDown: () => void, onUp: () => void) => {
+      const getSet = () => {
+        let s = activePointersRef.current[key];
+        if (!s) {
+          s = new Set<number>();
+          activePointersRef.current[key] = s;
+        }
+        return s;
+      };
+      const release = (pointerId: number) => {
+        const s = getSet();
+        if (s.delete(pointerId) && s.size === 0) {
+          onUp();
+        }
+      };
+      return {
+        onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore capture errors on synthetic/older touch browsers
+          }
+          const s = getSet();
+          const wasEmpty = s.size === 0;
+          s.add(e.pointerId);
+          if (wasEmpty) onDown();
+        },
+        onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+          e.preventDefault();
+          e.stopPropagation();
+          release(e.pointerId);
+        },
+        onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
+          e.stopPropagation();
+          release(e.pointerId);
+        },
+        onLostPointerCapture: (e: React.PointerEvent<HTMLButtonElement>) => {
+          e.stopPropagation();
+          release(e.pointerId);
+        },
+        onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
+          e.preventDefault();
+        },
+      };
+    };
 
     const steerLeftActive = activeControls.steer > 0.2;
     const steerRightActive = activeControls.steer < -0.2;
@@ -51,6 +87,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
         <div
           data-testid="driving-arrows"
           aria-label="On-screen steering arrows"
+          onPointerDown={(e) => e.stopPropagation()}
           className={`pointer-events-auto fixed bottom-4 left-4 sm:bottom-5 sm:left-5 z-10 flex items-center gap-2 rounded-2xl border p-2 shadow-xl select-none touch-none transition-colors duration-200 ${surfaceBg}`}
         >
           <button
@@ -59,6 +96,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
             aria-label="Steer Left"
             aria-pressed={steerLeftActive}
             {...bindHold(
+              'left',
               () => onTouchControlChange({ steer: 1 }),
               () => onTouchControlChange({ steer: 0 })
             )}
@@ -78,6 +116,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
             aria-label="Steer Right"
             aria-pressed={steerRightActive}
             {...bindHold(
+              'right',
               () => onTouchControlChange({ steer: -1 }),
               () => onTouchControlChange({ steer: 0 })
             )}
@@ -96,6 +135,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
         <div
           data-testid="driving-pedals"
           aria-label="On-screen driving pedals"
+          onPointerDown={(e) => e.stopPropagation()}
           className={`pointer-events-auto fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-10 flex items-end gap-2 rounded-2xl border p-2 shadow-xl select-none touch-none transition-colors duration-200 ${surfaceBg}`}
         >
           {/* Handbrake (P) */}
@@ -105,6 +145,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
             aria-label="Handbrake"
             aria-pressed={handbrakeLit}
             {...bindHold(
+              'handbrake',
               () => onTouchControlChange({ handbrake: true }),
               () => onTouchControlChange({ handbrake: false })
             )}
@@ -125,6 +166,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
             aria-label="Brake and Reverse Pedal"
             aria-pressed={brakeLit}
             {...bindHold(
+              'brake',
               () => onTouchControlChange({ brake: 1 }),
               () => onTouchControlChange({ brake: 0 })
             )}
@@ -149,6 +191,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
             aria-label="Gas Accelerator Pedal"
             aria-pressed={gasLit}
             {...bindHold(
+              'gas',
               () => onTouchControlChange({ throttle: 1 }),
               () => onTouchControlChange({ throttle: 0 })
             )}
