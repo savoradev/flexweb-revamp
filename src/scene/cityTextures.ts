@@ -638,44 +638,151 @@ function buildCityAsphaltTextures(aniso: number): {
   roughness: THREE.CanvasTexture;
   bump: THREE.CanvasTexture;
 } {
-  const S = 512;
+  const S = 1024;
   const [cCol, gCol] = makeCanvas(S, S);
   const [cRgh, gRgh] = makeCanvas(S, S);
   const [cBmp, gBmp] = makeCanvas(S, S);
   const rand = seededRand(606);
 
-  gCol.fillStyle = '#2d3035';
+  // Base aged asphalt binder
+  gCol.fillStyle = '#33363b';
   gCol.fillRect(0, 0, S, S);
-  gRgh.fillStyle = '#c4c4c4';
+  gRgh.fillStyle = '#d4d4d4';
   gRgh.fillRect(0, 0, S, S);
-  gBmp.fillStyle = '#808080';
+  gBmp.fillStyle = '#7e7e7e';
   gBmp.fillRect(0, 0, S, S);
 
-  for (let i = 0; i < 16000; i++) {
+  // 1. Broad weathered tonal blotches (tileable via wrapped radial gradients)
+  for (let i = 0; i < 64; i++) {
     const x = rand() * S;
     const y = rand() * S;
-    const v = 32 + Math.round(rand() * 36);
-    const sz = 1 + (rand() > 0.8 ? 1.5 : 0);
-    gCol.fillStyle = `rgb(${v},${v + 1},${v + 3})`;
+    const rad = 54 + rand() * 140;
+    const lighter = rand() > 0.45;
+    const alpha = 0.04 + rand() * 0.07;
+    const colStr = lighter
+      ? `rgba(88, 92, 99, ${alpha.toFixed(3)})`
+      : `rgba(22, 24, 28, ${(alpha * 1.15).toFixed(3)})`;
+    const rghStr = lighter
+      ? `rgba(232, 232, 232, ${(alpha * 1.2).toFixed(3)})`
+      : `rgba(170, 170, 170, ${(alpha * 1.2).toFixed(3)})`;
+    for (const ox of [-S, 0, S]) {
+      for (const oy of [-S, 0, S]) {
+        const px = x + ox;
+        const py = y + oy;
+        if (px + rad < 0 || px - rad > S || py + rad < 0 || py - rad > S) continue;
+        const gr = gCol.createRadialGradient(px, py, 2, px, py, rad);
+        gr.addColorStop(0, colStr);
+        gr.addColorStop(1, 'rgba(0,0,0,0)');
+        gCol.fillStyle = gr;
+        gCol.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+
+        const grR = gRgh.createRadialGradient(px, py, 2, px, py, rad);
+        grR.addColorStop(0, rghStr);
+        grR.addColorStop(1, 'rgba(0,0,0,0)');
+        gRgh.fillStyle = grR;
+        gRgh.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+      }
+    }
+  }
+
+  // 2. Subtle tire-polished wheel tracks (slightly smoother & marginally warmer grey)
+  const trackBands = [S * 0.24, S * 0.76];
+  for (const tx of trackBands) {
+    const gr = gCol.createLinearGradient(tx - 88, 0, tx + 88, 0);
+    gr.addColorStop(0, 'rgba(66,70,76,0)');
+    gr.addColorStop(0.5, 'rgba(66,70,76,0.08)');
+    gr.addColorStop(1, 'rgba(66,70,76,0)');
+    gCol.fillStyle = gr;
+    gCol.fillRect(tx - 88, 0, 176, S);
+
+    const grR = gRgh.createLinearGradient(tx - 88, 0, tx + 88, 0);
+    grR.addColorStop(0, 'rgba(155,155,155,0)');
+    grR.addColorStop(0.5, 'rgba(155,155,155,0.18)');
+    grR.addColorStop(1, 'rgba(155,155,155,0)');
+    gRgh.fillStyle = grR;
+    gRgh.fillRect(tx - 88, 0, 176, S);
+  }
+
+  // 3. Multi-scale crushed stone aggregate (coarse basalt chips + fine quartz mineral grit)
+  // Coarse aggregate (3–5px irregular chips)
+  for (let i = 0; i < 14000; i++) {
+    const x = rand() * S;
+    const y = rand() * S;
+    const tone = rand();
+    const v =
+      tone > 0.86
+        ? 84 + Math.round(rand() * 34) // light granite/quartz stone
+        : tone > 0.35
+          ? 44 + Math.round(rand() * 28) // mid asphalt stone
+          : 20 + Math.round(rand() * 18); // dark basalt cavity
+    const warm = Math.round((rand() - 0.5) * 6);
+    const w = 1.6 + rand() * 2.6;
+    const h = 1.4 + rand() * 2.4;
+    gCol.fillStyle = `rgb(${v + warm},${v + 1},${v + 3 - warm})`;
+    gCol.fillRect(x, y, w, h);
+
+    const bv = tone > 0.86 ? 176 + Math.round(rand() * 58) : tone > 0.35 ? 116 + Math.round(rand() * 56) : 52 + Math.round(rand() * 44);
+    gBmp.fillStyle = `rgb(${bv},${bv},${bv})`;
+    gBmp.fillRect(x, y, w, h);
+
+    const rv = tone > 0.86 ? 170 + Math.round(rand() * 34) : 196 + Math.round(rand() * 46);
+    gRgh.fillStyle = `rgb(${rv},${rv},${rv})`;
+    gRgh.fillRect(x, y, w, h);
+  }
+
+  // Fine high-frequency mineral grain (1–2px)
+  for (let i = 0; i < 42000; i++) {
+    const x = rand() * S;
+    const y = rand() * S;
+    const spark = rand() > 0.93;
+    const v = spark ? 112 + Math.round(rand() * 42) : 26 + Math.round(rand() * 44);
+    const sz = spark ? 1.2 : 1.0 + (rand() > 0.75 ? 0.9 : 0);
+    gCol.fillStyle = `rgb(${v},${v + 1},${v + 2})`;
     gCol.fillRect(x, y, sz, sz);
-    const bv = 88 + Math.round(rand() * 86);
+    const bv = spark ? 215 : 80 + Math.round(rand() * 110);
     gBmp.fillStyle = `rgb(${bv},${bv},${bv})`;
     gBmp.fillRect(x, y, sz, sz);
   }
 
-  gCol.strokeStyle = 'rgba(18,20,24,0.34)';
-  gCol.lineWidth = 1.2;
-  for (let k = 0; k < 7; k++) {
-    gCol.beginPath();
+  // 4. Glossy dark tar sealant repair lines & hairline cracks
+  for (let k = 0; k < 10; k++) {
+    const isTarSeal = k < 5;
     let cx = rand() * S;
     let cy = rand() * S;
-    gCol.moveTo(cx, cy);
-    for (let s = 0; s < 5; s++) {
-      cx += (rand() - 0.5) * 44;
-      cy += (rand() - 0.5) * 44;
-      gCol.lineTo(cx, cy);
+    const pts: Array<[number, number]> = [[cx, cy]];
+    const segs = isTarSeal ? 8 : 5;
+    const dir = rand() * Math.PI * 2;
+    for (let s = 0; s < segs; s++) {
+      const ang = dir + (rand() - 0.5) * 1.1;
+      const len = (isTarSeal ? 38 : 22) + rand() * (isTarSeal ? 56 : 30);
+      cx += Math.cos(ang) * len;
+      cy += Math.sin(ang) * len;
+      pts.push([cx, cy]);
     }
-    gCol.stroke();
+    const drawStroke = (ctx: CanvasRenderingContext2D, style: string, width: number) => {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const ox of [-S, 0, S]) {
+        for (const oy of [-S, 0, S]) {
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0] + ox, pts[0][1] + oy);
+          for (let i = 1; i < pts.length; i++) {
+            ctx.lineTo(pts[i][0] + ox, pts[i][1] + oy);
+          }
+          ctx.stroke();
+        }
+      }
+    };
+    if (isTarSeal) {
+      drawStroke(gCol, 'rgba(14, 16, 19, 0.72)', 4.2);
+      drawStroke(gRgh, 'rgba(68, 68, 68, 0.82)', 4.8); // smooth glossy tar strip
+      drawStroke(gBmp, 'rgba(165, 165, 165, 0.55)', 3.8);
+    } else {
+      drawStroke(gCol, 'rgba(12, 13, 16, 0.58)', 1.5);
+      drawStroke(gBmp, 'rgba(24, 24, 24, 0.75)', 1.8); // recessed hairline crack
+    }
   }
 
   return {
