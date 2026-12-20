@@ -223,6 +223,10 @@ export class BMWSceneController {
   private autoHazardsDismissed = false;
   private suppressManualHazards = false;
   private fleet: FleetVehicle[] = [];
+  private readonly extraShadowCache = new WeakMap<
+    FleetVehicle,
+    { slot: number; x: number; z: number; crush: number; lift: number; yaw: number }
+  >();
   private activeVehicleId = 'car-1';
   private nextVehicleSeq = 1;
   private spawningVehicle = false;
@@ -2105,7 +2109,7 @@ export class BMWSceneController {
     const cabinPose = phys.livePose;
     if (phys.phase === 'driving') {
       // Keep tires aligned upright on asphalt (yaw-only base) while sprung body rolls & pitches independently above them!
-      const fwdLen = Math.hypot(cabinPose.fx, cabinPose.fz) || 1;
+      const fwdLen = Math.sqrt(cabinPose.fx * cabinPose.fx + cabinPose.fz * cabinPose.fz) || 1;
       const fx = cabinPose.fx / fwdLen;
       const fz = cabinPose.fz / fwdLen;
       _wheelBasisX.set(fz, 0, -fx);
@@ -2525,7 +2529,7 @@ export class BMWSceneController {
 
           // Live mutual Car-to-Car soft-body collisions with ANY other spawned fleet vehicles (exact OBB contact check!)
           const aPose = this.physics.livePose;
-          const aLenF = Math.hypot(aPose.fx, aPose.fz) || 1;
+          const aLenF = Math.sqrt(aPose.fx * aPose.fx + aPose.fz * aPose.fz) || 1;
           const afx = aPose.fx / aLenF;
           const afz = aPose.fz / aLenF;
           const alx = afz;
@@ -2540,27 +2544,31 @@ export class BMWSceneController {
             let colliding = false;
             if (dxC * dxC + dzC * dzC < 26.5) {
               const bPose = fv.physics.livePose;
-              const bLenF = Math.hypot(bPose.fx, bPose.fz) || 1;
+              const bLenF = Math.sqrt(bPose.fx * bPose.fx + bPose.fz * bPose.fz) || 1;
               const bfx = bPose.fx / bLenF;
               const bfz = bPose.fz / bLenF;
               const blx = bfz;
               const blz = -bfx;
-              // Check all 4 corners of A in B's local box, and vice-versa
-              for (const sx of [-1, 1] as const) {
-                for (const sz of [-1, 1] as const) {
+              for (let si = 0; si < 2 && !colliding; si++) {
+                const sx = si === 0 ? -1 : 1;
+                for (let sj = 0; sj < 2; sj++) {
+                  const sz = sj === 0 ? -1 : 1;
                   const ax = this.physics.cabinCenterX + alx * sx * halfW + afx * sz * halfL - fv.physics.cabinCenterX;
                   const az = this.physics.cabinCenterZ + alz * sx * halfW + afz * sz * halfL - fv.physics.cabinCenterZ;
                   if (Math.abs(ax * blx + az * blz) < halfW && Math.abs(ax * bfx + az * bfz) < halfL) {
                     colliding = true;
+                    break;
                   }
                   const bx = fv.physics.cabinCenterX + blx * sx * halfW + bfx * sz * halfL - this.physics.cabinCenterX;
                   const bz = fv.physics.cabinCenterZ + blz * sx * halfW + bfz * sz * halfL - this.physics.cabinCenterZ;
                   if (Math.abs(bx * alx + bz * alz) < halfW && Math.abs(bx * afx + bz * afz) < halfL) {
                     colliding = true;
+                    break;
                   }
                 }
               }
             }
+            let fvMoved = colliding;
             if (colliding) {
               if (this.physics.phase === 'driving') {
                 this.physics.impactType = 'c2c-headon';
@@ -2575,24 +2583,44 @@ export class BMWSceneController {
               this.drainEventsFor(fv.physics, fv.activeEntry, true);
               this.syncSingleCarVisuals(fv.activeEntry, fv.physics, fv.materials, true, simDt, false, true);
             } else if (fv.physics.phase !== 'idle' && fv.physics.phase !== 'settled') {
+              fvMoved = true;
               fv.physics.step(simDt);
               this.drainEventsFor(fv.physics, fv.activeEntry, true);
               fv.activeEntry.deformer.stepDetachedParts(simDt, fv.physics);
               this.stepDetachedWheelsFor(fv.activeEntry, simDt);
               this.syncSingleCarVisuals(fv.activeEntry, fv.physics, fv.materials, true, simDt, false, true);
             }
-            const ft = fv.physics.getTelemetry();
-            const fCrush = Math.max(0.65, 1 - ft.frontalCrushCm / 100 / BMW_DIMS.length);
-            const fLift = Math.min(1, Math.max(ft.rearLiftCm / 75, Math.max(0, (fv.physics.cabinCenterY - 0.72) / 2.2)));
-            this.studio.updateExtraVehicleShadow(
-              extraSlot++,
-              true,
-              fv.physics.cabinCenterX,
-              fv.physics.cabinCenterZ,
-              fCrush,
-              fLift,
-              fv.physics.cabinYawRad
-            );
+            let cached = this.extraShadowCache.get(fv);
+            const posChanged =
+              !cached ||
+              cached.x !== fv.physics.cabinCenterX ||
+              cached.z !== fv.physics.cabinCenterZ ||
+              cached.yaw !== fv.physics.cabinYawRad;
+            if (!cached || fvMoved || posChanged || cached.slot !== extraSlot) {
+              const needsTel = fvMoved || posChanged;
+              const ft = needsTel ? fv.physics.getTelemetry() : null;
+              const fCrush = ft ? Math.max(0.65, 1 - ft.frontalCrushCm / 100 / BMW_DIMS.length) : cached!.crush;
+              const fLift = ft ? Math.min(1, Math.max(ft.rearLiftCm / 75, Math.max(0, (fv.physics.cabinCenterY - 0.72) / 2.2))) : cached!.lift;
+              cached = {
+                slot: extraSlot,
+                x: fv.physics.cabinCenterX,
+                z: fv.physics.cabinCenterZ,
+                crush: fCrush,
+                lift: fLift,
+                yaw: fv.physics.cabinYawRad,
+              };
+              this.extraShadowCache.set(fv, cached);
+              this.studio.updateExtraVehicleShadow(
+                extraSlot,
+                true,
+                cached.x,
+                cached.z,
+                cached.crush,
+                cached.lift,
+                cached.yaw
+              );
+            }
+            extraSlot++;
           }
           for (let s = extraSlot; s < 4; s++) {
             this.studio.updateExtraVehicleShadow(s, false, 0, 0, 1, 0, 0);

@@ -1808,7 +1808,7 @@ function createVolumetricCloudMaterial(
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mvPosition;
         float dist = max(0.5, -mvPosition.z);
-        gl_PointSize = aAlpha > 0.002 ? clamp(aSize * (uScale / dist), 2.0, 260.0) : 0.0;
+        gl_PointSize = aAlpha > 0.002 ? clamp(aSize * (uScale / dist), 2.0, 190.0) : 0.0;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -1935,7 +1935,7 @@ export class CrashEffectsSystem {
   private readonly debrisPieces: DebrisPiece[] = [];
   private readonly debrisMesh: THREE.InstancedMesh;
   private readonly debrisGeo: THREE.BufferGeometry;
-  private readonly debrisMat: THREE.MeshPhysicalMaterial;
+  private readonly debrisMat: THREE.MeshStandardMaterial;
 
   private readonly trimCount = 110;
   private readonly trimPieces: DebrisPiece[] = [];
@@ -1953,7 +1953,7 @@ export class CrashEffectsSystem {
   private readonly glassShards: DebrisPiece[] = [];
   private readonly glassMesh: THREE.InstancedMesh;
   private readonly glassGeo: THREE.BufferGeometry;
-  private readonly glassMat: THREE.MeshPhysicalMaterial;
+  private readonly glassMat: THREE.MeshStandardMaterial;
 
   private readonly steamCount = 48;
   private readonly steamParticles: SteamParticle[] = [];
@@ -2050,7 +2050,7 @@ export class CrashEffectsSystem {
     scale: number;
   }> = [];
   private readonly fluidDropGeo: THREE.BufferGeometry;
-  private readonly fluidDropMat: THREE.MeshPhysicalMaterial;
+  private readonly fluidDropMat: THREE.MeshStandardMaterial;
   private readonly fluidDropMesh: THREE.InstancedMesh;
   private fluidDropSpawnAccum = 0;
   private puddleAnchored = false;
@@ -2073,12 +2073,11 @@ export class CrashEffectsSystem {
 
     // 1A. Thin curved clearcoated painted sheet-metal flakes
     this.debrisGeo = buildSheetMetalShardGeometry();
-    this.debrisMat = new THREE.MeshPhysicalMaterial({
+    this.debrisMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#ffffff'),
-      roughness: 0.18,
-      metalness: 0.72,
-      clearcoat: 0.96,
-      clearcoatRoughness: 0.08,
+      roughness: 0.16,
+      metalness: 0.76,
+      envMapIntensity: 1.55,
       side: THREE.DoubleSide,
     });
     this.debrisMesh = new THREE.InstancedMesh(this.debrisGeo, this.debrisMat, this.debrisCount);
@@ -2176,12 +2175,11 @@ export class CrashEffectsSystem {
 
     // 2B. Razor-thin flat jagged tempered-glass splinters
     this.glassGeo = buildGlassSplinterGeometry();
-    this.glassMat = new THREE.MeshPhysicalMaterial({
+    this.glassMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#e2f2ff'),
       roughness: 0.05,
-      metalness: 0.12,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
+      metalness: 0.22,
+      envMapIntensity: 1.8,
       transparent: true,
       opacity: 0.74,
       side: THREE.DoubleSide,
@@ -2549,12 +2547,11 @@ export class CrashEffectsSystem {
 
     // 7. Glossy dripping coolant & motor-oil droplets falling from punctured engine bay to feed the puddle progressively
     this.fluidDropGeo = new THREE.SphereGeometry(0.022, 6, 5);
-    this.fluidDropMat = new THREE.MeshPhysicalMaterial({
+    this.fluidDropMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#ffffff'),
       roughness: 0.08,
-      metalness: 0.15,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
+      metalness: 0.22,
+      envMapIntensity: 1.65,
     });
     this.fluidDropMesh = new THREE.InstancedMesh(this.fluidDropGeo, this.fluidDropMat, this.fluidDropCount);
     this.fluidDropMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -2949,7 +2946,8 @@ export class CrashEffectsSystem {
       const pose = physics.livePose;
       while (this.steamSpawnAccum >= 1) {
         this.steamSpawnAccum -= 1;
-        for (const side of [1, -1] as const) {
+        for (let si = 0; si < 2; si++) {
+          const side = si === 0 ? 1 : -1;
           const wx = pose.x + pose.rx * (side * 0.79) + pose.fx * -1.33;
           const wz = pose.z + pose.rz * (side * 0.79) + pose.fz * -1.33;
           for (let i = 0; i < this.steamCount; i++) {
@@ -3405,8 +3403,8 @@ export class CrashEffectsSystem {
     };
 
     if (canSkidDrive || canSkidImpact) {
-      const wheelCorners: readonly (0 | 1 | 2 | 3)[] = [0, 1, 2, 3];
-      for (const w of wheelCorners) {
+      for (let wi = 0; wi < 4; wi++) {
+        const w = wi as 0 | 1 | 2 | 3;
         const rb = this.wheelRibbons[w];
         if (physics.isWheelDetached(w)) {
           finishWheelRibbon(w);
@@ -3441,7 +3439,7 @@ export class CrashEffectsSystem {
 
         const dx = hub.worldX - rb.prevX;
         const dz = hub.worldZ - rb.prevZ;
-        const segLen = Math.hypot(dx, dz);
+        const segLen = Math.sqrt(dx * dx + dz * dz);
         if (segLen > 2.4) {
           // Teleport/reset guard
           rb.hasEdges = false;

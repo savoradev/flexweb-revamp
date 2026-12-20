@@ -1990,6 +1990,8 @@ export function buildAutomotiveStudio(
 
   let shadowsAllowed = true;
   let currentThemeId: StudioId = 'daylight';
+  let lastSnapX = Number.NaN;
+  let lastSnapZ = Number.NaN;
 
   // Freeze matrices on all static proving-ground meshes (~120 meshes) so Three.js skips redundant per-frame transforms
   const dynamicRoots = new Set<THREE.Object3D>([
@@ -2106,6 +2108,8 @@ export function buildAutomotiveStudio(
       keyLight.castShadow = !isSoftwareGl && shadowsAllowed && currentThemeId !== 'midnight';
       if (keyLight.shadow.mapSize.width !== mapSize) {
         keyLight.shadow.mapSize.set(mapSize, mapSize);
+        lastSnapX = Number.NaN;
+        lastSnapZ = Number.NaN;
         if (keyLight.shadow.map) {
           keyLight.shadow.map.dispose();
           keyLight.shadow.map = null;
@@ -2145,9 +2149,13 @@ export function buildAutomotiveStudio(
       const shadowTexelWorld = 14.8 / Math.max(512, keyLight.shadow.mapSize.width);
       const snapX = Math.round(x / shadowTexelWorld) * shadowTexelWorld;
       const snapZ = Math.round(z / shadowTexelWorld) * shadowTexelWorld;
-      keyLight.target.position.set(snapX, 0.5, snapZ);
-      keyLight.position.set(snapX + keyLightOffset.x, keyLightOffset.y, snapZ + keyLightOffset.z);
-      keyLight.target.updateMatrixWorld();
+      if (snapX !== lastSnapX || snapZ !== lastSnapZ) {
+        lastSnapX = snapX;
+        lastSnapZ = snapZ;
+        keyLight.target.position.set(snapX, 0.5, snapZ);
+        keyLight.position.set(snapX + keyLightOffset.x, keyLightOffset.y, snapZ + keyLightOffset.z);
+        keyLight.target.updateMatrixWorld();
+      }
       skyDome.position.set(x, 0, z);
     },
     updateSecondCarShadow(

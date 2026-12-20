@@ -38,6 +38,15 @@ export class JBeamGpuSkinningState {
   private readonly patchedMaterials = new WeakSet<THREE.Material>();
   private readonly splitEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly splitMat4 = new THREE.Matrix4();
+  private prevTexValid = false;
+  private prevSplitActive = false;
+  private prevSplitZ = -0.15;
+  private prevSplitOx = 0;
+  private prevSplitOy = 0;
+  private prevSplitOz = 0;
+  private prevSplitPitch = 0;
+  private prevSplitYaw = 0;
+  private prevSplitRoll = 0;
 
   constructor(nodeCount: number, restPositions?: Float32Array) {
     this.nodeCount = Math.min(JBEAM_TEX_WIDTH, nodeCount);
@@ -94,6 +103,7 @@ export class JBeamGpuSkinningState {
       this.texData[r2 + 2] = restPositions[i3 + 2];
       this.texData[r2 + 3] = 1;
     }
+    this.prevTexValid = false;
     if (this.dataTexture) {
       this.dataTexture.needsUpdate = true;
     }
@@ -121,6 +131,27 @@ export class JBeamGpuSkinningState {
     yaw: number,
     roll: number
   ): void {
+    if (!active && !this.prevSplitActive) return;
+    if (
+      active === this.prevSplitActive &&
+      splitZ === this.prevSplitZ &&
+      ox === this.prevSplitOx &&
+      oy === this.prevSplitOy &&
+      oz === this.prevSplitOz &&
+      pitch === this.prevSplitPitch &&
+      yaw === this.prevSplitYaw &&
+      roll === this.prevSplitRoll
+    ) {
+      return;
+    }
+    this.prevSplitActive = active;
+    this.prevSplitZ = splitZ;
+    this.prevSplitOx = ox;
+    this.prevSplitOy = oy;
+    this.prevSplitOz = oz;
+    this.prevSplitPitch = pitch;
+    this.prevSplitYaw = yaw;
+    this.prevSplitRoll = roll;
     this.uniforms.uChassisSplitActive.value = active ? 1 : 0;
     this.uniforms.uChassisSplitZ.value = splitZ;
     this.uniforms.uRearSplitOffset.value.set(ox, oy, oz);
@@ -159,22 +190,45 @@ export class JBeamGpuSkinningState {
     const data = this.texData;
     const count = Math.min(this.nodeCount, nodeDmg.length);
     const row1Base = JBEAM_TEX_WIDTH * 4;
+    let dirty = !this.prevTexValid;
 
     for (let i = 0; i < count; i++) {
       const i3 = i * 3;
       const i4 = i * 4;
-      data[i4] = nodeDisp[i3];
-      data[i4 + 1] = nodeDisp[i3 + 1];
-      data[i4 + 2] = nodeDisp[i3 + 2];
-      data[i4 + 3] = nodeDmg[i];
-
+      const dx = nodeDisp[i3];
+      const dy = nodeDisp[i3 + 1];
+      const dz = nodeDisp[i3 + 2];
+      const dmg = nodeDmg[i];
       const r1 = row1Base + i4;
-      data[r1] = nodeBend[i];
-      data[r1 + 1] = nodeAbrasion[i];
+      const bend = nodeBend[i];
+      const abr = nodeAbrasion[i];
+
+      if (
+        !dirty &&
+        (Math.abs(data[i4] - dx) > 1e-4 ||
+          Math.abs(data[i4 + 1] - dy) > 1e-4 ||
+          Math.abs(data[i4 + 2] - dz) > 1e-4 ||
+          Math.abs(data[i4 + 3] - dmg) > 5e-4 ||
+          Math.abs(data[r1] - bend) > 5e-4 ||
+          Math.abs(data[r1 + 1] - abr) > 5e-4)
+      ) {
+        dirty = true;
+      }
+
+      data[i4] = dx;
+      data[i4 + 1] = dy;
+      data[i4 + 2] = dz;
+      data[i4 + 3] = dmg;
+
+      data[r1] = bend;
+      data[r1 + 1] = abr;
       data[r1 + 2] = 0;
       data[r1 + 3] = 0;
     }
-    this.dataTexture.needsUpdate = true;
+    if (dirty) {
+      this.prevTexValid = true;
+      this.dataTexture.needsUpdate = true;
+    }
 
     this.uniforms.uPoseRight.value.set(pose.rx, pose.ry, pose.rz);
     this.uniforms.uPoseUp.value.set(pose.ux, pose.uy, pose.uz);
@@ -187,6 +241,7 @@ export class JBeamGpuSkinningState {
     // Zero ONLY rows 0 and 1 (preserve Row 2 rest node positions!)
     const rows01Len = JBEAM_TEX_WIDTH * 2 * 4;
     this.texData.fill(0, 0, rows01Len);
+    this.prevTexValid = false;
     this.dataTexture.needsUpdate = true;
     this.uniforms.uJBeamActive.value = 0;
     this.uniforms.uPoseRight.value.set(1, 0, 0);
@@ -196,6 +251,18 @@ export class JBeamGpuSkinningState {
     this.uniforms.uFireSoot.value.set(0, 0);
     this.uniforms.uPanelDetached.value.fill(0);
     this.uniforms.uWallClampZ.value = 1e6;
+    this.prevSplitActive = false;
+    this.prevSplitZ = -0.15;
+    this.prevSplitOx = 0;
+    this.prevSplitOy = 0;
+    this.prevSplitOz = 0;
+    this.prevSplitPitch = 0;
+    this.prevSplitYaw = 0;
+    this.prevSplitRoll = 0;
+    this.uniforms.uChassisSplitActive.value = 0;
+    this.uniforms.uChassisSplitZ.value = -0.15;
+    this.uniforms.uRearSplitOffset.value.set(0, 0, 0);
+    this.uniforms.uRearSplitRot.value.identity();
   }
 
   public patchMaterial(mat: THREE.Material, isCarPaint = false): void {
