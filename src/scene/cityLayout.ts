@@ -76,17 +76,17 @@ export interface CityRoadLine {
 }
 
 export const CITY_SPEC = {
-  /** Playable world half-extent (440m × 440m downtown) */
-  halfExtent: 216,
+  /** Playable world half-extent (~600m × 600m realistic downtown center) */
+  halfExtent: 296,
   /** Raised concrete sidewalk height (m) */
   curbHeight: 0.14,
   /** Width of concrete sidewalk border around each city block (m) */
   sidewalkWidth: 3.4,
-  /** Road centerlines along X (North-South avenues) */
-  avenueXs: [-160, -80, 0, 80, 160] as readonly number[],
-  /** Road centerlines along Z (East-West cross streets) */
-  streetZs: [-160, -80, 0, 80, 160] as readonly number[],
-  /** Half-width of main Grand Boulevard (x = 0): 16m total (4 lanes) */
+  /** Road centerlines along X (7 North-South avenues) */
+  avenueXs: [-240, -160, -80, 0, 80, 160, 240] as readonly number[],
+  /** Road centerlines along Z (7 East-West cross streets) */
+  streetZs: [-240, -160, -80, 0, 80, 160, 240] as readonly number[],
+  /** Half-width of main Grand Boulevards (x = 0 and z = 0): 16m total (4 lanes) */
   grandBlvdHalfW: 8.0,
   /** Half-width of standard 2-lane city streets: 12m total */
   streetHalfW: 6.0,
@@ -105,8 +105,8 @@ export const CITY_ROADS: readonly CityRoadLine[] = [
   ...CITY_SPEC.streetZs.map((z) => ({
     axis: 'x' as const,
     coord: z,
-    halfWidth: CITY_SPEC.streetHalfW,
-    isGrandBoulevard: false,
+    halfWidth: z === 0 ? CITY_SPEC.grandBlvdHalfW : CITY_SPEC.streetHalfW,
+    isGrandBoulevard: z === 0,
   })),
 ];
 
@@ -139,20 +139,20 @@ function buildCityLayout(): CityLayoutData {
   const stZs = CITY_SPEC.streetZs;
   const sw = CITY_SPEC.sidewalkWidth;
 
-  const getRoadHalfW = (coord: number, isAvenue: boolean): number =>
-    isAvenue && coord === 0 ? CITY_SPEC.grandBlvdHalfW : CITY_SPEC.streetHalfW;
+  const getRoadHalfW = (coord: number): number =>
+    coord === 0 ? CITY_SPEC.grandBlvdHalfW : CITY_SPEC.streetHalfW;
 
-  // Build 4×4 = 16 downtown blocks between [-160, -80, 0, 80, 160]
+  // Build 6×6 = 36 downtown blocks between [-240, -160, -80, 0, 80, 160, 240]
   for (let bx = 0; bx < avXs.length - 1; bx++) {
-    const minX = avXs[bx] + getRoadHalfW(avXs[bx], true);
-    const maxX = avXs[bx + 1] - getRoadHalfW(avXs[bx + 1], true);
+    const minX = avXs[bx] + getRoadHalfW(avXs[bx]);
+    const maxX = avXs[bx + 1] - getRoadHalfW(avXs[bx + 1]);
 
     for (let bz = 0; bz < stZs.length - 1; bz++) {
-      const minZ = stZs[bz] + getRoadHalfW(stZs[bz], false);
-      const maxZ = stZs[bz + 1] - getRoadHalfW(stZs[bz + 1], false);
+      const minZ = stZs[bz] + getRoadHalfW(stZs[bz]);
+      const maxZ = stZs[bz + 1] - getRoadHalfW(stZs[bz + 1]);
 
-      // Block (2, 2) = [8..74] x [6..74] right beside Grand Boulevard is a lush Civic Park & Plaza!
-      const isPark = bx === 2 && bz === 2;
+      // Central Civic Park at (3, 3) beside the Grand Crossroads + Westside Plaza Park at (1, 2)
+      const isPark = (bx === 3 && bz === 3) || (bx === 1 && bz === 2);
       blocks.push({ bx, bz, minX, maxX, minZ, maxZ, isPark });
 
       const innerMinX = minX + sw;
@@ -162,10 +162,12 @@ function buildCityLayout(): CityLayoutData {
       const innerW = innerMaxX - innerMinX;
       const innerD = innerMaxZ - innerMinZ;
 
-      // Distance from Grand Boulevard (x = 0) drives skyline height (Financial District canyon!)
+      // Distance from the Grand Downtown Crossroads (0, 0) drives realistic skyline height hierarchy
       const blockCenterX = 0.5 * (minX + maxX);
       const blockCenterZ = 0.5 * (minZ + maxZ);
-      const isDowntownCore = Math.abs(blockCenterX) < 60 && Math.abs(blockCenterZ) < 110;
+      const distFromCore = Math.hypot(blockCenterX, blockCenterZ);
+      const isDowntownCore = distFromCore < 125;
+      const isMidtown = distFromCore < 210;
 
       if (isPark) {
         // Central Civic Park: decorative stone fountain base in the middle + perimeter trees
@@ -252,17 +254,19 @@ function buildCityLayout(): CityLayoutData {
 
           const cx = 0.5 * (x0 + x1);
           const cz = 0.5 * (z0 + z1);
-          const facesGrandBlvd = Math.abs(cx) < 42;
+          const facesGrandBlvd = Math.abs(cx) < 46 || Math.abs(cz) < 46;
           const styles = isDowntownCore || facesGrandBlvd ? coreStyles : midStyles;
           const style = styles[Math.floor(rand() * styles.length)];
 
           let h: number;
-          if (facesGrandBlvd && (style === 'glassBlue' || style === 'glassCharcoal')) {
-            h = 34 + rand() * 30; // 34..64m downtown towers
+          if (isDowntownCore && facesGrandBlvd && (style === 'glassBlue' || style === 'glassCharcoal')) {
+            h = 46 + rand() * 42; // 46..88m iconic downtown financial skyscrapers
           } else if (isDowntownCore) {
-            h = 22 + rand() * 24; // 22..46m core mid/high-rises
+            h = 30 + rand() * 32; // 30..62m core high-rises
+          } else if (isMidtown) {
+            h = 18 + rand() * 22; // 18..40m midtown commercial blocks
           } else {
-            h = 12 + rand() * 18; // 12..30m outer urban blocks
+            h = 11 + rand() * 16; // 11..27m outer urban ring
           }
           // Round height to 3.6m floor module so window rows align cleanly!
           const plinthH = 4.4;
@@ -271,7 +275,7 @@ function buildCityLayout(): CityLayoutData {
 
           const palette = tintsByStyle[style];
           const tint = palette[Math.floor(rand() * palette.length)];
-          const setbackFrac = h >= 36 && rand() > 0.35 ? 0.72 : 0;
+          const setbackFrac = h >= 36 && rand() > 0.32 ? 0.72 : 0;
 
           buildings.push({
             id: `b_${bx}_${bz}_${p}`,
@@ -284,7 +288,7 @@ function buildCityLayout(): CityLayoutData {
             plinthH,
             setbackFrac,
             hasRooftopUnit: rand() > 0.22,
-            hasAntenna: h >= 44 && rand() > 0.45,
+            hasAntenna: h >= 52 && rand() > 0.42,
             tint,
           });
 
@@ -299,7 +303,7 @@ function buildCityLayout(): CityLayoutData {
         }
       }
 
-      // Streetlamps & street trees placed cleanly along the outer sidewalk edge (inset 0.75m from curb)
+      // Streetlamps & street trees placed cleanly along the outer sidewalk edge (inset 0.78m from curb)
       const inset = 0.78;
       // North/South sidewalk edges (along avenues)
       for (const sideX of [minX + inset, maxX - inset]) {
@@ -347,12 +351,12 @@ function buildCityLayout(): CityLayoutData {
     }
   }
 
-  // Traffic light poles at the 9 main downtown intersections ([-80, 0, 80] × [-80, 0, 80])
-  const mainCoords = [-80, 0, 80];
+  // Traffic light poles at the 25 main downtown intersections ([-160, -80, 0, 80, 160]^2)
+  const mainCoords = [-160, -80, 0, 80, 160];
   for (const ix of mainCoords) {
     const hwX = ix === 0 ? CITY_SPEC.grandBlvdHalfW : CITY_SPEC.streetHalfW;
     for (const iz of mainCoords) {
-      const hwZ = CITY_SPEC.streetHalfW;
+      const hwZ = iz === 0 ? CITY_SPEC.grandBlvdHalfW : CITY_SPEC.streetHalfW;
       // Two diagonal traffic signal masts per intersection (clean, uncluttered, realistic!)
       poleColliders.push({
         kind: 'traffic',

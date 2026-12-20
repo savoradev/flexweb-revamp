@@ -1270,8 +1270,8 @@ test('Direct wall impacts emit zero sparks, high-speed scrapes spark, and 100% w
 
 test('Belasco Downtown City Map: clear Grand Boulevard spawn, sidewalk curbs, and real soft-body building collisions', async () => {
   const { CITY_LAYOUT, CITY_SPEC, sampleCityGroundHeight } = await import('./cityLayout');
-  assert.ok(CITY_LAYOUT.buildings.length >= 48, `Expected >=48 downtown buildings, got ${CITY_LAYOUT.buildings.length}`);
-  assert.equal(CITY_LAYOUT.blocks.length, 16, 'Expected 4x4=16 downtown city blocks');
+  assert.ok(CITY_LAYOUT.buildings.length >= 120, `Expected >=120 downtown buildings, got ${CITY_LAYOUT.buildings.length}`);
+  assert.equal(CITY_LAYOUT.blocks.length, 36, 'Expected 6x6=36 downtown city blocks');
   assert.equal(sampleCityGroundHeight(CITY_SPEC.spawnX, CITY_SPEC.spawnZ), 0, 'Grand Boulevard asphalt must be y=0');
   assert.equal(sampleCityGroundHeight(20, 20), CITY_SPEC.curbHeight, 'Sidewalk/block interior must be raised by curbHeight');
 

@@ -642,10 +642,10 @@ export function patchMaterialForJBeamGpuSkinning(
 ): void {
   const prevCompile = mat.onBeforeCompile;
   const cacheSuffix = isDepthOnly
-    ? 'jbeam-gpu-depth-v4'
+    ? 'jbeam-gpu-depth-v5'
     : isCarPaint
-      ? 'jbeam-gpu-paint-v4'
-      : 'jbeam-gpu-std-v4';
+      ? 'jbeam-gpu-paint-v5'
+      : 'jbeam-gpu-std-v5';
 
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
@@ -666,6 +666,9 @@ export function patchMaterialForJBeamGpuSkinning(
     shader.uniforms.uChassisSplitZ = state.uniforms.uChassisSplitZ;
     shader.uniforms.uRearSplitOffset = state.uniforms.uRearSplitOffset;
     shader.uniforms.uRearSplitRot = state.uniforms.uRearSplitRot;
+    shader.uniforms.uRainAmount = state.uniforms.uRainAmount;
+    shader.uniforms.uRainTime = state.uniforms.uRainTime;
+    shader.uniforms.uRainSpeedMs = state.uniforms.uRainSpeedMs;
 
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
@@ -839,25 +842,25 @@ export function patchMaterialForJBeamGpuSkinning(
           uv = vec2(restPos.x * 2.3, restPos.y * 2.5 - restPos.z * 0.38);
           flowT = t * (1.05 + windFlow * 0.82);
         }
-        // Layer 1: large prominent running teardrops + rivulets
-        vec4 L1 = jbeamRainDropLayer(uv, flowT, 2.9);
-        // Layer 2: medium running droplets
-        vec4 L2 = jbeamRainDropLayer(uv + vec2(0.43, 0.19), flowT * 1.22 + 2.3, 5.6);
-        // Layer 3: dense HD hemispherical static micro-beads sitting across the paint clearcoat
-        vec2 bGrid = uv * 15.5;
+        // Layer 1: prominent running teardrops + rivulets (~1.6cm)
+        vec4 L1 = jbeamRainDropLayer(uv, flowT, 4.2);
+        // Layer 2: medium running droplets (~0.9cm)
+        vec4 L2 = jbeamRainDropLayer(uv + vec2(0.43, 0.19), flowT * 1.24 + 2.3, 7.6);
+        // Layer 3: dense HD hemispherical static water beads sitting across the paint clearcoat
+        vec2 bGrid = uv * 13.0;
         vec2 bId = floor(bGrid);
         vec2 bGv = fract(bGrid) - 0.5;
         float bRnd = jbeamSootHash(bId);
         float bRnd2 = jbeamSootHash(bId + vec2(37.2, 19.7));
         vec2 bOff = vec2(bRnd - 0.5, bRnd2 - 0.5) * 0.44;
         vec2 bVec = bGv - bOff;
-        float bRad = 0.14 + bRnd2 * 0.14;
-        float bMask = smoothstep(bRad, bRad * 0.22, length(bVec)) * step(0.32, bRnd);
+        float bRad = 0.15 + bRnd2 * 0.14;
+        float bMask = smoothstep(bRad, bRad * 0.24, length(bVec)) * step(0.30, bRnd);
         float bCrest = clamp(-bVec.y / max(0.05, bRad) * 0.85 + 0.35, 0.0, 1.0) * bMask;
 
-        vec2 totalGrad = L1.xy + L2.xy * 0.82 + (bVec / max(0.06, bRad)) * bMask * 1.65;
+        vec2 totalGrad = L1.xy + L2.xy * 0.82 + (bVec / max(0.06, bRad)) * bMask * 1.55;
         float totalMask = clamp(max(max(L1.z, L2.z * 0.90), bMask * 0.88), 0.0, 1.0);
-        float totalCrest = clamp(max(max(L1.w, L2.w * 0.88), bCrest * 0.82), 0.0, 1.0);
+        float totalCrest = clamp(max(max(L1.w, L2.w * 0.88), bCrest * 0.84), 0.0, 1.0);
         return vec4(totalGrad, totalMask, totalCrest);
       }`
       )

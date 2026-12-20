@@ -368,20 +368,20 @@ export function buildCityMap(
             vec2 id = floor(uv);
             vec2 gv = fract(uv) - 0.5;
             float rnd = cityHash21(id);
-            vec2 center = (vec2(cityHash21(id + 13.7), cityHash21(id + 29.1)) - 0.5) * 0.42;
-            float age = fract(t * (0.72 + rnd * 0.46) + rnd * 6.283);
+            vec2 center = (vec2(cityHash21(id + 13.7), cityHash21(id + 29.1)) - 0.5) * 0.44;
+            float age = fract(t * (0.85 + rnd * 0.55) + rnd * 6.283);
             vec2 diff = gv - center;
             float dist = length(diff);
-            float radius = age * 0.44;
-            float ring = exp(-abs(dist - radius) * 34.0) * sin((dist - radius) * 58.0);
-            float fade = (1.0 - age) * (1.0 - age) * smoothstep(0.0, 0.08, age);
-            return (diff / (dist + 0.001)) * ring * fade;
+            float radius = age * 0.42;
+            float ring = exp(-abs(dist - radius) * 28.0) * sin((dist - radius) * 26.0);
+            float fade = (1.0 - age) * (1.0 - age) * smoothstep(0.0, 0.12, age) * step(0.28, rnd);
+            return (diff / (dist + 0.002)) * ring * fade;
           }
 
           vec2 cityRainRipples(vec2 wp, float t) {
-            vec2 r1 = cityRippleLayer(wp, t, 1.35);
-            vec2 r2 = cityRippleLayer(wp + vec2(4.3, -2.9), t * 1.17 + 0.37, 2.15);
-            return r1 + r2 * 0.72;
+            vec2 r1 = cityRippleLayer(wp, t, 2.55);
+            vec2 r2 = cityRippleLayer(wp + vec2(4.3, -2.9), t * 1.19 + 0.37, 4.15);
+            return r1 * 0.85 + r2 * 0.55;
           }`
         )
         .replace(
@@ -393,18 +393,22 @@ export function buildCityMap(
           float cityPuddleMask = 0.0;
           float cityWetRim = 0.0;
           if (uRainAmount > 0.005) {
-            vec2 pUv = vCityWorldPos.xz * 0.115;
-            float warp = (cityNoise(vCityWorldPos.xz * 0.34) - 0.5) * 0.22;
-            float pN = cityFbm(pUv + vec2(3.1, -1.7)) + warp;
-            float pLow = uIsSidewalk > 0.5 ? 0.55 : 0.46;
-            float pHigh = pLow + 0.085;
-            cityPuddleMask = smoothstep(pLow, pHigh, pN) * uRainAmount * (uIsSidewalk > 0.5 ? 0.85 : 1.0);
-            cityWetRim = smoothstep(pLow - 0.09, pLow + 0.02, pN) * (1.0 - cityPuddleMask) * uRainAmount;
+            // Multi-scale domain-warped organic puddles (~22-28% coverage in natural road depressions)
+            vec2 warpOff = vec2(
+              cityNoise(vCityWorldPos.xz * 0.24 + vec2(1.7, 9.2)),
+              cityNoise(vCityWorldPos.xz * 0.24 + vec2(-5.4, 3.8))
+            ) - 0.5;
+            vec2 pUv = vCityWorldPos.xz * 0.145 + warpOff * 0.55;
+            float pN = cityFbm(pUv + vec2(3.1, -1.7)) * 0.82 + cityNoise(vCityWorldPos.xz * 0.46) * 0.18;
+            float pLow = uIsSidewalk > 0.5 ? 0.59 : 0.535;
+            float pHigh = pLow + 0.065;
+            cityPuddleMask = smoothstep(pLow, pHigh, pN) * uRainAmount * (uIsSidewalk > 0.5 ? 0.78 : 1.0);
+            cityWetRim = smoothstep(pLow - 0.085, pLow + 0.015, pN) * (1.0 - cityPuddleMask) * uRainAmount;
 
-            // Porous wet tarmac darkens naturally; puddle basins look deeper & darker under water
-            diffuseColor.rgb *= mix(1.0, uIsSidewalk > 0.5 ? 0.74 : 0.62, uRainAmount);
-            diffuseColor.rgb *= mix(1.0, 0.72, cityWetRim);
-            diffuseColor.rgb *= mix(1.0, 0.44, cityPuddleMask);
+            // Porous wet tarmac darkens realistically; submerged puddle basins are deep dark wet stone
+            diffuseColor.rgb *= mix(1.0, uIsSidewalk > 0.5 ? 0.72 : 0.58, uRainAmount);
+            diffuseColor.rgb *= mix(1.0, 0.70, cityWetRim);
+            diffuseColor.rgb *= mix(1.0, 0.38, cityPuddleMask);
           }`
         )
         .replace(
@@ -412,18 +416,20 @@ export function buildCityMap(
           `#include <roughnessmap_fragment>
           roughnessFactor = clamp(roughnessFactor + (cityMacroN - 0.5) * 0.12, 0.34, 0.98);
           if (uRainAmount > 0.005) {
-            float dampR = uIsSidewalk > 0.5 ? 0.68 : 0.60;
+            float dampR = uIsSidewalk > 0.5 ? 0.70 : 0.64;
             roughnessFactor = mix(roughnessFactor, dampR, uRainAmount);
-            roughnessFactor = mix(roughnessFactor, 0.28, cityWetRim);
-            roughnessFactor = mix(roughnessFactor, 0.015, cityPuddleMask);
+            roughnessFactor = mix(roughnessFactor, 0.32, cityWetRim);
+            roughnessFactor = mix(roughnessFactor, 0.02, cityPuddleMask);
           }`
         )
         .replace(
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
           if (cityPuddleMask > 0.005) {
-            vec2 cRip = cityRainRipples(vCityWorldPos.xz, uRainTime);
-            vec3 waterWorldN = normalize(vec3(cRip.x * 0.22, 1.0, cRip.y * 0.22));
+            float ripCamDist = length(cameraPosition - vCityWorldPos);
+            float ripFade = 1.0 - smoothstep(14.0, 42.0, ripCamDist);
+            vec2 cRip = ripFade > 0.01 ? cityRainRipples(vCityWorldPos.xz, uRainTime) * ripFade : vec2(0.0);
+            vec3 waterWorldN = normalize(vec3(cRip.x * 0.065, 1.0, cRip.y * 0.065));
             vec3 waterViewN = normalize((viewMatrix * vec4(waterWorldN, 0.0)).xyz);
             normal = normalize(mix(normal, waterViewN, cityPuddleMask));
           }`
@@ -431,24 +437,30 @@ export function buildCityMap(
         .replace(
           '#include <opaque_fragment>',
           `if (uRainAmount > 0.005) {
-            vec3 Vw = normalize(cameraPosition - vCityWorldPos);
-            vec2 rRip = cityPuddleMask > 0.005 ? cityRainRipples(vCityWorldPos.xz, uRainTime) : vec2(0.0);
-            vec3 wN = normalize(vec3(rRip.x * 0.16, 1.0, rRip.y * 0.16));
+            vec3 toCam = cameraPosition - vCityWorldPos;
+            float camDist = length(toCam);
+            vec3 Vw = toCam / max(0.001, camDist);
+            float ripFade = 1.0 - smoothstep(14.0, 42.0, camDist);
+            vec2 rRip = (cityPuddleMask > 0.005 && ripFade > 0.01)
+              ? cityRainRipples(vCityWorldPos.xz, uRainTime) * ripFade
+              : vec2(0.0);
+            vec3 wN = normalize(vec3(rRip.x * 0.055, 1.0, rRip.y * 0.055));
             vec3 Rw = reflect(-Vw, wN);
             float ry = clamp(Rw.y, 0.0, 1.0);
-            vec2 reflCloudUv = Rw.xz / (ry + 0.34) * 1.15 + vec2(uRainTime * 0.012, -uRainTime * 0.007);
+            vec2 reflCloudUv = Rw.xz / (ry + 0.36) * 1.1 + vec2(uRainTime * 0.010, -uRainTime * 0.006);
             float rCloud = cityFbm(reflCloudUv);
-            vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, pow(ry, 0.52));
-            skyRefl = mix(skyRefl, uCloudLit, smoothstep(0.36, 0.72, rCloud) * 0.56 * smoothstep(0.02, 0.24, ry));
-            // Subtle warm skyline/streetlamp glow reflected near horizon at night
-            skyRefl += vec3(0.34, 0.25, 0.14) * (1.0 - smoothstep(0.0, 0.30, ry)) * uIsNight * 0.48;
+            vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, pow(ry, 0.55));
+            skyRefl = mix(skyRefl, uCloudLit, smoothstep(0.38, 0.76, rCloud) * 0.52 * smoothstep(0.02, 0.26, ry));
+            // Subtle warm urban skyline & streetlamp reflection at night
+            skyRefl += vec3(0.42, 0.30, 0.16) * (1.0 - smoothstep(0.0, 0.32, ry)) * uIsNight * 0.55;
             float ndv = clamp(dot(wN, Vw), 0.0, 1.0);
-            float fresnel = 0.06 + 0.94 * pow(1.0 - ndv, 4.0);
+            float fresnel = 0.08 + 0.92 * pow(1.0 - ndv, 3.2);
+            float distFade = 1.0 - smoothstep(95.0, 210.0, camDist);
             if (cityPuddleMask > 0.005) {
-              float reflWeight = cityPuddleMask * clamp(0.30 + fresnel * 0.68, 0.0, 0.95);
-              outgoingLight = mix(outgoingLight, skyRefl * 1.05, reflWeight);
+              float reflWeight = cityPuddleMask * clamp(0.14 + fresnel * 0.80, 0.0, 0.92) * distFade;
+              outgoingLight = mix(outgoingLight, skyRefl * 1.02, reflWeight);
             }
-            float dampSheen = (1.0 - cityPuddleMask) * uRainAmount * pow(1.0 - ndv, 4.4) * 0.22;
+            float dampSheen = (1.0 - cityPuddleMask) * uRainAmount * pow(1.0 - ndv, 4.8) * 0.16 * distFade;
             outgoingLight += skyRefl * dampSheen;
           }
           #include <opaque_fragment>`
@@ -456,8 +468,8 @@ export function buildCityMap(
     };
   };
 
-  // 1. Continuous City Asphalt Ground Plane (540m × 540m)
-  const groundSize = 540;
+  // 1. Continuous City Asphalt Ground Plane (760m × 760m covering the expanded 600m downtown)
+  const groundSize = 760;
   atlas.asphaltMap.repeat.set(groundSize / 11, groundSize / 11);
   atlas.asphaltRoughness.repeat.set(groundSize / 11, groundSize / 11);
   atlas.asphaltBump.repeat.set(groundSize / 11, groundSize / 11);
@@ -468,7 +480,7 @@ export function buildCityMap(
     map: atlas.asphaltMap,
     roughnessMap: atlas.asphaltRoughness,
     bumpMap: atlas.asphaltBump,
-    bumpScale: 0.026,
+    bumpScale: 0.022,
     roughness: 0.90,
     metalness: 0.04,
     envMapIntensity: 0.45,
@@ -489,7 +501,7 @@ export function buildCityMap(
     const crossList = axis === 'z' ? CITY_SPEC.streetZs : CITY_SPEC.avenueXs;
     for (let i = 0; i < crossList.length; i++) {
       const c = crossList[i];
-      const hw = axis === 'x' && c === 0 ? CITY_SPEC.grandBlvdHalfW : CITY_SPEC.streetHalfW;
+      const hw = c === 0 ? CITY_SPEC.grandBlvdHalfW : CITY_SPEC.streetHalfW;
       if (Math.abs(coord - c) < hw + 4.4) return true;
     }
     return false;
@@ -502,7 +514,7 @@ export function buildCityMap(
         if (isInIntersection('z', z + 2)) continue;
         pushTopQuad(yellowMarkings, x - 0.14, markY, z + 2, 0.13, 3.9, 4);
         pushTopQuad(yellowMarkings, x + 0.14, markY, z + 2, 0.13, 3.9, 4);
-        if (road.isGrandBoulevard && Math.floor((z + 240) / 4) % 2 === 0) {
+        if (road.isGrandBoulevard && Math.floor((z + 320) / 4) % 2 === 0) {
           pushTopQuad(whiteMarkings, x - 4.0, markY, z + 2, 0.13, 2.8, 4);
           pushTopQuad(whiteMarkings, x + 4.0, markY, z + 2, 0.13, 2.8, 4);
         }
@@ -513,6 +525,10 @@ export function buildCityMap(
         if (isInIntersection('x', x + 2)) continue;
         pushTopQuad(yellowMarkings, x + 2, markY, z - 0.13, 3.9, 0.13, 4);
         pushTopQuad(yellowMarkings, x + 2, markY, z + 0.13, 3.9, 0.13, 4);
+        if (road.isGrandBoulevard && Math.floor((x + 320) / 4) % 2 === 0) {
+          pushTopQuad(whiteMarkings, x + 2, markY, z - 4.0, 2.8, 0.13, 4);
+          pushTopQuad(whiteMarkings, x + 2, markY, z + 4.0, 2.8, 0.13, 4);
+        }
       }
     }
   }
@@ -520,7 +536,7 @@ export function buildCityMap(
   for (const ix of CITY_SPEC.avenueXs) {
     const hwX = ix === 0 ? CITY_SPEC.grandBlvdHalfW : CITY_SPEC.streetHalfW;
     for (const iz of CITY_SPEC.streetZs) {
-      const hwZ = CITY_SPEC.streetHalfW;
+      const hwZ = iz === 0 ? CITY_SPEC.grandBlvdHalfW : CITY_SPEC.streetHalfW;
       for (const sgn of [-1, 1]) {
         const cz = iz + sgn * (hwZ + 1.85);
         for (let sx = ix - hwX + 1.1; sx <= ix + hwX - 1.1; sx += 1.45) {
@@ -1245,6 +1261,25 @@ export function buildCityMap(
   rimLight.position.set(-28, 22, 34);
   scene.add(rimLight);
 
+  // Dynamic pool of 3 real PointLights that snap to the 3 closest streetlamps around the car at night/sunset
+  // so the BMW's metallic paint, glass, and raindrops genuinely light up under every streetlamp (0 shadow cost!).
+  const lampLightHeads: Array<{ x: number; y: number; z: number }> = CITY_LAYOUT.poleColliders
+    .filter((p) => p.kind === 'lamp')
+    .map((p) => ({
+      x: p.x + Math.sin(p.yaw) * 1.45,
+      y: 7.15,
+      z: p.z + Math.cos(p.yaw) * 1.45,
+    }));
+  const streetPointLights: THREE.PointLight[] = [
+    new THREE.PointLight('#ffd89c', 0, 42, 1.45),
+    new THREE.PointLight('#ffd89c', 0, 42, 1.45),
+    new THREE.PointLight('#ffe0b0', 0, 42, 1.45),
+  ];
+  for (const pl of streetPointLights) {
+    pl.castShadow = false;
+    scene.add(pl);
+  }
+
   scene.add(group);
 
   let shadowsAllowed = true;
@@ -1253,6 +1288,58 @@ export function buildCityMap(
   let currentWeather: WeatherId = 'clear';
   let lastSnapX = Number.NaN;
   let lastSnapZ = Number.NaN;
+  let lastCarX: number = CITY_SPEC.spawnX;
+  let lastCarZ: number = CITY_SPEC.spawnZ;
+  let streetLampIntensity = 0;
+
+  const updateNearestStreetLights = (cx: number, cz: number) => {
+    if (streetLampIntensity <= 0.01 || lampLightHeads.length === 0) {
+      for (let i = 0; i < streetPointLights.length; i++) {
+        streetPointLights[i].intensity = 0;
+      }
+      return;
+    }
+    let i0 = -1;
+    let i1 = -1;
+    let i2 = -1;
+    let d0 = Infinity;
+    let d1 = Infinity;
+    let d2 = Infinity;
+    for (let i = 0; i < lampLightHeads.length; i++) {
+      const lp = lampLightHeads[i];
+      const dx = lp.x - cx;
+      const dz = lp.z - cz;
+      const d2sq = dx * dx + dz * dz;
+      if (d2sq < d0) {
+        d2 = d1;
+        i2 = i1;
+        d1 = d0;
+        i1 = i0;
+        d0 = d2sq;
+        i0 = i;
+      } else if (d2sq < d1) {
+        d2 = d1;
+        i2 = i1;
+        d1 = d2sq;
+        i1 = i;
+      } else if (d2sq < d2) {
+        d2 = d2sq;
+        i2 = i;
+      }
+    }
+    const indices = [i0, i1, i2];
+    for (let k = 0; k < streetPointLights.length; k++) {
+      const idx = indices[k];
+      const pl = streetPointLights[k];
+      if (idx >= 0) {
+        const lp = lampLightHeads[idx];
+        pl.position.set(lp.x, lp.y, lp.z);
+        pl.intensity = streetLampIntensity;
+      } else {
+        pl.intensity = 0;
+      }
+    }
+  };
 
   const syncAtmosphereAndWetness = (targetScene: THREE.Scene, renderer?: THREE.WebGLRenderer) => {
     const isNight = currentThemeId === 'midnight';
@@ -1265,10 +1352,10 @@ export function buildCityMap(
         : currentTheme.fogHex;
       targetScene.background = new THREE.Color(isRain ? fogCol : currentTheme.bgHex);
       targetScene.fog = isRain
-        ? new THREE.Fog(fogCol, isNight ? 55 : 75, isNight ? 210 : 245)
+        ? new THREE.Fog(fogCol, isNight ? 75 : 95, isNight ? 285 : 320)
         : currentThemeId === 'daylight'
-          ? new THREE.Fog(fogCol, 155, 340)
-          : new THREE.Fog(fogCol, 95, 275);
+          ? new THREE.Fog(fogCol, 195, 450)
+          : new THREE.Fog(fogCol, 120, 355);
     }
 
     if (currentThemeId === 'daylight') {
@@ -1312,9 +1399,13 @@ export function buildCityMap(
       m.emissiveIntensity = m === storefrontMat ? Math.max(0.22, winEmissive * 1.18) : winEmissive;
     }
     lampGlowMat.emissiveIntensity = isNight ? 4.2 : isSunset ? 1.8 : isRain ? 0.85 : 0.20;
-    lightPoolMat.opacity = isNight ? (isRain ? 0.86 : 0.62) : isSunset ? (isRain ? 0.42 : 0.26) : isRain ? 0.14 : 0.0;
+    lightPoolMat.opacity = isNight ? (isRain ? 0.52 : 0.48) : isSunset ? (isRain ? 0.30 : 0.22) : isRain ? 0.10 : 0.0;
     lampHaloMat.opacity = isNight ? 0.65 : isSunset ? 0.32 : isRain ? 0.18 : 0.0;
     beaconMat.opacity = isNight ? 0.95 : isSunset ? 0.55 : isRain ? 0.35 : 0.0;
+
+    // Real dynamic streetlamp PointLights illuminate the car's paint & raindrops at night/sunset!
+    streetLampIntensity = isNight ? 68 : isSunset ? 24 : isRain ? 10 : 0;
+    updateNearestStreetLights(lastCarX, lastCarZ);
 
     // World-space rain puddles with grey-sky Fresnel reflections & porous wet tarmac contrast
     puddleUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
@@ -1330,14 +1421,17 @@ export function buildCityMap(
     sidewalkMat.color.set('#ffffff');
 
     if (currentTheme) {
-      keyLight.color.set(isRain ? '#c8d6e6' : currentTheme.keyColor);
-      keyLight.intensity = currentTheme.keyIntensity * (isRain ? 0.52 : 1.0);
-      hemiLight.color.set(isRain ? '#788a9e' : currentTheme.fillColor);
-      hemiLight.intensity = isNight ? 0.38 : isSunset ? 0.50 : isRain ? 0.62 : 0.55;
-      rimLight.color.set(currentTheme.rimColor);
-      rimLight.intensity = currentTheme.rimIntensity * (isRain ? 0.52 : 0.68);
+      keyLight.color.set(isNight ? '#8aa8d8' : isRain ? '#c8d6e6' : currentTheme.keyColor);
+      keyLight.intensity = isNight
+        ? Math.max(0.55, currentTheme.keyIntensity * 0.85)
+        : currentTheme.keyIntensity * (isRain ? 0.52 : 1.0);
+      hemiLight.color.set(isNight ? '#3c5478' : isRain ? '#788a9e' : currentTheme.fillColor);
+      hemiLight.groundColor.set(isNight ? '#3d3022' : '#383430');
+      hemiLight.intensity = isNight ? 0.68 : isSunset ? 0.55 : isRain ? 0.64 : 0.55;
+      rimLight.color.set(isNight ? '#ffdfa8' : currentTheme.rimColor);
+      rimLight.intensity = isNight ? 0.58 : currentTheme.rimIntensity * (isRain ? 0.52 : 0.68);
       if (renderer) {
-        renderer.toneMappingExposure = currentTheme.exposure * (isRain && !isNight ? 0.94 : 1.0);
+        renderer.toneMappingExposure = currentTheme.exposure * (isNight ? 1.12 : isRain ? 0.94 : 1.0);
       }
     }
     keyLight.castShadow = !isSoftwareGl && shadowsAllowed && !isNight;
@@ -1398,6 +1492,8 @@ export function buildCityMap(
       }
     },
     updateCarShadow(x: number, z: number, crushScaleZ: number, liftRatio: number, yawRad = 0) {
+      lastCarX = x;
+      lastCarZ = z;
       primaryShadow.g.position.set(x, 0, z);
       primaryShadow.g.rotation.y = yawRad;
       primaryShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
@@ -1414,6 +1510,7 @@ export function buildCityMap(
         keyLight.target.updateMatrixWorld();
       }
       skyDome.position.set(x, 0, z);
+      updateNearestStreetLights(x, z);
     },
     updateSecondCarShadow(visible, x, z, crushScaleZ, liftRatio, yawRad = 0) {
       secondShadow.g.visible = visible;
@@ -1440,6 +1537,9 @@ export function buildCityMap(
       scene.remove(keyLight.target);
       scene.remove(hemiLight);
       scene.remove(rimLight);
+      for (const pl of streetPointLights) {
+        scene.remove(pl);
+      }
       for (const d of disposables) d.dispose();
     },
   };
