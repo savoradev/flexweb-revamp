@@ -756,6 +756,11 @@ test('Euro NCAP Side AE-MDB Trolley (64 km/h): deep driver-side door intrusion, 
   assert.ok(sim.cabinCenterX < -0.6, `AE-MDB must transfer real lateral momentum to BMW (cabinCenterX < -0.6m), got ${sim.cabinCenterX.toFixed(2)}m`);
   assert.ok(final.airbagSide >= 0.95, `Side curtain airbag must fully deploy on AE-MDB impact, got ${final.airbagSide.toFixed(2)}`);
   assert.equal(sim.glassBroken.doorGlassL, true, 'Driver-side window must shatter on AE-MDB side impact');
+  assert.equal(sim.isBreakGroupBroken('door_L_hinge'), false, 'Struck front-left door must deform inward, not tear off, in side-mdb');
+  assert.equal(sim.isBreakGroupBroken('door_RL_hinge'), false, 'Struck rear-left door must deform inward, not tear off, in side-mdb');
+  assert.equal(sim.isBreakGroupBroken('door_R_hinge'), false, 'Opposite front-right door must stay attached in side-mdb');
+  assert.equal(sim.isBreakGroupBroken('door_RR_hinge'), false, 'Opposite rear-right door must stay attached in side-mdb');
+  assert.equal(sim.isBreakGroupBroken('door_L_latch'), false, 'Struck left door latch must stay jammed inward, not pop open, in side-mdb');
 });
 
 test('Euro NCAP 75° Oblique Side Pole (50 km/h): deep B-pillar wrap with ZERO pole pass-through & side curtain airbag', () => {

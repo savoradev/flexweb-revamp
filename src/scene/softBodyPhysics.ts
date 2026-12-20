@@ -6056,9 +6056,6 @@ export class SoftBodyCarPhysics {
       this.nRear180.damage,
       this.nRear184.damage
     );
-    const dlrx = doorLNode.x - doorRNode.x;
-    const dlrz = doorLNode.z - doorRNode.z;
-    const liveSideCrushCm = Math.max(0, (Math.abs(doorLNode.rx - doorRNode.rx) - Math.sqrt(dlrx * dlrx + dlrz * dlrz)) * 100);
 
     if (!isAirborneRamp && !brokenGroups.has('grille_F') && impactAge > 0.05 && ((noseCrush > 0.36 && this.targetSpeedKmh >= 48) || nNoseC.damage > 0.48 * dmgScale || (rolledOver && nNoseC.damage > 0.28 * dmgScale))) {
       const grilleSide = impactType === 'offset40' || impactType === 'small25' ? -1.0 : 0.85;
@@ -6152,7 +6149,10 @@ export class SoftBodyCarPhysics {
       this.triggerBreakGroup('wheel_RR', wNodeRR.x, Math.max(BMW_DIMS.rearWheelRadius + 0.02, wNodeRR.y), wNodeRR.z, wNodeRR.vx * 0.5 - 1.25 * impScale, Math.max(0.3, wNodeRR.vy * 0.35 + 0.5 * impScale), wNodeRR.vz * 0.45 - 0.65, -4.6, -1.4, 1.5, intensity);
     }
 
-    if (!isAirborneRamp && !brokenGroups.has('door_L_latch') && impactAge > 0.07 && (doorSideDmgL > 0.18 || nAPillarL.damage > 0.22 || (rolledOver && doorSideDmgL > 0.14) || (impactType === 'offset40' && this.targetSpeedKmh >= 64) || impactType === 'small25')) {
+    // During an inward lateral strike (side-mdb, side-pole, c2c-tbone), the struck left-side doors
+    // are crushed INWARD and jammed against the B-pillar/sill rather than popped open or torn outward.
+    const struckDoorsPinnedInward = isLateralMode && !rolledOver && !this.chassisSplit.active;
+    if (!isAirborneRamp && !isLateralMode && !brokenGroups.has('door_L_latch') && impactAge > 0.07 && (doorSideDmgL > 0.18 || nAPillarL.damage > 0.22 || (rolledOver && doorSideDmgL > 0.14) || (impactType === 'offset40' && this.targetSpeedKmh >= 64) || impactType === 'small25')) {
       this.triggerBreakGroup('door_L_latch', nMirrorL.x, nMirrorL.y, nMirrorL.z - 0.5, 0, 0, 0, 0, 0, 0, intensity);
       this.hingedPanels.doorL.angVel = 3.2 * Math.min(1.3, intensity);
     }
@@ -6165,22 +6165,22 @@ export class SoftBodyCarPhysics {
       this.hingedPanels.trunk.angVel = 4.2 * Math.min(1.4, intensity);
     }
 
-    const doorLShear = (isLateralMode && (doorSideDmgL > 0.26 || (liveSideCrushCm > 18 && doorSideDmgL > 0.16))) || (doorSideDmgL > 0.30 && nAPillarL.damage > 0.26) || doorSideDmgL > 0.42 || (impactType === 'pillars' && doorSideDmgL > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 140 && doorSideDmgL > 0.24);
+    const doorLShear = !struckDoorsPinnedInward && ((doorSideDmgL > 0.30 && nAPillarL.damage > 0.26) || doorSideDmgL > 0.42 || (impactType === 'pillars' && doorSideDmgL > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 140 && doorSideDmgL > 0.24));
     if (!isAirborneRamp && !brokenGroups.has('door_L_hinge') && impactAge > 0.16 && doorLShear) {
       const impScale = Math.min(1.25, intensity);
-      this.triggerBreakGroup('door_L_hinge', doorLNode.x, doorLNode.y, doorLNode.z, doorLNode.vx * 0.6 + (isLateralMode ? 1.7 : 1.05) * impScale, Math.max(0.2, doorLNode.vy * 0.4 + 0.45 * impScale), doorLNode.vz * 0.55 - 0.45, 1.1, 1.7, -1.4, intensity);
+      this.triggerBreakGroup('door_L_hinge', doorLNode.x, doorLNode.y, doorLNode.z, doorLNode.vx * 0.6 + 1.05 * impScale, Math.max(0.2, doorLNode.vy * 0.4 + 0.45 * impScale), doorLNode.vz * 0.55 - 0.45, 1.1, 1.7, -1.4, intensity);
     }
-    const doorRShear = (isLateralMode && doorSideDmgR > 0.30) || (doorSideDmgR > 0.32 && nAPillarR.damage > 0.28) || doorSideDmgR > 0.44 || (impactType === 'pillars' && doorSideDmgR > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 170 && doorSideDmgR > 0.24);
+    const doorRShear = (doorSideDmgR > 0.32 && nAPillarR.damage > 0.28) || doorSideDmgR > 0.44 || (impactType === 'pillars' && doorSideDmgR > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 170 && doorSideDmgR > 0.24);
     if (!isAirborneRamp && !brokenGroups.has('door_R_hinge') && impactAge > 0.19 && doorRShear) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('door_R_hinge', doorRNode.x, doorRNode.y, doorRNode.z, doorRNode.vx * 0.6 - 1.05 * impScale, Math.max(0.2, doorRNode.vy * 0.4 + 0.45 * impScale), doorRNode.vz * 0.55 - 0.45, -1.1, -1.7, 1.4, intensity);
     }
-    const doorRLShear = (isLateralMode && (doorRearSideDmgL > 0.22 || (liveSideCrushCm > 20 && doorRearSideDmgL > 0.14))) || doorRearSideDmgL > 0.36 || (impactType === 'pillars' && doorRearSideDmgL > 0.28) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 150 && doorRearSideDmgL > 0.22);
+    const doorRLShear = !struckDoorsPinnedInward && (doorRearSideDmgL > 0.36 || (impactType === 'pillars' && doorRearSideDmgL > 0.28) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 150 && doorRearSideDmgL > 0.22));
     if (!isAirborneRamp && !brokenGroups.has('door_RL_hinge') && impactAge > 0.20 && doorRLShear) {
       const impScale = Math.min(1.25, intensity);
-      this.triggerBreakGroup('door_RL_hinge', doorRLNode.x, doorRLNode.y, doorRLNode.z, doorRLNode.vx * 0.6 + (isLateralMode ? 1.6 : 1.0) * impScale, Math.max(0.2, doorRLNode.vy * 0.4 + 0.42 * impScale), doorRLNode.vz * 0.55 - 0.55, 1.0, 1.6, -1.3, intensity);
+      this.triggerBreakGroup('door_RL_hinge', doorRLNode.x, doorRLNode.y, doorRLNode.z, doorRLNode.vx * 0.6 + 1.0 * impScale, Math.max(0.2, doorRLNode.vy * 0.4 + 0.42 * impScale), doorRLNode.vz * 0.55 - 0.55, 1.0, 1.6, -1.3, intensity);
     }
-    const doorRRShear = (isLateralMode && doorRearSideDmgR > 0.28) || doorRearSideDmgR > 0.36 || (impactType === 'pillars' && doorRearSideDmgR > 0.28) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 180 && doorRearSideDmgR > 0.22);
+    const doorRRShear = doorRearSideDmgR > 0.36 || (impactType === 'pillars' && doorRearSideDmgR > 0.28) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 180 && doorRearSideDmgR > 0.22);
     if (!isAirborneRamp && !brokenGroups.has('door_RR_hinge') && impactAge > 0.23 && doorRRShear) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('door_RR_hinge', doorRRNode.x, doorRRNode.y, doorRRNode.z, doorRRNode.vx * 0.6 - 1.0 * impScale, Math.max(0.2, doorRRNode.vy * 0.4 + 0.42 * impScale), doorRRNode.vz * 0.55 - 0.55, -1.0, -1.6, 1.3, intensity);
