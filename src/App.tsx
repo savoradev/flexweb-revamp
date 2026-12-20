@@ -12,6 +12,7 @@ import {
   ResolutionScaleId,
   ShowroomState,
   StudioId,
+  WeatherId,
 } from './scene/carConfig';
 import { BMWSceneController, SpawnedVehicleInfo } from './scene/BMWSceneController';
 import { AirportCameraMode, AirportSceneController } from './scene/AirportSceneController';
@@ -141,6 +142,7 @@ interface SavedPrefs {
   graphicsQuality?: GraphicsQualityId;
   resolutionScale?: ResolutionScaleId;
   activeMap?: ActiveMapId;
+  weather?: WeatherId;
 }
 
 function loadSavedPrefs(): SavedPrefs {
@@ -174,6 +176,7 @@ export default function App() {
   const airportRef = useRef<AirportSceneController | null>(null);
 
   const [activeMap, setActiveMap] = useState<ActiveMapId>(saved.activeMap ?? 'grid');
+  const [weather, setWeather] = useState<WeatherId>(saved.weather ?? 'clear');
   const [flightTelemetry, setFlightTelemetry] = useState<FlightTelemetry>(INITIAL_FLIGHT_TELEMETRY);
   const [flightLoading, setFlightLoading] = useState<boolean>(false);
   const [flightLoadingPct, setFlightLoadingPct] = useState<number>(0);
@@ -230,6 +233,7 @@ export default function App() {
         graphicsQuality,
         resolutionScale,
         activeMap,
+        weather,
       };
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -252,6 +256,7 @@ export default function App() {
     graphicsQuality,
     resolutionScale,
     activeMap,
+    weather,
   ]);
 
   // Mount ONLY the active 3D controller (Grid Map OR Airport) — zero double WebGL contexts!
@@ -330,6 +335,9 @@ export default function App() {
       }
       if (saved.resolutionScale && saved.resolutionScale !== 'auto') {
         controller.setResolutionScale(saved.resolutionScale);
+      }
+      if (weather === 'rain') {
+        controller.setWeather('rain');
       }
     } catch (err) {
       setWebglError(
@@ -806,6 +814,7 @@ export default function App() {
         <ShowroomHUD
           state={state}
           activeMap={activeMap}
+          weather={weather}
           dockOpen={dockOpen}
           guiHidden={guiHidden}
           isFullscreen={isFullscreen}
@@ -850,6 +859,10 @@ export default function App() {
           onToggleAudioMuted={handleToggleAudioMuted}
           onToggleJBeam={handleToggleJBeam}
           onSwitchMap={(map) => setActiveMap(map)}
+          onChangeWeather={(nextWeather) => {
+            setWeather(nextWeather);
+            controllerRef.current?.setWeather(nextWeather);
+          }}
         />
       )}
     </main>

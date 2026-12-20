@@ -33,6 +33,9 @@ export class JBeamGpuSkinningState {
     uChassisSplitZ: { value: number };
     uRearSplitOffset: { value: THREE.Vector3 };
     uRearSplitRot: { value: THREE.Matrix3 };
+    uRainAmount: { value: number };
+    uRainTime: { value: number };
+    uRainSpeedMs: { value: number };
   };
 
   private readonly patchedMaterials = new WeakSet<THREE.Material>();
@@ -83,6 +86,9 @@ export class JBeamGpuSkinningState {
       uChassisSplitZ: { value: -0.15 },
       uRearSplitOffset: { value: new THREE.Vector3(0, 0, 0) },
       uRearSplitRot: { value: new THREE.Matrix3() },
+      uRainAmount: { value: 0 },
+      uRainTime: { value: 0 },
+      uRainSpeedMs: { value: 0 },
     };
 
     // Dedicated GPU-deformed shadow depth material so real-time car shadows match crumpled bodywork!
@@ -90,6 +96,12 @@ export class JBeamGpuSkinningState {
       depthPacking: THREE.RGBADepthPacking,
     });
     patchMaterialForJBeamGpuSkinning(this.shadowDepthMaterial, this, false, true);
+  }
+
+  public setRainState(amount: number, timeSec: number, speedMs: number): void {
+    this.uniforms.uRainAmount.value = amount;
+    this.uniforms.uRainTime.value = timeSec;
+    this.uniforms.uRainSpeedMs.value = speedMs;
   }
 
   public setNodeRestPositions(restPositions: Float32Array): void {
@@ -303,6 +315,7 @@ attribute vec4 aJBeamMeta;
 varying float vJBeamDmg;
 varying float vJBeamSoot;
 varying vec3 vJBeamRestPos;
+varying vec3 vJBeamRestNorm;
 varying float vJBeamCreaseWave;
 
 vec4 jbeamFetchRow0(float idx) {
@@ -706,6 +719,7 @@ export function patchMaterialForJBeamGpuSkinning(
           vJBeamDmg = jbRes.combined;
           vJBeamSoot = jbRes.soot;
           vJBeamRestPos = aRestCarPos;
+          vJBeamRestNorm = normalize(objectNormal);
           vJBeamCreaseWave = jbRes.creaseWave;
           if (jbRes.applied) {
             vec3 jbNorm = jbRes.normalMat * objectNormal;
@@ -737,6 +751,7 @@ export function patchMaterialForJBeamGpuSkinning(
         vJBeamDmg = jbRes.combined;
         vJBeamSoot = jbRes.soot;
         vJBeamRestPos = aRestCarPos;
+        vJBeamRestNorm = vec3(0.0, 1.0, 0.0);
         vJBeamCreaseWave = jbRes.creaseWave;
         if (jbRes.applied) {
           transformed += jbRes.posDelta;
@@ -748,7 +763,7 @@ export function patchMaterialForJBeamGpuSkinning(
       );
     }
 
-    // Fragment shader: ZERO dFdx/dFdy flat-triangle normal injection! 100% silky-smooth Phong reflections!
+    // Fragment shader: ZERO dFdx/dFdy flat-triangle normal injection! 100% silky-smooth Phong reflections + HD GPU Raindrops!
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
@@ -756,9 +771,13 @@ export function patchMaterialForJBeamGpuSkinning(
       uniform float uJBeamActive;
       uniform float uChassisSplitActive;
       uniform float uChassisSplitZ;
+      uniform float uRainAmount;
+      uniform float uRainTime;
+      uniform float uRainSpeedMs;
       varying float vJBeamDmg;
       varying float vJBeamSoot;
       varying vec3 vJBeamRestPos;
+      varying vec3 vJBeamRestNorm;
       varying float vJBeamCreaseWave;
       float jbeamSootHash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -772,6 +791,64 @@ export function patchMaterialForJBeamGpuSkinning(
         float c = jbeamSootHash(i + vec2(0.0, 1.0));
         float d = jbeamSootHash(i + vec2(1.0, 1.0));
         return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+      // HD Procedural Flowing Raindrops (returns vec3(normalOffsetX, normalOffsetY, dropMask))
+      vec3 jbeamRainDropLayer(vec2 uv, float t, float scale) {
+        vec2 p = uv * scale;
+        p.y += t * 0.25;
+        vec2 id = floor(p);
+        vec2 gv = fract(p) - 0.5;
+        float n = jbeamSootHash(id);
+        float tDrop = t * (0.65 + n * 0.65) + n * 6.2831;
+        float w = uv.y * 10.0;
+        float x = (n - 0.5) * 0.72 + (0.38 - abs(n - 0.5)) * sin(3.0 * w) * pow(sin(w), 6.0) * 0.42;
+        float y = -sin(tDrop + sin(tDrop + sin(tDrop) * 0.5)) * 0.42;
+        y -= (gv.x - x) * (gv.x - x);
+        vec2 dropPos = (gv - vec2(x, y)) / vec2(0.92, 1.0);
+        float dropD = length(dropPos);
+        float mainDrop = smoothstep(0.19, 0.03, dropD);
+        // Trailing wet rivulet micro-beads behind the sliding droplet
+        vec2 trailPos = (gv - vec2(x, t * 0.25)) / vec2(0.92, 1.0);
+        trailPos.y = (fract(trailPos.y * 8.0) - 0.5) / 8.0;
+        float trailD = length(trailPos);
+        float trailMask = smoothstep(-0.02, 0.02, gv.y - y) * smoothstep(0.48, y, gv.y);
+        float trailBeads = smoothstep(0.095, 0.02, trailD) * trailMask * 0.72;
+        float mask = max(mainDrop, trailBeads);
+        vec2 grad = mainDrop > trailBeads ? dropPos * mainDrop * 5.2 : trailPos * trailBeads * 4.5;
+        return vec3(grad, mask);
+      }
+      vec3 jbeamEvalCarRain(vec3 restPos, vec3 restNorm, float t, float speedMs) {
+        vec3 an = abs(restNorm);
+        float windFlow = clamp(speedMs * 0.065, 0.0, 2.2);
+        // Project clean non-stretched UV along panel orientation (horizontal hood/roof vs side doors vs windshield)
+        vec2 uv;
+        float flowT;
+        if (an.y > 0.62) {
+          // Hood, roof, trunk: droplets bead and stream backward (-Z) with vehicle speed
+          uv = vec2(restPos.x * 2.2, restPos.z * 2.2);
+          flowT = t * (0.35 + windFlow * 1.45);
+        } else if (an.x > an.z) {
+          // Side doors & fenders: gravity runs down (-Y) + wind sweeps backward (-Z)
+          uv = vec2(restPos.z * 2.1 + restPos.y * windFlow * 0.45, restPos.y * 2.4);
+          flowT = t * (0.95 + windFlow * 0.55);
+        } else {
+          // Windshield, rear glass, bumpers: gravity down + wind push up/back
+          uv = vec2(restPos.x * 2.2, restPos.y * 2.4 - restPos.z * 0.4);
+          flowT = t * (0.95 + windFlow * 0.75);
+        }
+        vec3 L1 = jbeamRainDropLayer(uv, flowT, 4.2);
+        vec3 L2 = jbeamRainDropLayer(uv + vec2(0.41, 0.17), flowT * 1.18 + 2.3, 6.8);
+        // Fine static HD micro-beads sitting on clearcoat
+        vec2 bGrid = uv * 24.0;
+        vec2 bId = floor(bGrid);
+        vec2 bGv = fract(bGrid) - 0.5;
+        float bRnd = jbeamSootHash(bId);
+        vec2 bOff = vec2(bRnd - 0.5, fract(bRnd * 17.3) - 0.5) * 0.48;
+        vec2 bVec = bGv - bOff;
+        float bMask = smoothstep(0.18, 0.04, length(bVec)) * step(0.46, bRnd) * 0.62;
+        vec2 totalGrad = L1.xy + L2.xy * 0.72 + bVec * bMask * 3.6;
+        float totalMask = clamp(max(max(L1.z, L2.z * 0.85), bMask), 0.0, 1.0);
+        return vec3(totalGrad, totalMask);
       }`
       )
       .replace(
@@ -780,6 +857,23 @@ export function patchMaterialForJBeamGpuSkinning(
         if (uChassisSplitActive > 0.5) {
           float tearN = (jbeamSootNoise(vec2(vJBeamRestPos.x * 5.2, vJBeamRestPos.y * 6.4)) - 0.5) * 0.14;
           if (abs(vJBeamRestPos.z - (uChassisSplitZ + tearN)) < 0.085) discard;
+        }`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        float jbRainMask = 0.0;
+        if (uRainAmount > 0.01 && vJBeamRestPos.y > 0.16) {
+          vec3 jbRain = jbeamEvalCarRain(vJBeamRestPos, vJBeamRestNorm, uRainTime, uRainSpeedMs);
+          jbRainMask = jbRain.z * uRainAmount;
+          normal = normalize(normal + vec3(jbRain.x, jbRain.y, 0.0) * (0.36 * uRainAmount));
+        }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        if (uRainAmount > 0.01) {
+          roughnessFactor = mix(roughnessFactor, 0.032, uRainAmount * 0.62);
         }`
       );
 
@@ -838,9 +932,24 @@ export function patchMaterialForJBeamGpuSkinning(
               float jbGlint = smoothstep(0.86, 0.995, jbFlakeA) * jbHighlightGate * jbSootMask * metalnessFactor;
               outgoingLight += (diffuseColor.rgb * 1.15 + vec3(0.14, 0.13, 0.11)) * jbGlint * 0.16;
             }
+            if (jbRainMask > 0.02) {
+              outgoingLight += vec3(0.32, 0.36, 0.42) * jbRainMask * (0.28 + jbFresnel * 0.72);
+            }
           }
           #include <opaque_fragment>`
         );
+    } else {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `{
+          if (jbRainMask > 0.02) {
+            float jbGlassNdv = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
+            float jbGlassRim = pow(1.0 - jbGlassNdv, 2.5);
+            outgoingLight += vec3(0.45, 0.52, 0.60) * jbRainMask * (0.35 + jbGlassRim * 0.85);
+          }
+        }
+        #include <opaque_fragment>`
+      );
     }
   };
 

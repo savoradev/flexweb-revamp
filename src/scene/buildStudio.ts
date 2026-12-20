@@ -7,6 +7,7 @@ import {
   SUSPENSION_COURSE_SPEC,
   StudioId,
   StudioTheme,
+  WeatherId,
 } from './carConfig';
 import {
   BARRIER_SPEC,
@@ -27,6 +28,7 @@ import {
 export interface StudioRig {
   group: THREE.Group;
   applyTheme: (theme: StudioTheme, scene: THREE.Scene, renderer: THREE.WebGLRenderer) => void;
+  setWeather?: (weather: WeatherId) => void;
   setShadowQuality: (enabled: boolean, mapSize: number) => void;
   setImpactType: (type: ImpactType) => void;
   updateFloorRotation: (deltaAngle: number) => void;

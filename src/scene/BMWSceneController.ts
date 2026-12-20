@@ -14,6 +14,7 @@ import {
   ResolutionScaleId,
   ShowroomState,
   SuspensionTuning,
+  WeatherId,
   getCaliperFinish,
   getCameraPreset,
   getCarModel,
@@ -30,6 +31,7 @@ import {
 } from './buildStudio';
 import { buildCityMap } from './buildCity';
 import { CITY_SPEC } from './cityLayout';
+import { GpuRainSystem } from './rainSystem';
 import {
   BreakGroupEvent,
   CrashTelemetry,
@@ -257,6 +259,9 @@ export class BMWSceneController {
   private onContextRestoredHandler: () => void;
 
   private readonly mapMode: 'grid' | 'city';
+  private readonly rainSystem: GpuRainSystem;
+  private weather: WeatherId = 'clear';
+  private rainElapsedSec = 0;
 
   constructor(
     container: HTMLElement,
@@ -419,6 +424,9 @@ export class BMWSceneController {
     this.crashEffects = new CrashEffectsSystem(this.textures.steamPuff, this.maxAniso);
     this.crashEffects.setPaintTint(getPaintFinish(initialState.paint).hex);
     this.scene.add(this.crashEffects.group);
+    this.rainSystem = new GpuRainSystem(950);
+    this.rainSystem.applyTheme(initialState.studio);
+    this.scene.add(this.rainSystem.mesh);
     this.crashAudio = new CrashAudioEngine();
     this.crashAudio.setEngineProfile(initialState.carModel === 'bmw-x7-m60i' ? 'v8' : 'i6');
     this.physics.setVehicleClass(initialState.carModel === 'bmw-x7-m60i');
@@ -1663,6 +1671,8 @@ export class BMWSceneController {
       this.envRenderTarget = nextEnv;
       this.scene.environment = this.envRenderTarget.texture;
       this.studio.applyTheme(getStudioTheme(next.studio), this.scene, this.renderer);
+      this.rainSystem.applyTheme(next.studio);
+      this.studio.setWeather?.(this.weather);
       this.updateVehicleLighting();
       this.shadowDirty = true;
     }
@@ -2511,9 +2521,41 @@ export class BMWSceneController {
     }
   }
 
+  public setWeather(weather: WeatherId): void {
+    this.weather = weather;
+    const isRain = weather === 'rain';
+    this.rainSystem.setEnabled(isRain);
+    this.rainSystem.applyTheme(this.state.studio);
+    this.studio.setWeather?.(weather);
+    const amt = isRain ? 1.0 : 0.0;
+    for (const fv of this.fleet) {
+      fv.gpuSkin.setRainState(amt, this.rainElapsedSec, Math.abs(fv.physics.carForwardSpeedMs));
+    }
+    this.opponentGpuSkin.setRainState(amt, this.rainElapsedSec, Math.abs(this.opponentPhysics.carForwardSpeedMs));
+    this.requestRender();
+  }
+
   private stepAnimations(dt: number): boolean {
     let stillActive = false;
     this.studio.updateSky(dt);
+
+    if (this.weather === 'rain') {
+      this.rainElapsedSec += dt;
+      const p = this.physics.livePose;
+      const spd = this.physics.carForwardSpeedMs;
+      this.rainSystem.update(
+        dt,
+        this.physics.cabinCenterX,
+        this.physics.cabinCenterZ,
+        p.fx * spd,
+        p.fz * spd
+      );
+      for (const fv of this.fleet) {
+        fv.gpuSkin.setRainState(1.0, this.rainElapsedSec, Math.abs(fv.physics.carForwardSpeedMs));
+      }
+      this.opponentGpuSkin.setRainState(1.0, this.rainElapsedSec, Math.abs(this.opponentPhysics.carForwardSpeedMs));
+      stillActive = true;
+    }
 
     // 0. Live BeamNG-Style Soft-Body JBeam Crash Physics Loop (Single-BMW & Coupled Dual-BMW Car-to-Car!)
     if (this.physics.phase !== 'idle') {
@@ -2957,6 +2999,7 @@ export class BMWSceneController {
 
     this.jbeamVisualizer.dispose();
     this.crashEffects.dispose();
+    this.rainSystem.dispose();
     this.crashAudio.dispose();
     this.opponentGpuSkin.dispose();
 

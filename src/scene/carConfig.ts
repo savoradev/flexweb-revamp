@@ -233,6 +233,7 @@ export const IMPACT_TYPE_PRESETS: ImpactTypePreset[] = [
 
 export type CaliperId = 'm-red' | 'm-gold' | 'm-blue';
 export type StudioId = 'daylight' | 'dark' | 'midnight';
+export type WeatherId = 'clear' | 'rain';
 
 export type GraphicsQualityId = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
 

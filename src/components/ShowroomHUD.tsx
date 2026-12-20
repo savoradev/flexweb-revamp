@@ -22,9 +22,12 @@ import {
   RotateCcw,
   RotateCw,
   Settings,
+  CloudRain,
+  Moon,
   ShieldAlert,
   Sliders,
   Sparkles,
+  Sun,
   Volume2,
   VolumeX,
   X,
@@ -51,6 +54,7 @@ import {
   STUDIO_THEMES,
   ShowroomState,
   StudioId,
+  WeatherId,
   getPaintFinish,
   getStudioTheme,
 } from '../scene/carConfig';
@@ -64,6 +68,7 @@ type DockTab = 'crash' | 'exterior' | 'camera' | 'actions';
 interface ShowroomHUDProps {
   state: ShowroomState;
   activeMap: 'grid' | 'city';
+  weather: WeatherId;
   dockOpen: boolean;
   guiHidden: boolean;
   isFullscreen: boolean;
@@ -108,11 +113,13 @@ interface ShowroomHUDProps {
   onToggleAudioMuted: () => void;
   onToggleJBeam: () => void;
   onSwitchMap: (map: 'grid' | 'city' | 'airport') => void;
+  onChangeWeather: (weather: WeatherId) => void;
 }
 
 export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   state,
   activeMap,
+  weather,
   dockOpen,
   guiHidden,
   isFullscreen,
@@ -157,6 +164,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onToggleAudioMuted,
   onToggleJBeam,
   onSwitchMap,
+  onChangeWeather,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>('crash');
   const [spawnMenuOpen, setSpawnMenuOpen] = useState(false);
@@ -282,6 +290,58 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             >
               <Plane className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Airport</span>
+            </button>
+          </div>
+
+          {/* Time & Weather Quick Bar (Day | Night | Rain) */}
+          <div
+            className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
+            role="group"
+            aria-label="Time of day and weather"
+          >
+            <button
+              type="button"
+              data-testid="weather-day-btn"
+              aria-pressed={state.studio === 'daylight'}
+              onClick={() => onChangeStudio('daylight')}
+              title="Daylight"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                state.studio === 'daylight' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
+            >
+              <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Day</span>
+            </button>
+            <button
+              type="button"
+              data-testid="weather-night-btn"
+              aria-pressed={state.studio === 'midnight'}
+              onClick={() => {
+                onChangeStudio('midnight');
+                if (state.lightMode === 'off' || state.lightMode === 'drl') {
+                  onChangeLightMode('full');
+                }
+              }}
+              title="Night with City Lights & Headlights"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                state.studio === 'midnight' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
+            >
+              <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Night</span>
+            </button>
+            <button
+              type="button"
+              data-testid="weather-rain-btn"
+              aria-pressed={weather === 'rain'}
+              onClick={() => onChangeWeather(weather === 'rain' ? 'clear' : 'rain')}
+              title="Toggle HD Rain & Flowing Car Raindrops"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                weather === 'rain' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
+            >
+              <CloudRain className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Rain</span>
             </button>
           </div>
 
