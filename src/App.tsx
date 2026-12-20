@@ -21,7 +21,7 @@ import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
 import { ShowroomHUD } from './components/ShowroomHUD';
 import { AirportHUD } from './components/AirportHUD';
 
-type ActiveMapId = 'grid' | 'city' | 'airport';
+type ActiveMapId = 'grid' | 'city' | 'highway' | 'airport';
 
 const INITIAL_FLIGHT_TELEMETRY: FlightTelemetry = {
   airspeedKt: 0,
@@ -143,6 +143,7 @@ interface SavedPrefs {
   resolutionScale?: ResolutionScaleId;
   activeMap?: ActiveMapId;
   weather?: WeatherId;
+  trafficEnabled?: boolean;
 }
 
 function loadSavedPrefs(): SavedPrefs {
@@ -177,6 +178,7 @@ export default function App() {
 
   const [activeMap, setActiveMap] = useState<ActiveMapId>(saved.activeMap ?? 'grid');
   const [weather, setWeather] = useState<WeatherId>(saved.weather ?? 'clear');
+  const [trafficEnabled, setTrafficEnabled] = useState<boolean>(saved.trafficEnabled ?? true);
   const [flightTelemetry, setFlightTelemetry] = useState<FlightTelemetry>(INITIAL_FLIGHT_TELEMETRY);
   const [flightLoading, setFlightLoading] = useState<boolean>(false);
   const [flightLoadingPct, setFlightLoadingPct] = useState<number>(0);
@@ -234,6 +236,7 @@ export default function App() {
         resolutionScale,
         activeMap,
         weather,
+        trafficEnabled,
       };
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -257,6 +260,7 @@ export default function App() {
     resolutionScale,
     activeMap,
     weather,
+    trafficEnabled,
   ]);
 
   // Mount ONLY the active 3D controller (Grid Map OR Airport) — zero double WebGL contexts!
@@ -315,9 +319,12 @@ export default function App() {
           }
         },
         undefined,
-        activeMap === 'city' ? 'city' : 'grid'
+        activeMap === 'city' ? 'city' : activeMap === 'highway' ? 'highway' : 'grid'
       );
       controllerRef.current = controller;
+      if (!trafficEnabled) {
+        controller.setTrafficEnabled(false);
+      }
       if (saved.impactType && saved.impactType !== 'full') {
         controller.setImpactType(saved.impactType);
       }
@@ -792,6 +799,7 @@ export default function App() {
           cameraMode={airportCamMode}
           onSwitchToGridMap={() => setActiveMap('grid')}
           onSwitchToCityMap={() => setActiveMap('city')}
+          onSwitchToHighwayMap={() => setActiveMap('highway')}
           onChangeStudio={handleStudio}
           onToggleMuted={handleToggleAudioMuted}
           onToggleGuiHidden={handleToggleGuiHidden}
@@ -815,6 +823,7 @@ export default function App() {
           state={state}
           activeMap={activeMap}
           weather={weather}
+          trafficEnabled={trafficEnabled}
           dockOpen={dockOpen}
           guiHidden={guiHidden}
           isFullscreen={isFullscreen}
@@ -862,6 +871,13 @@ export default function App() {
           onChangeWeather={(nextWeather) => {
             setWeather(nextWeather);
             controllerRef.current?.setWeather(nextWeather);
+          }}
+          onToggleTraffic={() => {
+            setTrafficEnabled((prev) => {
+              const next = !prev;
+              controllerRef.current?.setTrafficEnabled(next);
+              return next;
+            });
           }}
         />
       )}

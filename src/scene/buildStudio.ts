@@ -2021,12 +2021,21 @@ export function buildAutomotiveStudio(
   return {
     group,
     applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
-      targetScene.background = new THREE.Color(theme.bgHex);
-      // Seamless horizon haze that completes before the 300m floor edge (zero hard sky/ground cutoff!)
-      targetScene.fog =
-        theme.id === 'daylight'
-          ? new THREE.Fog(theme.fogHex, 140, 285)
-          : new THREE.Fog(theme.fogHex, 85, 245);
+      if (targetScene.background instanceof THREE.Color) {
+        targetScene.background.set(theme.bgHex);
+      } else {
+        targetScene.background = new THREE.Color(theme.bgHex);
+      }
+      // Seamless horizon haze that completes before the 300m floor edge (mutated in-place -> zero recompile!)
+      const fogNear = theme.id === 'daylight' ? 140 : 85;
+      const fogFar = theme.id === 'daylight' ? 285 : 245;
+      if (targetScene.fog instanceof THREE.Fog) {
+        targetScene.fog.color.set(theme.fogHex);
+        targetScene.fog.near = fogNear;
+        targetScene.fog.far = fogFar;
+      } else {
+        targetScene.fog = new THREE.Fog(theme.fogHex, fogNear, fogFar);
+      }
 
       if (theme.id === 'daylight') {
         skyUniforms.uZenith.value.set('#1a52a8');
@@ -2064,13 +2073,15 @@ export function buildAutomotiveStudio(
       }
 
       floorMat.map = theme.isLightUI ? textures.gridMapLight : textures.gridMapDark;
-      floorMat.roughnessMap = theme.isLightUI ? textures.floorRoughnessMap : null;
+      // Keep roughnessMap permanently bound (never toggle null <-> texture) so floor shader NEVER recompiles on Day/Night!
+      if (!floorMat.roughnessMap) {
+        floorMat.roughnessMap = textures.floorRoughnessMap;
+      }
       floorMat.color.set(theme.floorHex);
       floorMat.roughness = theme.floorRoughness;
       floorMat.metalness = theme.floorMetalness;
       // Zero phantom sky-reflection on the ground at dusk/night: pavement stays matte and only lights up under headlights!
       floorMat.envMapIntensity = theme.id === 'daylight' ? 0.78 : theme.id === 'dark' ? 0.04 : 0.01;
-      floorMat.needsUpdate = true;
 
       laneLineMat.envMapIntensity = theme.id === 'daylight' ? 0.45 : theme.id === 'dark' ? 0.12 : 0.02;
       centerDashMat.envMapIntensity = theme.id === 'daylight' ? 0.45 : theme.id === 'dark' ? 0.12 : 0.02;
@@ -2078,7 +2089,6 @@ export function buildAutomotiveStudio(
       for (const item of laneMarkerMats) {
         item.mat.map = theme.isLightUI ? item.lightTex : item.darkTex;
         item.mat.envMapIntensity = theme.id === 'daylight' ? 0.2 : 0.02;
-        item.mat.needsUpdate = true;
       }
 
       baseMainShadowOpacity = theme.isLightUI ? 0.76 : theme.id === 'dark' ? 0.84 : 0.45;
@@ -2093,7 +2103,8 @@ export function buildAutomotiveStudio(
       keyLight.color.set(theme.keyColor);
       keyLight.intensity = theme.keyIntensity;
       currentThemeId = theme.id;
-      keyLight.castShadow = !isSoftwareGl && shadowsAllowed && theme.id !== 'midnight';
+      // Keep castShadow constant across Day/Night so NUM_DIR_LIGHT_SHADOWS never changes & stalls shader compilation!
+      keyLight.castShadow = !isSoftwareGl && shadowsAllowed;
 
       hemiLight.color.set(theme.hemiSky);
       hemiLight.groundColor.set(theme.hemiGround);
@@ -2107,7 +2118,7 @@ export function buildAutomotiveStudio(
     },
     setShadowQuality(enabled: boolean, mapSize: number) {
       shadowsAllowed = enabled;
-      keyLight.castShadow = !isSoftwareGl && shadowsAllowed && currentThemeId !== 'midnight';
+      keyLight.castShadow = !isSoftwareGl && shadowsAllowed;
       if (keyLight.shadow.mapSize.width !== mapSize) {
         keyLight.shadow.mapSize.set(mapSize, mapSize);
         lastSnapX = Number.NaN;

@@ -9,6 +9,7 @@ import {
 } from './carConfig';
 import { VehicleFundamentalsSim } from './vehicleFundamentals';
 import { CITY_LAYOUT, CITY_SPEC, sampleCityGroundHeight } from './cityLayout';
+import { HIGHWAY_SPEC, testHighwayBarrierContact } from './highwayLayout';
 
 export type NodeZone =
   | 'bumper'
@@ -798,10 +799,22 @@ export class SoftBodyCarPhysics {
   public enableWorldObstacles = false;
   /** When true, switches world collision & ground elevation to Belasco Downtown City Map */
   public cityMapMode = false;
+  /** When true, switches world bounds & guardrails to the Endless Divided Interstate Highway */
+  public highwayMapMode = false;
 
   public setCityMapMode(enabled: boolean): void {
     this.cityMapMode = enabled;
     if (enabled) {
+      this.highwayMapMode = false;
+      this.enableWorldObstacles = false;
+      this.laneOffsetX = 0;
+    }
+  }
+
+  public setHighwayMapMode(enabled: boolean): void {
+    this.highwayMapMode = enabled;
+    if (enabled) {
+      this.cityMapMode = false;
       this.enableWorldObstacles = false;
       this.laneOffsetX = 0;
     }
@@ -2527,8 +2540,16 @@ export class SoftBodyCarPhysics {
   }
 
   public reset(): void {
-    const sx = this.cityMapMode ? CITY_SPEC.spawnX : 0;
-    const sz = this.cityMapMode ? CITY_SPEC.spawnZ : 0;
+    const sx = this.cityMapMode
+      ? CITY_SPEC.spawnX
+      : this.highwayMapMode
+        ? HIGHWAY_SPEC.spawnX
+        : 0;
+    const sz = this.cityMapMode
+      ? CITY_SPEC.spawnZ
+      : this.highwayMapMode
+        ? HIGHWAY_SPEC.spawnZ
+        : 0;
     for (const n of this.nodes) {
       n.x = n.rx + sx;
       n.y = n.ry;
@@ -3386,6 +3407,10 @@ export class SoftBodyCarPhysics {
     if (this.cityMapMode) {
       return this.detectCityColliderHit(n);
     }
+    if (this.highwayMapMode) {
+      const contact = testHighwayBarrierContact(n.x, n.y, n.prevX);
+      return contact ? 'full' : null;
+    }
     if (!this.enableWorldObstacles) {
       return this.wouldNodeHitTypeInLane(n, wallZ, this.impactType, this.laneOffsetX)
         ? this.impactType
@@ -3427,14 +3452,28 @@ export class SoftBodyCarPhysics {
     const ctrl = this.drivingControls;
     const sampleGround = this.cityMapMode
       ? (wx: number, wz: number) => sampleCityGroundHeight(wx, wz)
-      : this.enableWorldObstacles
-        ? (wx: number, wz: number) => sampleWorldGroundHeight(wx, wz)
-        : () => 0;
+      : this.highwayMapMode
+        ? () => 0
+        : this.enableWorldObstacles
+          ? (wx: number, wz: number) => sampleWorldGroundHeight(wx, wz)
+          : () => 0;
 
     // Step the complete Vehicle Fundamentals 4-wheel physics engine
-    const maxBoundX = this.cityMapMode ? CITY_SPEC.halfExtent - 0.8 : 210;
-    const minBoundZ = this.cityMapMode ? -(CITY_SPEC.halfExtent - 0.8) : -160;
-    const maxBoundZ = this.cityMapMode ? CITY_SPEC.halfExtent - 0.8 : 240;
+    const maxBoundX = this.cityMapMode
+      ? CITY_SPEC.halfExtent - 0.8
+      : this.highwayMapMode
+        ? 24
+        : 210;
+    const minBoundZ = this.cityMapMode
+      ? -(CITY_SPEC.halfExtent - 0.8)
+      : this.highwayMapMode
+        ? -1e7
+        : -160;
+    const maxBoundZ = this.cityMapMode
+      ? CITY_SPEC.halfExtent - 0.8
+      : this.highwayMapMode
+        ? 1e7
+        : 240;
     const vf = this.vfSim.step(dt, ctrl, this.suspensionTuning, sampleGround, maxBoundX, minBoundZ, maxBoundZ);
 
     // Sync planar + suspension body state from Vehicle Fundamentals
@@ -3601,6 +3640,56 @@ export class SoftBodyCarPhysics {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Triggers a realistic BeamNG-style soft-body collision impulse when the player strikes
+   * an AI traffic vehicle on the City or Endless Highway map.
+   */
+  public triggerTrafficCollision(
+    normalX: number,
+    normalZ: number,
+    relSpeedMs: number,
+    contactX: number,
+    contactZ: number
+  ): void {
+    const speedMag = Math.max(2.5, relSpeedMs);
+    const impactSeverity = clamp(speedMag / 26, 0.25, 1.5);
+
+    if (this.phase === 'driving' || this.phase === 'idle') {
+      this.impactType = 'full';
+      this.targetSpeedKmh = clamp(Math.max(18, speedMag * 3.6), 18, 280);
+      this.phase = 'impact';
+      this.impactStartTime = this.simTime;
+      this.settledCalmTime = 0;
+    }
+
+    // Apply physically localized crush impulse to nodes near the contact face so bumpers/fenders/hood deform progressively!
+    const impulseDv = clamp(speedMag * 0.62, 2.2, 24.0);
+    for (let i = 0; i < this.nodes.length; i++) {
+      const n = this.nodes[i];
+      const dx = n.x - contactX;
+      const dz = n.z - contactZ;
+      const dist = Math.hypot(dx, dz);
+      const localWeight = Math.exp(-(dist * dist) / 2.2);
+      const bodyWeight = 0.28 + 0.72 * localWeight;
+      n.vx += normalX * impulseDv * bodyWeight;
+      n.vz += normalZ * impulseDv * bodyWeight;
+      n.x += normalX * 0.08 * localWeight;
+      n.z += normalZ * 0.08 * localWeight;
+      if (localWeight > 0.25) {
+        n.damage = Math.min(1, n.damage + impactSeverity * localWeight * 0.42);
+      }
+    }
+
+    this.impactShakeIntensity = Math.max(this.impactShakeIntensity, clamp(impactSeverity * 0.95, 0.35, 1.4));
+    this.pendingBursts.push({
+      x: contactX,
+      y: 0.68,
+      z: contactZ,
+      intensity: clamp(impactSeverity, 0.4, 1.5),
+      impactType: 'full',
+    });
   }
 
   public drainImpactBursts(): ImpactBurstEvent[] {
@@ -4035,6 +4124,19 @@ export class SoftBodyCarPhysics {
   private collideNodeWithBarrier(n: PhysicsNode, wallZ: number): boolean {
     if (this.cityMapMode) {
       return this.collideNodeWithCity(n);
+    }
+    if (this.highwayMapMode) {
+      const contact = testHighwayBarrierContact(n.x, n.y, n.prevX);
+      if (!contact) return false;
+      n.x = contact.hitX;
+      const vn = n.vx * contact.normalX;
+      if (vn < 0) {
+        n.vx -= vn * 1.24 * contact.normalX;
+      }
+      // Realistic guardrail steel scrape friction along Z
+      n.vz *= 0.94;
+      n.vy *= 0.85;
+      return true;
     }
     if (
       this.impactType === 'side-mdb' ||
@@ -6488,15 +6590,16 @@ export class SoftBodyCarPhysics {
     }
 
     this.simTime += h;
+    const isOpenWorldMap = this.cityMapMode || this.highwayMapMode;
     const isBarrierScenario =
-      !this.cityMapMode &&
+      !isOpenWorldMap &&
       (impactType === 'full' ||
         impactType === 'offset40' ||
         impactType === 'small25' ||
         impactType === 'pole' ||
         impactType === 'side-pole');
     const isLateralMode =
-      !this.cityMapMode &&
+      !isOpenWorldMap &&
       (impactType === 'side-mdb' ||
         impactType === 'side-pole' ||
         impactType === 'c2c-tbone');
@@ -6509,19 +6612,19 @@ export class SoftBodyCarPhysics {
         (brokenGroups.has('wheel_RR') ? 8 : 0)
       : 0;
     const impactAgePre = this.simTime - this.impactStartTime;
-    const onRampLaunchGlobal = !this.cityMapMode && impactType === 'ramp' && !this.hasGroundSlamAfterRoll;
+    const onRampLaunchGlobal = !isOpenWorldMap && impactType === 'ramp' && !this.hasGroundSlamAfterRoll;
 
     this.stepNodeForces(h, impactType, isBarrierScenario, isLateralMode, uprightWeight, wheelMask, impactAgePre, onRampLaunchGlobal);
     this.stepBeams(!onRampLaunchGlobal, clamp(this.targetSpeedKmh / 100, 0.5, 1.8));
-    this.stepBendingJoints(!this.cityMapMode && impactType === 'pole');
+    this.stepBendingJoints(!isOpenWorldMap && impactType === 'pole');
     this.stepHoodAndPitchGuards(impactType, isBarrierScenario, uprightWeight, impactAgePre);
     this.stepIntegrateAndDamp(h, impactType, isBarrierScenario, uprightWeight, impactAgePre);
     this.stepGroundAndBarrier(h, wallZ, impactType, uprightWeight, wheelMask);
 
-    if (!this.cityMapMode && impactType === 'side-mdb' && this.mdb.active) {
+    if (!isOpenWorldMap && impactType === 'side-mdb' && this.mdb.active) {
       this.stepMdbImpact(h);
     }
-    if (!this.cityMapMode && (impactType === 'pole' || impactType === 'side-pole')) {
+    if (!isOpenWorldMap && (impactType === 'pole' || impactType === 'side-pole')) {
       this.stepPoleConstraints(wallZ, impactType);
     }
 

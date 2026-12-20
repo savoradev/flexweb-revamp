@@ -5,7 +5,6 @@
  *  - Custom Fourier `PeriodicWave` combustion tables (authentic I6 & V8 harmonic spectra)
  *  - Warm asymmetric exhaust manifold saturation + dual-cavity Helmholtz muffler resonators
  *  - Dynamic throttle-linked airbox induction roar + subtle mechanical valvetrain hum
- *  - Twin-turbo spool whistle + realistic multi-pulse BOV flutter on throttle lift
  *  - Crisp upshift ignition-cut "brap", downshift rev-match blip, & overrun exhaust burbles
  *  - Suspension bump/landing thump, dynamic tire scrub/screech, road/wind rush, & multi-layer crash audio
  */
@@ -36,7 +35,6 @@ export class CrashAudioEngine {
   private lastSnapMs = 0;
   private lastGlassMs = 0;
   private lastScrapeMs = 0;
-  private lastBovMs = 0;
   private lastPopMs = 0;
   private lastBumpMs = 0;
 
@@ -69,10 +67,6 @@ export class CrashAudioEngine {
 
   private intakeFilter: BiquadFilterNode | null = null;
   private intakeGain: GainNode | null = null;
-
-  private turboOsc: OscillatorNode | null = null;
-  private turboFilter: BiquadFilterNode | null = null;
-  private turboGain: GainNode | null = null;
 
   private tireFilterA: BiquadFilterNode | null = null;
   private tireFilterB: BiquadFilterNode | null = null;
@@ -317,21 +311,7 @@ export class CrashAudioEngine {
       intakeFilter.connect(intakeGain);
       intakeGain.connect(dest);
 
-      // 3. Subtle Twin-Turbo Compressor Spool Whine (softened through bandpass so it never sounds piercing)
-      const turboOsc = ctx.createOscillator();
-      turboOsc.type = 'sine';
-      turboOsc.frequency.setValueAtTime(1900, t0);
-      const turboFilter = ctx.createBiquadFilter();
-      turboFilter.type = 'bandpass';
-      turboFilter.frequency.setValueAtTime(2600, t0);
-      turboFilter.Q.value = 2.0;
-      const turboGain = ctx.createGain();
-      turboGain.gain.setValueAtTime(0.0001, t0);
-      turboOsc.connect(turboFilter);
-      turboFilter.connect(turboGain);
-      turboGain.connect(dest);
-
-      // 4. Realistic Asphalt Tire Scrub + Dual-Resonance Screech
+      // 3. Realistic Asphalt Tire Scrub + Dual-Resonance Screech
       const tireSrc = this.createLoopSource(ctx, this.pinkNoiseBuffer);
       const tireFilterA = ctx.createBiquadFilter();
       tireFilterA.type = 'bandpass';
@@ -396,7 +376,6 @@ export class CrashAudioEngine {
       oscCombustionB.start(t0);
       oscUpper.start(t0);
       idleLfo.start(t0);
-      turboOsc.start(t0);
 
       this.oscSub = oscSub;
       this.oscCombustionA = oscCombustionA;
@@ -416,9 +395,6 @@ export class CrashAudioEngine {
       this.exhaustAirGain = exhaustAirGain;
       this.intakeFilter = intakeFilter;
       this.intakeGain = intakeGain;
-      this.turboOsc = turboOsc;
-      this.turboFilter = turboFilter;
-      this.turboGain = turboGain;
       this.tireFilterA = tireFilterA;
       this.tireFilterB = tireFilterB;
       this.tireGain = tireGain;
@@ -516,20 +492,10 @@ export class CrashAudioEngine {
         const intakeVol = (0.004 + load * (0.026 + rpmFrac * 0.048)) * pitchScale;
         this.intakeFilter?.frequency.setTargetAtTime((260 + rpmFrac * 620 + load * 180) * pitchScale, t, 0.045);
         this.intakeGain?.gain.setTargetAtTime(intakeVol, t, 0.045);
-
-        // Subtle twin-turbo spool whisper under positive boost (warm, never piercing)
-        const posBoost = Math.max(0, Math.min(1.8, s.boostBar));
-        const turboFreq = (1150 + posBoost * 900 + rpmFrac * 420) * pitchScale;
-        const turboVol =
-          posBoost > 0.18 ? Math.min(0.009, (posBoost - 0.14) * 0.006 * (0.35 + load * 0.65)) : 0.0001;
-        this.turboOsc?.frequency.setTargetAtTime(turboFreq, t, 0.05);
-        this.turboFilter?.frequency.setTargetAtTime(turboFreq, t, 0.05);
-        this.turboGain?.gain.setTargetAtTime(turboVol, t, 0.06);
       } else {
         this.engMasterGain?.gain.setTargetAtTime(0.0001, t, 0.08);
         this.exhaustAirGain?.gain.setTargetAtTime(0.0001, t, 0.08);
         this.intakeGain?.gain.setTargetAtTime(0.0001, t, 0.07);
-        this.turboGain?.gain.setTargetAtTime(0.0001, t, 0.06);
       }
 
       // 2. Dynamic Tire Screech / Rubber Scrub
@@ -715,44 +681,8 @@ export class CrashAudioEngine {
     }
   }
 
-  public playBovFlutter(intensity = 0.85): void {
-    try {
-      const dest = this.getDest();
-      if (!this.ctx || !this.pinkNoiseBuffer || !dest || this.ctx.state !== 'running') return;
-      const nowMs = performance.now();
-      if (nowMs - this.lastBovMs < 240) return;
-      this.lastBovMs = nowMs;
-
-      const t0 = this.ctx.currentTime;
-      const pwr = Math.max(0.3, Math.min(1.3, intensity));
-      const pulses = [
-        { off: 0.0, dur: 0.075, freq: 3100, amp: 1.0 },
-        { off: 0.068, dur: 0.065, freq: 2550, amp: 0.62 },
-        { off: 0.132, dur: 0.058, freq: 2100, amp: 0.36 },
-      ];
-      for (const p of pulses) {
-        const src = this.ctx.createBufferSource();
-        src.buffer = this.pinkNoiseBuffer;
-        const bp = this.ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(p.freq, t0 + p.off);
-        bp.frequency.exponentialRampToValueAtTime(p.freq * 0.64, t0 + p.off + p.dur);
-        bp.Q.value = 3.0;
-
-        const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.0008, t0 + p.off);
-        g.gain.linearRampToValueAtTime(0.055 * pwr * p.amp, t0 + p.off + 0.012);
-        g.gain.exponentialRampToValueAtTime(0.0006, t0 + p.off + p.dur);
-
-        src.connect(bp);
-        bp.connect(g);
-        g.connect(dest);
-        src.start(t0 + p.off);
-        src.stop(t0 + p.off + p.dur + 0.01);
-      }
-    } catch {
-      // Non-fatal
-    }
+  public playBovFlutter(_intensity = 0.85): void {
+    // Turbo blow-off valve audio intentionally disabled for pure naturally-aspirated exhaust character.
   }
 
   public playExhaustPop(intensity = 0.8): void {
@@ -1042,7 +972,6 @@ export class CrashAudioEngine {
       this.oscCombustionB?.stop();
       this.oscUpper?.stop();
       this.idleLfo?.stop();
-      this.turboOsc?.stop();
       for (const src of this.loopSources) {
         try {
           src.stop();
@@ -1057,7 +986,6 @@ export class CrashAudioEngine {
       this.oscCombustionB = null;
       this.oscUpper = null;
       this.idleLfo = null;
-      this.turboOsc = null;
       this.engMasterGain = null;
       if (this.ctx) {
         void this.ctx.close().catch(() => {});

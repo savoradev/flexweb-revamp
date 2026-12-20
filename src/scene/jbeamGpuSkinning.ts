@@ -795,33 +795,35 @@ export function patchMaterialForJBeamGpuSkinning(
         float d = jbeamSootHash(i + vec2(1.0, 1.0));
         return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
       }
-      // HD Procedural Flowing Raindrops (returns vec4(normalOffsetX, normalOffsetY, dropMask, crestSpec))
+      // Realistic Sparse Flowing Raindrops (returns vec4(normalOffsetX, normalOffsetY, dropMask, crestSpec))
       vec4 jbeamRainDropLayer(vec2 uv, float t, float scale) {
         vec2 p = uv * scale;
-        p.y += t * 0.28;
+        p.y += t * 0.24;
         vec2 id = floor(p);
         vec2 gv = fract(p) - 0.5;
         float n = jbeamSootHash(id);
-        float tDrop = t * (0.62 + n * 0.68) + n * 6.2831;
-        float w = uv.y * 9.0;
-        float x = (n - 0.5) * 0.68 + (0.36 - abs(n - 0.5)) * sin(3.0 * w) * pow(sin(w), 6.0) * 0.42;
-        float y = -sin(tDrop + sin(tDrop + sin(tDrop) * 0.5)) * 0.41;
-        y -= (gv.x - x) * (gv.x - x) * 1.4;
-        vec2 dropPos = (gv - vec2(x, y)) / vec2(0.86, 1.0);
+        // Sparse organic presence (~50% of cells carry a running droplet)
+        if (n < 0.48) return vec4(0.0);
+        float tDrop = t * (0.52 + n * 0.55) + n * 6.2831;
+        float w = uv.y * 7.5;
+        float x = (n - 0.5) * 0.62 + (0.34 - abs(n - 0.5)) * sin(3.0 * w) * pow(sin(w), 6.0) * 0.35;
+        float y = -sin(tDrop + sin(tDrop + sin(tDrop) * 0.5)) * 0.40;
+        y -= (gv.x - x) * (gv.x - x) * 1.25;
+        vec2 dropPos = (gv - vec2(x, y)) / vec2(0.82, 1.0);
         float dropD = length(dropPos);
-        float mainDrop = smoothstep(0.24, 0.04, dropD);
-        // Trailing wet rivulet micro-beads left behind the sliding teardrop
-        vec2 trailPos = (gv - vec2(x, t * 0.28)) / vec2(0.86, 1.0);
-        trailPos.y = (fract(trailPos.y * 7.0) - 0.5) / 7.0;
+        float mainDrop = smoothstep(0.155, 0.035, dropD);
+        // Delicate sparse micro-beads trailing behind the sliding teardrop
+        vec2 trailPos = (gv - vec2(x, t * 0.24)) / vec2(0.82, 1.0);
+        trailPos.y = (fract(trailPos.y * 5.0) - 0.5) / 5.0;
         float trailD = length(trailPos);
-        float trailMask = smoothstep(-0.02, 0.02, gv.y - y) * smoothstep(0.49, y, gv.y);
-        float trailBeads = smoothstep(0.12, 0.025, trailD) * trailMask * 0.85;
-        // Thin wet streak film connecting the trail
-        float streakFilm = smoothstep(0.055, 0.01, abs(gv.x - x)) * trailMask * 0.32;
-        float mask = max(max(mainDrop, trailBeads), streakFilm);
-        vec2 grad = mainDrop >= trailBeads ? dropPos * mainDrop * 6.5 : trailPos * trailBeads * 5.2;
-        // Upper sky-glint crest vs lower refractive shadow crescent on each 3D bead
-        float crest = clamp(-dropPos.y * 3.8 + 0.35, 0.0, 1.0) * mainDrop + clamp(-trailPos.y * 5.0 + 0.3, 0.0, 1.0) * trailBeads * 0.7;
+        float trailMask = smoothstep(-0.02, 0.02, gv.y - y) * smoothstep(0.46, y, gv.y);
+        float trailBeads = smoothstep(0.070, 0.018, trailD) * trailMask * 0.62;
+        float mask = max(mainDrop, trailBeads);
+        vec2 grad = mainDrop >= trailBeads ? dropPos * mainDrop * 5.4 : trailPos * trailBeads * 4.2;
+        // Tight pinpoint upper glint (never fills the whole bead!)
+        float crest =
+          pow(clamp(-dropPos.y * 4.5 + 0.12, 0.0, 1.0), 2.4) * mainDrop +
+          pow(clamp(-trailPos.y * 5.5 + 0.10, 0.0, 1.0), 2.4) * trailBeads * 0.55;
         return vec4(grad, mask, crest);
       }
       vec4 jbeamEvalCarRain(vec3 restPos, vec3 restNorm, float t, float speedMs) {
@@ -830,37 +832,36 @@ export function patchMaterialForJBeamGpuSkinning(
         vec2 uv;
         float flowT;
         if (an.y > 0.58) {
-          // Hood, roof, trunk: crisp water beads that stream backward (-Z) with wind speed
-          uv = vec2(restPos.x * 2.4, restPos.z * 2.4);
-          flowT = t * (0.30 + windFlow * 1.65);
+          // Hood, roof, trunk: sparse clear beads that stream backward (-Z) with wind speed
+          uv = vec2(restPos.x * 2.0, restPos.z * 2.0);
+          flowT = t * (0.26 + windFlow * 1.55);
         } else if (an.x > an.z) {
-          // Doors & fenders: gravity runs straight down (-Y), swept back (-Z) when driving
-          uv = vec2(restPos.z * 2.3 + restPos.y * windFlow * 0.52, restPos.y * 2.5);
-          flowT = t * (1.05 + windFlow * 0.60);
+          // Doors & fenders: gravity runs down (-Y), swept back (-Z) when driving
+          uv = vec2(restPos.z * 1.9 + restPos.y * windFlow * 0.48, restPos.y * 2.1);
+          flowT = t * (0.90 + windFlow * 0.55);
         } else {
           // Windshield, rear glass, front/rear bumpers
-          uv = vec2(restPos.x * 2.3, restPos.y * 2.5 - restPos.z * 0.38);
-          flowT = t * (1.05 + windFlow * 0.82);
+          uv = vec2(restPos.x * 1.9, restPos.y * 2.1 - restPos.z * 0.34);
+          flowT = t * (0.90 + windFlow * 0.72);
         }
-        // Layer 1: prominent running teardrops + rivulets (~1.6cm)
-        vec4 L1 = jbeamRainDropLayer(uv, flowT, 4.2);
-        // Layer 2: medium running droplets (~0.9cm)
-        vec4 L2 = jbeamRainDropLayer(uv + vec2(0.43, 0.19), flowT * 1.24 + 2.3, 7.6);
-        // Layer 3: dense HD hemispherical static water beads sitting across the paint clearcoat
-        vec2 bGrid = uv * 13.0;
+        // Layer 1: sparse natural running teardrops
+        vec4 L1 = jbeamRainDropLayer(uv, flowT, 3.1);
+        // Layer 2: sparse small crystal-clear static beads resting organically on wet clearcoat
+        vec2 bGrid = uv * 7.4;
         vec2 bId = floor(bGrid);
         vec2 bGv = fract(bGrid) - 0.5;
         float bRnd = jbeamSootHash(bId);
         float bRnd2 = jbeamSootHash(bId + vec2(37.2, 19.7));
-        vec2 bOff = vec2(bRnd - 0.5, bRnd2 - 0.5) * 0.44;
+        vec2 bOff = vec2(bRnd - 0.5, bRnd2 - 0.5) * 0.52;
         vec2 bVec = bGv - bOff;
-        float bRad = 0.15 + bRnd2 * 0.14;
-        float bMask = smoothstep(bRad, bRad * 0.24, length(bVec)) * step(0.30, bRnd);
-        float bCrest = clamp(-bVec.y / max(0.05, bRad) * 0.85 + 0.35, 0.0, 1.0) * bMask;
+        float bRad = 0.085 + bRnd2 * 0.085;
+        float bPresence = step(0.62, bRnd); // only ~38% of cells -> clean, uncluttered wet bodywork!
+        float bMask = smoothstep(bRad, bRad * 0.25, length(bVec)) * bPresence;
+        float bCrest = pow(clamp(-bVec.y / max(0.04, bRad) * 0.95 + 0.08, 0.0, 1.0), 2.6) * bMask;
 
-        vec2 totalGrad = L1.xy + L2.xy * 0.82 + (bVec / max(0.06, bRad)) * bMask * 1.55;
-        float totalMask = clamp(max(max(L1.z, L2.z * 0.90), bMask * 0.88), 0.0, 1.0);
-        float totalCrest = clamp(max(max(L1.w, L2.w * 0.88), bCrest * 0.84), 0.0, 1.0);
+        vec2 totalGrad = L1.xy + (bVec / max(0.05, bRad)) * bMask * 1.25;
+        float totalMask = clamp(max(L1.z, bMask * 0.85), 0.0, 1.0);
+        float totalCrest = clamp(max(L1.w, bCrest * 0.82), 0.0, 1.0);
         return vec4(totalGrad, totalMask, totalCrest);
       }`
       )
@@ -883,7 +884,7 @@ export function patchMaterialForJBeamGpuSkinning(
           jbRainGrad = jbRain.xy * uRainAmount;
           jbRainMask = jbRain.z * uRainAmount;
           jbRainCrest = jbRain.w * uRainAmount;
-          normal = normalize(normal + vec3(jbRainGrad.x, jbRainGrad.y, 0.0) * 0.52);
+          normal = normalize(normal + vec3(jbRainGrad.x, jbRainGrad.y, 0.0) * 0.36);
         }`
       )
       .replace(
@@ -891,7 +892,7 @@ export function patchMaterialForJBeamGpuSkinning(
         `#include <clearcoat_normal_fragment_maps>
         #ifdef USE_CLEARCOAT
         if (jbRainMask > 0.01) {
-          clearcoatNormal = normalize(clearcoatNormal + vec3(jbRainGrad.x, jbRainGrad.y, 0.0) * 0.65);
+          clearcoatNormal = normalize(clearcoatNormal + vec3(jbRainGrad.x, jbRainGrad.y, 0.0) * 0.52);
         }
         #endif`
       )
@@ -959,10 +960,12 @@ export function patchMaterialForJBeamGpuSkinning(
               outgoingLight += (diffuseColor.rgb * 1.15 + vec3(0.14, 0.13, 0.11)) * jbGlint * 0.16;
             }
             if (jbRainMask > 0.02) {
-              // Realistic 3D optical bead shading: dark refractive lower meniscus + bright upper specular highlight
-              float dropShadow = clamp(jbRainMask - jbRainCrest * 1.15, 0.0, 1.0);
-              outgoingLight *= (1.0 - dropShadow * 0.34);
-              outgoingLight += vec3(0.62, 0.68, 0.76) * jbRainCrest * (0.48 + jbFresnel * 0.85);
+              // Transparent refractive clear-water bead: subtle dark lower meniscus + tiny lighting-gated specular glint (ZERO white foam!)
+              float dropShadow = clamp(jbRainMask * (1.0 - jbRainCrest * 0.85), 0.0, 1.0);
+              outgoingLight *= (1.0 - dropShadow * 0.24);
+              float pinpoint = jbRainCrest * jbRainCrest;
+              float localLit = clamp(jbLuma * 0.75 + 0.04, 0.04, 0.34);
+              outgoingLight += vec3(0.84, 0.90, 0.96) * pinpoint * localLit * (0.28 + jbFresnel * 0.55);
             }
           }
           #include <opaque_fragment>`
@@ -972,11 +975,15 @@ export function patchMaterialForJBeamGpuSkinning(
         '#include <opaque_fragment>',
         `{
           if (jbRainMask > 0.02) {
+            // Clear water bead on glass/trim: crisp dark refractive rim + subtle pinpoint specular glint (NEVER milky white!)
             float jbGlassNdv = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
-            float jbGlassRim = pow(1.0 - jbGlassNdv, 2.2);
-            float dropShadow = clamp(jbRainMask - jbRainCrest * 1.1, 0.0, 1.0);
-            outgoingLight *= (1.0 - dropShadow * 0.25);
-            outgoingLight += vec3(0.70, 0.78, 0.88) * jbRainCrest * (0.55 + jbGlassRim * 0.90);
+            float jbGlassRim = pow(1.0 - jbGlassNdv, 2.4);
+            float jbGlassLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
+            float dropShadow = clamp(jbRainMask * (1.0 - jbRainCrest * 0.85), 0.0, 1.0);
+            outgoingLight *= (1.0 - dropShadow * 0.20);
+            float pinpoint = jbRainCrest * jbRainCrest;
+            float localLit = clamp(jbGlassLuma * 0.65 + 0.05, 0.05, 0.30);
+            outgoingLight += vec3(0.84, 0.91, 0.98) * pinpoint * localLit * (0.30 + jbGlassRim * 0.55);
           }
         }
         #include <opaque_fragment>`

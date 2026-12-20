@@ -1,0 +1,946 @@
+import * as THREE from 'three';
+import { ImpactType, StudioTheme, WeatherId } from './carConfig';
+import { ProceduralTextureSet } from './textures';
+import { MdbTrolleyState } from './softBodyPhysics';
+import { StudioRig } from './buildStudio';
+import { createCityTextureAtlas } from './cityTextures';
+import { HIGHWAY_SPEC, computeRecycledChunkZ } from './highwayLayout';
+
+/**
+ * Endless Divided Interstate Highway Environment ("Pacific Coast Expressway")
+ *
+ * Modular chunk-recycled infinite freeway supporting 300+ km/h endless driving:
+ *  - 4 Northbound (+Z) lanes + beveled concrete Jersey median + 2 Oncoming Southbound (-Z) lanes
+ *  - Wide paved emergency shoulders + galvanized steel W-beam guardrails with instanced posts
+ *  - Overhead green interstate gantry signs ("BELASCO NORTH", "DOWNTOWN EXIT", "AIRPORT EXPRESS")
+ *  - Dual-arm median cobra-head highway streetlights with night ground light pools & 3 moving PointLights
+ *  - Rolling grassy highway embankments, roadside pine groves, and distant horizon hills
+ *  - World-space rain puddles with dynamic sky Fresnel reflection & zero-freeze Day/Night/Rain switching
+ *  - Implements exact `StudioBuildResult` contract for plug-and-play use in `BMWSceneController`.
+ */
+
+function createHighwaySignTexture(
+  line1: string,
+  line2: string,
+  routeBadge: string,
+  aniso: number
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 256;
+  const g = c.getContext('2d')!;
+
+  // Classic Interstate FHWA green reflective sheeting
+  g.fillStyle = '#0e5a37';
+  g.fillRect(0, 0, 1024, 256);
+
+  // Crisp white rounded border
+  g.strokeStyle = '#eef4f0';
+  g.lineWidth = 10;
+  g.strokeRect(14, 14, 996, 228);
+
+  // Interstate shield badge on left
+  g.fillStyle = '#1b4794';
+  g.beginPath();
+  g.roundRect(42, 46, 134, 164, 20);
+  g.fill();
+  g.fillStyle = '#c42428';
+  g.fillRect(42, 46, 134, 42);
+  g.strokeStyle = '#ffffff';
+  g.lineWidth = 5;
+  g.strokeRect(44, 48, 130, 160);
+
+  g.fillStyle = '#ffffff';
+  g.font = 'bold 20px sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('INTERSTATE', 109, 68);
+  g.font = 'bold 64px sans-serif';
+  g.fillText(routeBadge, 109, 148);
+
+  // Destination typography
+  g.textAlign = 'left';
+  g.fillStyle = '#f8fafc';
+  g.font = 'bold 64px sans-serif';
+  g.fillText(line1, 214, 106);
+
+  g.fillStyle = '#d1fae5';
+  g.font = '600 40px sans-serif';
+  g.fillText(line2, 214, 178);
+
+  // Downward lane arrows on right
+  g.fillStyle = '#f8fafc';
+  for (const ax of [845, 935]) {
+    g.fillRect(ax - 7, 68, 14, 82);
+    g.beginPath();
+    g.moveTo(ax - 24, 146);
+    g.lineTo(ax + 24, 146);
+    g.lineTo(ax, 192);
+    g.closePath();
+    g.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, Math.max(1, aniso));
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function buildHighwayMap(
+  scene: THREE.Scene,
+  textures: ProceduralTextureSet,
+  isSoftwareGl: boolean,
+  aniso: number,
+  cloudTexture: THREE.Texture
+): StudioRig {
+  const group = new THREE.Group();
+  group.name = 'Endless_Highway_World';
+  scene.add(group);
+
+  const disposables: Array<{ dispose: () => void }> = [];
+  const atlas = createCityTextureAtlas(aniso);
+  disposables.push(atlas);
+
+  // 1. Volumetric Cloud Sky Dome (matches City & Grid Map seamless atmosphere)
+  const skyUniforms = {
+    uZenith: { value: new THREE.Color('#1d56a8') },
+    uMidSky: { value: new THREE.Color('#649edb') },
+    uHorizon: { value: new THREE.Color('#dce6f0') },
+    uGround: { value: new THREE.Color('#6f7984') },
+    uCloudLit: { value: new THREE.Color('#fffdf8') },
+    uCloudShade: { value: new THREE.Color('#7f94b0') },
+    uSunColor: { value: new THREE.Color('#ffe8be') },
+    uSunDir: { value: new THREE.Vector3(0.46, 0.42, -0.78).normalize() },
+    uSunStrength: { value: 0.78 },
+    uCloudCoverage: { value: 0.50 },
+    uStarStrength: { value: 0.0 },
+    uCloudMap: { value: cloudTexture },
+    uTime: { value: 0 },
+  };
+
+  const skyGeo = new THREE.SphereGeometry(520, 32, 20);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: skyUniforms,
+    vertexShader: `
+      varying vec3 vWorldDir;
+      void main() {
+        vWorldDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uZenith, uMidSky, uHorizon, uGround, uCloudLit, uCloudShade, uSunColor, uSunDir;
+      uniform float uSunStrength, uCloudCoverage, uStarStrength, uTime;
+      uniform sampler2D uCloudMap;
+      varying vec3 vWorldDir;
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+      void main() {
+        vec3 d = normalize(vWorldDir);
+        float y = d.y;
+        vec3 sky = y < 0.0
+          ? mix(uHorizon, uGround, smoothstep(0.0, -0.26, y))
+          : mix(uHorizon, mix(uMidSky, uZenith, smoothstep(0.14, 0.85, y)), smoothstep(0.0, 0.42, y));
+        float sunDot = max(dot(d, uSunDir), 0.0);
+        sky += uSunColor * (pow(sunDot, 10.0) * 0.24 + pow(sunDot, 160.0) * 0.9) * uSunStrength;
+        if (y > 0.02) {
+          vec2 uv = d.xz / (y + 0.16) * 0.22 + vec2(uTime * 0.0022, -uTime * 0.0008);
+          vec4 cTex = texture2D(uCloudMap, uv);
+          float cov = smoothstep(0.92 - uCloudCoverage * 0.58, 0.96, cTex.r);
+          float horizonFade = smoothstep(0.02, 0.22, y);
+          vec3 cloudCol = mix(uCloudShade, uCloudLit, clamp(cTex.g * 0.72 + sunDot * 0.36, 0.0, 1.0));
+          sky = mix(sky, cloudCol, cov * horizonFade * 0.86);
+        }
+        if (uStarStrength > 0.01 && y > 0.08) {
+          vec2 sg = floor(d.xz / (y + 0.22) * 190.0);
+          float h = hash21(sg);
+          if (h > 0.992) {
+            sky += vec3(0.82, 0.88, 1.0) * ((h - 0.992) / 0.008) * uStarStrength * smoothstep(0.08, 0.35, y);
+          }
+        }
+        gl_FragColor = vec4(sky, 1.0);
+      }
+    `,
+  });
+  const skyDome = new THREE.Mesh(skyGeo, skyMat);
+  skyDome.frustumCulled = false;
+  skyDome.renderOrder = -10;
+  group.add(skyDome);
+  disposables.push(skyGeo, skyMat);
+
+  // 2. Shared Rain-Puddle Road Shader Patch (zero extra passes, crisp wet reflections in Rain mode!)
+  const puddleUniforms = {
+    uRainAmount: { value: 0.0 },
+    uRainTime: { value: 0.0 },
+    uIsNight: { value: 0.0 },
+    uSkyHorizon: { value: new THREE.Color('#95a2b0') },
+    uSkyZenith: { value: new THREE.Color('#3f4d5c') },
+  };
+
+  const patchRoadWithRain = (mat: THREE.MeshStandardMaterial) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uRainAmount = puddleUniforms.uRainAmount;
+      shader.uniforms.uRainTime = puddleUniforms.uRainTime;
+      shader.uniforms.uIsNight = puddleUniforms.uIsNight;
+      shader.uniforms.uSkyHorizon = puddleUniforms.uSkyHorizon;
+      shader.uniforms.uSkyZenith = puddleUniforms.uSkyZenith;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vHwWorldPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vHwWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vHwWorldPos;
+           uniform float uRainAmount;
+           uniform float uRainTime;
+           uniform float uIsNight;
+           uniform vec3 uSkyHorizon;
+           uniform vec3 uSkyZenith;
+           float hwHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+           float hwNoise(vec2 p) {
+             vec2 i = floor(p); vec2 f = fract(p);
+             vec2 u = f * f * (3.0 - 2.0 * f);
+             return mix(mix(hwHash(i), hwHash(i + vec2(1.0, 0.0)), u.x),
+                        mix(hwHash(i + vec2(0.0, 1.0)), hwHash(i + vec2(1.0, 1.0)), u.x), u.y);
+           }`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           float hwPuddle = 0.0;
+           if (uRainAmount > 0.01) {
+             float p1 = hwNoise(vHwWorldPos.xz * vec2(0.11, 0.045));
+             float p2 = hwNoise(vHwWorldPos.xz * vec2(0.28, 0.14) + vec2(7.2, 3.4));
+             hwPuddle = smoothstep(0.56, 0.74, p1 * 0.68 + p2 * 0.32) * uRainAmount;
+             roughnessFactor = mix(roughnessFactor, 0.06, hwPuddle * 0.88);
+             roughnessFactor *= mix(1.0, 0.62, uRainAmount * (1.0 - hwPuddle));
+           }`
+        )
+        .replace(
+          '#include <dithering_fragment>',
+          `if (uRainAmount > 0.01) {
+             vec3 hwView = normalize(cameraPosition - vHwWorldPos);
+             float fres = pow(1.0 - clamp(hwView.y, 0.0, 1.0), 3.4);
+             vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(fres * 1.15, 0.0, 1.0));
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.64 + 0.14 * uIsNight), uRainAmount * (1.0 - hwPuddle * 0.4));
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (0.86 - 0.36 * uIsNight), hwPuddle * (0.14 + 0.56 * fres));
+           }
+           #include <dithering_fragment>`
+        );
+    };
+    mat.customProgramCacheKey = () => 'highway-rain-puddles-v1';
+  };
+
+  // 3. Shared Highway Materials & Reusable Geometries
+  const roadWidth = HIGHWAY_SPEC.asphaltMaxX - HIGHWAY_SPEC.asphaltMinX; // 32.6m
+  const roadCenterX = 0.5 * (HIGHWAY_SPEC.asphaltMinX + HIGHWAY_SPEC.asphaltMaxX); // -3.9m
+  const chunkLen = HIGHWAY_SPEC.chunkLength; // 120m
+
+  const roadTex = atlas.asphaltMap.clone();
+  roadTex.needsUpdate = true;
+  roadTex.repeat.set(roadWidth / 8.5, chunkLen / 8.5);
+  const roadRgh = atlas.asphaltRoughness.clone();
+  roadRgh.needsUpdate = true;
+  roadRgh.repeat.set(roadWidth / 8.5, chunkLen / 8.5);
+  const roadBmp = atlas.asphaltBump.clone();
+  roadBmp.needsUpdate = true;
+  roadBmp.repeat.set(roadWidth / 8.5, chunkLen / 8.5);
+  disposables.push(roadTex, roadRgh, roadBmp);
+
+  const roadMat = new THREE.MeshStandardMaterial({
+    map: roadTex,
+    roughnessMap: roadRgh,
+    bumpMap: roadBmp,
+    bumpScale: 0.02,
+    roughness: 0.90,
+    metalness: 0.03,
+    envMapIntensity: 0.55,
+  });
+  patchRoadWithRain(roadMat);
+
+  const grassTex = atlas.parkGrassMap.clone();
+  grassTex.needsUpdate = true;
+  grassTex.repeat.set(16, 12);
+  disposables.push(grassTex);
+
+  const embankmentMat = new THREE.MeshStandardMaterial({
+    map: grassTex,
+    color: '#6b7d5e',
+    roughness: 0.95,
+    metalness: 0.0,
+  });
+
+  const concreteMat = new THREE.MeshStandardMaterial({
+    map: atlas.sidewalkMap,
+    bumpMap: atlas.sidewalkBump,
+    bumpScale: 0.016,
+    color: '#c8c6c0',
+    roughness: 0.86,
+    metalness: 0.04,
+  });
+
+  const steelRailMat = new THREE.MeshStandardMaterial({
+    color: '#9ca3af',
+    roughness: 0.42,
+    metalness: 0.72,
+  });
+
+  const postDarkMat = new THREE.MeshStandardMaterial({
+    color: '#4b5563',
+    roughness: 0.55,
+    metalness: 0.65,
+  });
+
+  const whiteStripeMat = new THREE.MeshStandardMaterial({
+    color: '#eceff3',
+    roughness: 0.72,
+    metalness: 0.02,
+  });
+
+  const yellowStripeMat = new THREE.MeshStandardMaterial({
+    color: '#eab308',
+    roughness: 0.70,
+    metalness: 0.02,
+  });
+
+  const reflectorAmberMat = new THREE.MeshStandardMaterial({
+    color: '#fbbf24',
+    emissive: '#f59e0b',
+    emissiveIntensity: 0.65,
+    roughness: 0.25,
+  });
+
+  const lampGlowMat = new THREE.MeshStandardMaterial({
+    color: '#fff4dc',
+    emissive: '#ffd28a',
+    emissiveIntensity: 0.2,
+    roughness: 0.18,
+  });
+
+  const lightPoolMat = new THREE.MeshBasicMaterial({
+    map: atlas.lightPoolMap,
+    color: '#ffd288',
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+
+  const trunkMat = new THREE.MeshStandardMaterial({
+    map: atlas.barkMap,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+  const crownMat = new THREE.MeshStandardMaterial({
+    color: '#3f623a',
+    roughness: 0.86,
+    metalness: 0.0,
+  });
+  const hillMat = new THREE.MeshStandardMaterial({
+    color: '#5a6d5c',
+    roughness: 0.96,
+    metalness: 0.0,
+  });
+
+  disposables.push(
+    roadMat,
+    embankmentMat,
+    concreteMat,
+    steelRailMat,
+    postDarkMat,
+    whiteStripeMat,
+    yellowStripeMat,
+    reflectorAmberMat,
+    lampGlowMat,
+    lightPoolMat,
+    trunkMat,
+    crownMat,
+    hillMat
+  );
+
+  // Overhead highway gantry textures (cycled across chunks for authentic highway sense of travel)
+  const signSpecs = [
+    { line1: 'BELASCO NORTH', line2: 'EXPRESS LANES · ALL TRAFFIC', badge: '80' },
+    { line1: 'PACIFIC COAST', line2: 'EXIT 42 · DOWNTOWN 2 MI', badge: '101' },
+    { line1: 'AIRPORT EXPRESS', line2: 'KEEP RIGHT EXCEPT TO PASS', badge: '5' },
+  ];
+  const signMats = signSpecs.map((sp) => {
+    const tex = createHighwaySignTexture(sp.line1, sp.line2, sp.badge, aniso);
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex,
+      emissiveMap: tex,
+      emissive: '#ffffff',
+      emissiveIntensity: 0.08,
+      roughness: 0.36,
+      metalness: 0.08,
+    });
+    disposables.push(tex, mat);
+    return mat;
+  });
+
+  // Shared chunk geometries (built ONCE, shared across all 7 recycled chunks!)
+  const roadGeo = new THREE.PlaneGeometry(roadWidth, chunkLen);
+  roadGeo.rotateX(-Math.PI / 2);
+
+  // Beveled trapezoidal concrete Jersey barrier profile extruded along chunkLen
+  const jerseyShape = new THREE.Shape();
+  jerseyShape.moveTo(-1.12, 0);
+  jerseyShape.lineTo(1.12, 0);
+  jerseyShape.lineTo(0.88, 0.24);
+  jerseyShape.lineTo(0.42, 0.56);
+  jerseyShape.lineTo(0.32, HIGHWAY_SPEC.medianHeight);
+  jerseyShape.lineTo(-0.32, HIGHWAY_SPEC.medianHeight);
+  jerseyShape.lineTo(-0.42, 0.56);
+  jerseyShape.lineTo(-0.88, 0.24);
+  jerseyShape.closePath();
+  const jerseyGeo = new THREE.ExtrudeGeometry(jerseyShape, {
+    depth: chunkLen,
+    bevelEnabled: false,
+    steps: 1,
+  });
+  jerseyGeo.translate(0, 0, -chunkLen * 0.5);
+
+  const solidLineGeo = new THREE.PlaneGeometry(0.18, chunkLen);
+  solidLineGeo.rotateX(-Math.PI / 2);
+  const dashGeo = new THREE.PlaneGeometry(0.16, 3.6);
+  dashGeo.rotateX(-Math.PI / 2);
+
+  const railBeamGeo = new THREE.BoxGeometry(0.18, 0.36, chunkLen);
+  const railPostGeo = new THREE.BoxGeometry(0.12, 0.92, 0.12);
+  const reflectorGeo = new THREE.BoxGeometry(0.24, 0.10, 0.06);
+
+  // Roadside grassy embankments extending far out to the horizon
+  const bankGeo = new THREE.PlaneGeometry(180, chunkLen);
+  bankGeo.rotateX(-Math.PI / 2);
+
+  // Highway dual-arm cobra-head streetlight geometries
+  const lampPoleGeo = new THREE.CylinderGeometry(0.11, 0.18, 10.6, 8);
+  const lampArmGeo = new THREE.BoxGeometry(5.6, 0.14, 0.16);
+  const lampHeadGeo = new THREE.BoxGeometry(0.95, 0.14, 0.36);
+  const lightPoolGeo = new THREE.PlaneGeometry(24, 26);
+  lightPoolGeo.rotateX(-Math.PI / 2);
+
+  // Overhead freeway gantry bridge truss geometries
+  const gantryLegGeo = new THREE.CylinderGeometry(0.28, 0.34, 8.2, 10);
+  const gantryBeamGeo = new THREE.BoxGeometry(20.6, 0.58, 0.52);
+  const gantrySignGeo = new THREE.BoxGeometry(10.8, 2.7, 0.16);
+
+  // Composite pine tree + rolling hillside backdrop geometries
+  const treeTrunkGeo = new THREE.CylinderGeometry(0.22, 0.34, 3.2, 6);
+  const treeCrownLowerGeo = new THREE.ConeGeometry(2.6, 5.4, 7);
+  const treeCrownUpperGeo = new THREE.ConeGeometry(1.9, 4.4, 7);
+  const hillGeo = new THREE.ConeGeometry(42, 24, 10);
+
+  disposables.push(
+    roadGeo,
+    jerseyGeo,
+    solidLineGeo,
+    dashGeo,
+    railBeamGeo,
+    railPostGeo,
+    reflectorGeo,
+    bankGeo,
+    lampPoleGeo,
+    lampArmGeo,
+    lampHeadGeo,
+    lightPoolGeo,
+    gantryLegGeo,
+    gantryBeamGeo,
+    gantrySignGeo,
+    treeTrunkGeo,
+    treeCrownLowerGeo,
+    treeCrownUpperGeo,
+    hillGeo
+  );
+
+  // 4. Build 7 Recycled Highway Chunks (840 m seamless corridor)
+  const chunks: THREE.Group[] = [];
+  const lampZAnchorsPerChunk = [-40, 0, 40];
+  const dummy = new THREE.Object3D();
+
+  for (let c = 0; c < HIGHWAY_SPEC.chunkCount; c++) {
+    const chunk = new THREE.Group();
+
+    // Roadbed surface
+    const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+    roadMesh.position.set(roadCenterX, 0, 0);
+    roadMesh.receiveShadow = !isSoftwareGl;
+    chunk.add(roadMesh);
+
+    // Side grassy embankments (left & right out to +-200m so zero empty void!)
+    const rightBank = new THREE.Mesh(bankGeo, embankmentMat);
+    rightBank.position.set(HIGHWAY_SPEC.asphaltMinX - 90, -0.06, 0);
+    chunk.add(rightBank);
+
+    const leftBank = new THREE.Mesh(bankGeo, embankmentMat);
+    leftBank.position.set(HIGHWAY_SPEC.asphaltMaxX + 90, -0.06, 0);
+    chunk.add(leftBank);
+
+    // Central Concrete Jersey Median
+    const medianMesh = new THREE.Mesh(jerseyGeo, concreteMat);
+    medianMesh.castShadow = !isSoftwareGl;
+    medianMesh.receiveShadow = !isSoftwareGl;
+    chunk.add(medianMesh);
+
+    // Solid yellow inner shoulder lines (beside median) & white outer shoulder lines
+    const lineY = 0.022;
+    for (const yx of [-1.52, 1.52]) {
+      const yl = new THREE.Mesh(solidLineGeo, yellowStripeMat);
+      yl.position.set(yx, lineY, 0);
+      chunk.add(yl);
+    }
+    for (const wx of [-16.82, 9.22]) {
+      const wl = new THREE.Mesh(solidLineGeo, whiteStripeMat);
+      wl.position.set(wx, lineY, 0);
+      chunk.add(wl);
+    }
+
+    // Dashed white lane dividers (InstancedMesh per chunk: 4 divider columns × 10 dashes = 40 instances)
+    const dashXs = [-5.35, -9.15, -12.95, 5.35];
+    const dashCount = dashXs.length * 10;
+    const dashInst = new THREE.InstancedMesh(dashGeo, whiteStripeMat, dashCount);
+    let di = 0;
+    for (const dx of dashXs) {
+      for (let dz = -chunkLen * 0.5 + 6; dz < chunkLen * 0.5; dz += 12) {
+        dummy.position.set(dx, lineY, dz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        dashInst.setMatrixAt(di++, dummy.matrix);
+      }
+    }
+    dashInst.instanceMatrix.needsUpdate = true;
+    chunk.add(dashInst);
+    disposables.push(dashInst);
+
+    // Outer galvanized steel W-beam guardrails (left & right shoulders)
+    for (const gx of [HIGHWAY_SPEC.rightGuardrailX, HIGHWAY_SPEC.leftGuardrailX]) {
+      const rail = new THREE.Mesh(railBeamGeo, steelRailMat);
+      rail.position.set(gx, 0.66, 0);
+      chunk.add(rail);
+    }
+
+    // Instanced guardrail posts + median amber reflectors (1 draw call each per chunk)
+    const postCount = 2 * 20;
+    const postInst = new THREE.InstancedMesh(railPostGeo, postDarkMat, postCount);
+    let pi = 0;
+    for (const gx of [HIGHWAY_SPEC.rightGuardrailX - 0.14, HIGHWAY_SPEC.leftGuardrailX + 0.14]) {
+      for (let pz = -chunkLen * 0.5 + 3; pz < chunkLen * 0.5; pz += 6) {
+        dummy.position.set(gx, 0.46, pz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        postInst.setMatrixAt(pi++, dummy.matrix);
+      }
+    }
+    postInst.instanceMatrix.needsUpdate = true;
+    chunk.add(postInst);
+    disposables.push(postInst);
+
+    const reflInst = new THREE.InstancedMesh(reflectorGeo, reflectorAmberMat, 10);
+    for (let r = 0; r < 10; r++) {
+      dummy.position.set(0, HIGHWAY_SPEC.medianHeight + 0.05, -chunkLen * 0.5 + 6 + r * 12);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      reflInst.setMatrixAt(r, dummy.matrix);
+    }
+    reflInst.instanceMatrix.needsUpdate = true;
+    chunk.add(reflInst);
+    disposables.push(reflInst);
+
+    // Median Dual-Arm Cobra-Head Highway Streetlights (3 per 120m chunk = every 40m)
+    for (const lz of lampZAnchorsPerChunk) {
+      const pole = new THREE.Mesh(lampPoleGeo, postDarkMat);
+      pole.position.set(0, 5.3, lz);
+      chunk.add(pole);
+
+      const arm = new THREE.Mesh(lampArmGeo, postDarkMat);
+      arm.position.set(-0.3, 10.4, lz);
+      chunk.add(arm);
+
+      for (const hx of [-2.9, 2.3]) {
+        const head = new THREE.Mesh(lampHeadGeo, lampGlowMat);
+        head.position.set(hx, 10.28, lz);
+        chunk.add(head);
+
+        const pool = new THREE.Mesh(lightPoolGeo, lightPoolMat);
+        pool.position.set(hx * 2.1, 0.032, lz);
+        chunk.add(pool);
+      }
+    }
+
+    // Overhead Green Interstate Gantry Sign on every 2nd chunk (spaced every 240m)
+    if (c % 2 === 0) {
+      const gantryZ = 56;
+      const legL = new THREE.Mesh(gantryLegGeo, postDarkMat);
+      legL.position.set(-1.35, 4.1, gantryZ);
+      const legR = new THREE.Mesh(gantryLegGeo, postDarkMat);
+      legR.position.set(-19.5, 4.1, gantryZ);
+      const beam = new THREE.Mesh(gantryBeamGeo, postDarkMat);
+      beam.position.set(-10.4, 7.9, gantryZ);
+
+      const signMat = signMats[(c / 2) % signMats.length];
+      const signPanel = new THREE.Mesh(gantrySignGeo, signMat);
+      // Face -Z so northbound (+Z) drivers read it crisply head-on!
+      signPanel.position.set(-9.4, 7.6, gantryZ - 0.34);
+      signPanel.rotation.y = Math.PI;
+      chunk.add(legL, legR, beam, signPanel);
+    }
+
+    // Scenic Roadside Pine Groves (Instanced per chunk: 20 composite 3-part trees)
+    const treeCount = 20;
+    const trunkInst = new THREE.InstancedMesh(treeTrunkGeo, trunkMat, treeCount);
+    const crownLInst = new THREE.InstancedMesh(treeCrownLowerGeo, crownMat, treeCount);
+    const crownUInst = new THREE.InstancedMesh(treeCrownUpperGeo, crownMat, treeCount);
+    const tint = new THREE.Color();
+    for (let t = 0; t < treeCount; t++) {
+      const rightSide = t % 2 === 0;
+      const hHash = Math.sin((c * 31 + t * 17) * 12.9898) * 43758.5453;
+      const frac = hHash - Math.floor(hHash);
+      const tx = rightSide
+        ? HIGHWAY_SPEC.rightGuardrailX - 8.5 - frac * 34
+        : HIGHWAY_SPEC.leftGuardrailX + 8.5 + frac * 34;
+      const tz = -chunkLen * 0.5 + ((t + 0.5) / treeCount) * chunkLen;
+      const sc = 0.82 + frac * 0.55;
+
+      dummy.position.set(tx, 1.6 * sc, tz);
+      dummy.rotation.set(0, frac * Math.PI * 2, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(t, dummy.matrix);
+
+      dummy.position.set(tx, 4.4 * sc, tz);
+      dummy.updateMatrix();
+      crownLInst.setMatrixAt(t, dummy.matrix);
+
+      dummy.position.set(tx, 7.0 * sc, tz);
+      dummy.updateMatrix();
+      crownUInst.setMatrixAt(t, dummy.matrix);
+
+      tint.setHSL(0.30 + (frac - 0.5) * 0.05, 0.34, 0.28 + frac * 0.14);
+      crownLInst.setColorAt(t, tint);
+      crownUInst.setColorAt(t, tint);
+    }
+    trunkInst.instanceMatrix.needsUpdate = true;
+    crownLInst.instanceMatrix.needsUpdate = true;
+    crownUInst.instanceMatrix.needsUpdate = true;
+    if (crownLInst.instanceColor) crownLInst.instanceColor.needsUpdate = true;
+    if (crownUInst.instanceColor) crownUInst.instanceColor.needsUpdate = true;
+    chunk.add(trunkInst, crownLInst, crownUInst);
+    disposables.push(trunkInst, crownLInst, crownUInst);
+
+    // Distant Rolling Horizon Hills flanking left & right
+    for (const side of [-1, 1]) {
+      const hill = new THREE.Mesh(hillGeo, hillMat);
+      const hOff = ((c * 23) % 19) - 9;
+      hill.position.set(side < 0 ? -98 - Math.abs(hOff) : 92 + Math.abs(hOff), 11, hOff * 2.2);
+      hill.scale.set(1.5, 0.9 + (c % 3) * 0.25, 2.2);
+      chunk.add(hill);
+    }
+
+    chunk.position.z = computeRecycledChunkZ(c, HIGHWAY_SPEC.spawnZ);
+    group.add(chunk);
+    chunks.push(chunk);
+  }
+
+  // 5. Contact Shadow Rig for Player + Spawned Fleet Vehicles
+  const makeContactShadow = () => {
+    const g = new THREE.Group();
+    const sGeo = new THREE.PlaneGeometry(3.4, 6.2);
+    sGeo.rotateX(-Math.PI / 2);
+    const sMat = new THREE.MeshBasicMaterial({
+      map: textures.contactShadow,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+    const m = new THREE.Mesh(sGeo, sMat);
+    m.position.y = 0.024;
+    g.add(m);
+    group.add(g);
+    disposables.push(sGeo, sMat);
+    return { g, m, sMat };
+  };
+  const primaryShadow = makeContactShadow();
+  const secondShadow = makeContactShadow();
+  secondShadow.g.visible = false;
+  const extraShadows = [makeContactShadow(), makeContactShadow(), makeContactShadow(), makeContactShadow()];
+  for (const s of extraShadows) s.g.visible = false;
+
+  // 6. 3-Light Outdoor Freeway Lighting Rig + 3 Recycled Night Streetlamp PointLights
+  const keyLightOffset = new THREE.Vector3(38, 48, -36);
+  const keyLight = new THREE.DirectionalLight('#ffeed4', 2.45);
+  keyLight.position.copy(keyLightOffset);
+  keyLight.target.position.set(HIGHWAY_SPEC.spawnX, 0.5, HIGHWAY_SPEC.spawnZ);
+  keyLight.castShadow = !isSoftwareGl;
+  keyLight.shadow.mapSize.set(1536, 1536);
+  keyLight.shadow.camera.near = 6;
+  keyLight.shadow.camera.far = 145;
+  keyLight.shadow.camera.left = -24;
+  keyLight.shadow.camera.right = 24;
+  keyLight.shadow.camera.top = 24;
+  keyLight.shadow.camera.bottom = -24;
+  keyLight.shadow.bias = -0.0005;
+  keyLight.shadow.normalBias = 0.025;
+  scene.add(keyLight);
+  scene.add(keyLight.target);
+
+  const hemiLight = new THREE.HemisphereLight('#a6cdf8', '#485046', 0.65);
+  scene.add(hemiLight);
+
+  const rimLight = new THREE.DirectionalLight('#b9d6f8', 0.62);
+  rimLight.position.set(-28, 18, 34);
+  scene.add(rimLight);
+
+  // 3 moving warm sodium-LED streetlamp PointLights positioned at nearest highway lamp posts
+  // (ALWAYS visible=true so NUM_POINT_LIGHTS never changes -> ZERO shader recompile freeze!)
+  const streetPointLights: THREE.PointLight[] = [];
+  for (let i = 0; i < 3; i++) {
+    const pl = new THREE.PointLight('#ffcf86', 0, 44, 1.5);
+    pl.position.set(-2.5, 9.8, i * 40);
+    scene.add(pl);
+    streetPointLights.push(pl);
+  }
+
+  let currentTheme: StudioTheme | null = null;
+  let currentThemeId: StudioTheme['id'] = 'daylight';
+  let currentWeather: WeatherId = 'clear';
+  let shadowsAllowed = true;
+  let streetLampIntensity = 0;
+  let lastCarX: number = HIGHWAY_SPEC.spawnX;
+  let lastCarZ: number = HIGHWAY_SPEC.spawnZ;
+  let lastSnapX = Number.NaN;
+  let lastSnapZ = Number.NaN;
+
+  const updateNearestHighwayLamps = (carZ: number) => {
+    // Lamp posts sit every 40m along Z (z = 40 * k)
+    const baseZ = Math.round(carZ / 40) * 40;
+    for (let k = 0; k < streetPointLights.length; k++) {
+      const pl = streetPointLights[k];
+      pl.position.set(-3.2, 9.6, baseZ + (k - 1) * 40);
+      pl.intensity = streetLampIntensity;
+    }
+  };
+
+  const syncAtmosphereAndWetness = (targetScene: THREE.Scene, renderer?: THREE.WebGLRenderer) => {
+    const isNight = currentThemeId === 'midnight';
+    const isSunset = currentThemeId === 'dark';
+    const isRain = currentWeather === 'rain';
+
+    if (currentTheme) {
+      const fogCol = isRain
+        ? isNight ? '#090f1c' : isSunset ? '#494e5a' : '#8d99a6'
+        : currentTheme.fogHex;
+      const bgHex = isRain ? fogCol : currentTheme.bgHex;
+      if (targetScene.background instanceof THREE.Color) {
+        targetScene.background.set(bgHex);
+      } else {
+        targetScene.background = new THREE.Color(bgHex);
+      }
+      const fogNear = isRain ? (isNight ? 85 : 105) : currentThemeId === 'daylight' ? 210 : 130;
+      const fogFar = isRain ? (isNight ? 320 : 350) : currentThemeId === 'daylight' ? 490 : 390;
+      if (targetScene.fog instanceof THREE.Fog) {
+        targetScene.fog.color.set(fogCol);
+        targetScene.fog.near = fogNear;
+        targetScene.fog.far = fogFar;
+      } else {
+        targetScene.fog = new THREE.Fog(fogCol, fogNear, fogFar);
+      }
+    }
+
+    if (currentThemeId === 'daylight') {
+      skyUniforms.uZenith.value.set(isRain ? '#3d4a58' : '#1b53a6');
+      skyUniforms.uMidSky.value.set(isRain ? '#5f6c79' : '#639ee0');
+      skyUniforms.uHorizon.value.set(isRain ? '#939ea9' : '#dde7f2');
+      skyUniforms.uGround.value.set(isRain ? '#555d66' : '#7b8590');
+      skyUniforms.uCloudLit.value.set(isRain ? '#9fa9b3' : '#fffdf8');
+      skyUniforms.uCloudShade.value.set(isRain ? '#49535e' : '#7c93b2');
+      skyUniforms.uSunColor.value.set('#ffe8be');
+      skyUniforms.uSunStrength.value = isRain ? 0.14 : 0.78;
+      skyUniforms.uCloudCoverage.value = isRain ? 0.92 : 0.50;
+      skyUniforms.uStarStrength.value = 0.0;
+    } else if (isSunset) {
+      skyUniforms.uZenith.value.set(isRain ? '#1e2532' : '#142442');
+      skyUniforms.uMidSky.value.set(isRain ? '#384152' : '#465b80');
+      skyUniforms.uHorizon.value.set(isRain ? '#696468' : '#d98d59');
+      skyUniforms.uGround.value.set('#2c3038');
+      skyUniforms.uCloudLit.value.set(isRain ? '#78747c' : '#ffc285');
+      skyUniforms.uCloudShade.value.set('#2a2f3e');
+      skyUniforms.uSunColor.value.set('#ff9944');
+      skyUniforms.uSunStrength.value = isRain ? 0.22 : 0.92;
+      skyUniforms.uCloudCoverage.value = isRain ? 0.90 : 0.50;
+      skyUniforms.uStarStrength.value = isRain ? 0.0 : 0.08;
+    } else {
+      skyUniforms.uZenith.value.set(isRain ? '#060a14' : '#050914');
+      skyUniforms.uMidSky.value.set(isRain ? '#0e1624' : '#0c1528');
+      skyUniforms.uHorizon.value.set(isRain ? '#182336' : '#1a253b');
+      skyUniforms.uGround.value.set('#0a0e16');
+      skyUniforms.uCloudLit.value.set(isRain ? '#202b3e' : '#2b3b57');
+      skyUniforms.uCloudShade.value.set('#080d18');
+      skyUniforms.uSunColor.value.set('#6888b8');
+      skyUniforms.uSunStrength.value = isRain ? 0.05 : 0.16;
+      skyUniforms.uCloudCoverage.value = isRain ? 0.88 : 0.44;
+      skyUniforms.uStarStrength.value = isRain ? 0.0 : 0.85;
+    }
+
+    lampGlowMat.emissiveIntensity = isNight ? 4.8 : isSunset ? 2.0 : isRain ? 0.9 : 0.18;
+    lightPoolMat.opacity = isNight ? (isRain ? 0.56 : 0.46) : isSunset ? 0.24 : 0.0;
+    reflectorAmberMat.emissiveIntensity = isNight ? 1.8 : isSunset ? 1.0 : 0.45;
+    for (const sm of signMats) {
+      sm.emissiveIntensity = isNight ? 0.24 : isSunset ? 0.14 : 0.03;
+    }
+
+    streetLampIntensity = isNight ? 72 : isSunset ? 24 : isRain ? 8 : 0;
+    updateNearestHighwayLamps(lastCarZ);
+
+    puddleUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
+    puddleUniforms.uIsNight.value = isNight ? 1.0 : isSunset ? 0.35 : 0.0;
+    puddleUniforms.uSkyHorizon.value.copy(skyUniforms.uHorizon.value);
+    puddleUniforms.uSkyZenith.value.copy(skyUniforms.uZenith.value);
+    roadMat.envMapIntensity = isRain ? 1.35 : 0.55;
+
+    if (currentTheme) {
+      keyLight.color.set(isNight ? '#8aa8d8' : isRain ? '#c8d6e6' : currentTheme.keyColor);
+      keyLight.intensity = isNight
+        ? Math.max(0.45, currentTheme.keyIntensity * 0.72)
+        : currentTheme.keyIntensity * (isRain ? 0.54 : 1.0);
+      hemiLight.color.set(isNight ? '#344c70' : isRain ? '#788a9e' : currentTheme.fillColor);
+      hemiLight.groundColor.set(isNight ? '#262422' : '#40483c');
+      hemiLight.intensity = isNight ? 0.58 : isSunset ? 0.54 : isRain ? 0.62 : 0.58;
+      rimLight.color.set(isNight ? '#ffdfa8' : currentTheme.rimColor);
+      rimLight.intensity = isNight ? 0.52 : currentTheme.rimIntensity * (isRain ? 0.5 : 0.68);
+      if (renderer) {
+        renderer.toneMappingExposure = currentTheme.exposure * (isNight ? 1.1 : isRain ? 0.94 : 1.0);
+      }
+    }
+    // Never flip keyLight.castShadow between Day and Night -> ZERO shader recompilation freeze!
+    keyLight.castShadow = !isSoftwareGl && shadowsAllowed;
+  };
+
+  return {
+    group,
+    applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+      currentTheme = theme;
+      currentThemeId = theme.id;
+      syncAtmosphereAndWetness(targetScene, renderer);
+    },
+    setWeather(weather: WeatherId) {
+      currentWeather = weather;
+      syncAtmosphereAndWetness(scene);
+    },
+    setShadowQuality(enabled: boolean, mapSize: number) {
+      shadowsAllowed = enabled;
+      keyLight.castShadow = !isSoftwareGl && shadowsAllowed;
+      if (keyLight.shadow.mapSize.width !== mapSize) {
+        keyLight.shadow.mapSize.set(mapSize, mapSize);
+        lastSnapX = Number.NaN;
+        lastSnapZ = Number.NaN;
+        if (keyLight.shadow.map) {
+          keyLight.shadow.map.dispose();
+          keyLight.shadow.map = null;
+        }
+      }
+    },
+    setImpactType(_type: ImpactType) {},
+    updateFloorRotation(_deltaAngle: number) {},
+    updateSky(dt: number) {
+      skyUniforms.uTime.value += dt;
+      if (puddleUniforms.uRainAmount.value > 0.005) {
+        puddleUniforms.uRainTime.value += dt;
+      }
+    },
+    updateCarShadow(x: number, z: number, crushScaleZ: number, liftRatio: number, yawRad = 0) {
+      lastCarX = x;
+      lastCarZ = z;
+      primaryShadow.g.position.set(x, 0, z);
+      primaryShadow.g.rotation.y = yawRad;
+      primaryShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
+      primaryShadow.sMat.opacity = Math.max(0.24, 0.72 * (1 - liftRatio * 0.5));
+
+      // Seamlessly recycle all 7 modular highway chunks ahead of the player forever!
+      for (let i = 0; i < chunks.length; i++) {
+        chunks[i].position.z = computeRecycledChunkZ(i, z);
+      }
+
+      const shadowTexelWorld = 48.0 / Math.max(512, keyLight.shadow.mapSize.width);
+      const snapX = Math.round(x / shadowTexelWorld) * shadowTexelWorld;
+      const snapZ = Math.round(z / shadowTexelWorld) * shadowTexelWorld;
+      if (snapX !== lastSnapX || snapZ !== lastSnapZ) {
+        lastSnapX = snapX;
+        lastSnapZ = snapZ;
+        keyLight.target.position.set(snapX, 0.5, snapZ);
+        keyLight.position.set(snapX + keyLightOffset.x, keyLightOffset.y, snapZ + keyLightOffset.z);
+        keyLight.target.updateMatrixWorld();
+      }
+
+      skyDome.position.set(x, 0, z);
+      updateNearestHighwayLamps(z);
+    },
+    updateSecondCarShadow(
+      visible: boolean,
+      x: number,
+      z: number,
+      crushScaleZ: number,
+      liftRatio: number,
+      yawRad = 0
+    ) {
+      secondShadow.g.visible = visible;
+      if (!visible) return;
+      secondShadow.g.position.set(x, 0, z);
+      secondShadow.g.rotation.y = yawRad;
+      secondShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
+      secondShadow.sMat.opacity = Math.max(0.24, 0.72 * (1 - liftRatio * 0.5));
+    },
+    updateExtraVehicleShadow(
+      slotIdx: number,
+      visible: boolean,
+      x: number,
+      z: number,
+      crushScaleZ: number,
+      liftRatio: number,
+      yawRad = 0
+    ) {
+      const slot = extraShadows[slotIdx];
+      if (!slot) return;
+      slot.g.visible = visible;
+      if (!visible) return;
+      slot.g.position.set(x, 0, z);
+      slot.g.rotation.y = yawRad;
+      slot.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
+      slot.sMat.opacity = Math.max(0.24, 0.72 * (1 - liftRatio * 0.5));
+    },
+    updateMdbTrolley(_mdb: MdbTrolleyState | null) {},
+    dispose() {
+      scene.remove(group);
+      scene.remove(keyLight);
+      scene.remove(keyLight.target);
+      scene.remove(hemiLight);
+      scene.remove(rimLight);
+      for (const pl of streetPointLights) {
+        scene.remove(pl);
+      }
+      for (const d of disposables) d.dispose();
+    },
+  };
+}

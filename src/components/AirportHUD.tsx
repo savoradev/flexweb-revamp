@@ -13,6 +13,7 @@ import {
   Plane,
   PlaneLanding,
   RotateCcw,
+  Route,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -32,6 +33,7 @@ interface AirportHUDProps {
   cameraMode: AirportCameraMode;
   onSwitchToGridMap: () => void;
   onSwitchToCityMap: () => void;
+  onSwitchToHighwayMap: () => void;
   onChangeStudio: (studio: StudioId) => void;
   onToggleMuted: () => void;
   onToggleGuiHidden: () => void;
@@ -67,6 +69,7 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
   cameraMode,
   onSwitchToGridMap,
   onSwitchToCityMap,
+  onSwitchToHighwayMap,
   onChangeStudio,
   onToggleMuted,
   onToggleGuiHidden,
@@ -264,6 +267,15 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
             >
               <Building2 className="h-3.5 w-3.5" />
               <span>City</span>
+            </button>
+            <button
+              type="button"
+              data-testid="map-highway-btn"
+              onClick={onSwitchToHighwayMap}
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <Route className="h-3.5 w-3.5" />
+              <span>Highway</span>
             </button>
             <button
               type="button"

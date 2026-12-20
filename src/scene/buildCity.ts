@@ -645,6 +645,83 @@ export function buildCityMap(
   group.add(sidewalkMesh);
   disposables.push(sidewalkGeo, sidewalkMat);
 
+  // 3B. Iconic West Coast USA Ashlar Stone Retaining Walls bordering Parks & Grand Boulevard Plazas + Curb Parking Meters
+  const stoneWallBuilder = createMergedBuilder();
+  const meterPositions: Array<[number, number]> = [];
+  for (const blk of CITY_LAYOUT.blocks) {
+    const cx = 0.5 * (blk.minX + blk.maxX);
+    const cz = 0.5 * (blk.minZ + blk.maxZ);
+    const w = blk.maxX - blk.minX;
+    const d = blk.maxZ - blk.minZ;
+    const inset = CITY_SPEC.sidewalkWidth - 0.35;
+    if (blk.isPark) {
+      // Low dressed stone retaining wall around civic parks with wide pedestrian openings
+      const wallH = 1.45;
+      const wallT = 0.55;
+      const segW = (w - inset * 2) * 0.34;
+      const segD = (d - inset * 2) * 0.34;
+      for (const side of [-1, 1]) {
+        const zEdge = cz + side * (d * 0.5 - inset);
+        pushSolidBox(stoneWallBuilder, cx - (w * 0.5 - inset - segW * 0.5), curbH, zEdge, segW, wallH, wallT, 4.0, 2.2);
+        pushSolidBox(stoneWallBuilder, cx + (w * 0.5 - inset - segW * 0.5), curbH, zEdge, segW, wallH, wallT, 4.0, 2.2);
+        const xEdge = cx + side * (w * 0.5 - inset);
+        pushSolidBox(stoneWallBuilder, xEdge, curbH, cz - (d * 0.5 - inset - segD * 0.5), wallT, wallH, segD, 4.0, 2.2);
+        pushSolidBox(stoneWallBuilder, xEdge, curbH, cz + (d * 0.5 - inset - segD * 0.5), wallT, wallH, segD, 4.0, 2.2);
+      }
+    }
+    // Add crisp curb-side parking meters along Grand Boulevard sidewalks (x = +-8m)
+    if (Math.abs(blk.minX - CITY_SPEC.grandBlvdHalfW) < 0.5 || Math.abs(blk.maxX + CITY_SPEC.grandBlvdHalfW) < 0.5) {
+      const curbX =
+        Math.abs(blk.minX - CITY_SPEC.grandBlvdHalfW) < 0.5
+          ? blk.minX + 0.65
+          : blk.maxX - 0.65;
+      for (let mz = blk.minZ + 11; mz < blk.maxZ - 10; mz += 16) {
+        meterPositions.push([curbX, mz]);
+      }
+    }
+  }
+  const stoneWallGeo = finalizeMergedGeometry(stoneWallBuilder, false);
+  const stoneWallMat = new THREE.MeshStandardMaterial({
+    map: atlas.stoneWallMap,
+    bumpMap: atlas.stoneWallBump,
+    bumpScale: 0.032,
+    roughness: 0.88,
+    metalness: 0.03,
+  });
+  const stoneWallMesh = new THREE.Mesh(stoneWallGeo, stoneWallMat);
+  stoneWallMesh.castShadow = !isSoftwareGl;
+  stoneWallMesh.receiveShadow = !isSoftwareGl;
+  group.add(stoneWallMesh);
+  disposables.push(stoneWallGeo, stoneWallMat);
+
+  if (meterPositions.length > 0) {
+    const meterPostGeo = new THREE.CylinderGeometry(0.035, 0.045, 1.15, 6);
+    const meterHeadGeo = new THREE.BoxGeometry(0.14, 0.24, 0.12);
+    const meterMat = new THREE.MeshStandardMaterial({
+      color: '#47505a',
+      roughness: 0.45,
+      metalness: 0.68,
+    });
+    const meterPosts = new THREE.InstancedMesh(meterPostGeo, meterMat, meterPositions.length);
+    const meterHeads = new THREE.InstancedMesh(meterHeadGeo, meterMat, meterPositions.length);
+    const mDummy = new THREE.Object3D();
+    for (let i = 0; i < meterPositions.length; i++) {
+      const [mx, mz] = meterPositions[i];
+      mDummy.position.set(mx, curbH + 0.575, mz);
+      mDummy.rotation.set(0, 0, 0);
+      mDummy.scale.set(1, 1, 1);
+      mDummy.updateMatrix();
+      meterPosts.setMatrixAt(i, mDummy.matrix);
+      mDummy.position.set(mx, curbH + 1.22, mz);
+      mDummy.updateMatrix();
+      meterHeads.setMatrixAt(i, mDummy.matrix);
+    }
+    meterPosts.instanceMatrix.needsUpdate = true;
+    meterHeads.instanceMatrix.needsUpdate = true;
+    group.add(meterPosts, meterHeads);
+    disposables.push(meterPostGeo, meterHeadGeo, meterMat, meterPosts, meterHeads);
+  }
+
   // 4. Batched Downtown Buildings with 3D Cornices, Corner Pilasters, Retail Awnings & Rooftop Beacons
   const facadeBuilders: Record<BuildingStyleId, MergedBuilder> = {
     glassBlue: createMergedBuilder(),
@@ -1350,12 +1427,21 @@ export function buildCityMap(
       const fogCol = isRain
         ? isNight ? '#0a101d' : isSunset ? '#494e5a' : '#8d99a6'
         : currentTheme.fogHex;
-      targetScene.background = new THREE.Color(isRain ? fogCol : currentTheme.bgHex);
-      targetScene.fog = isRain
-        ? new THREE.Fog(fogCol, isNight ? 75 : 95, isNight ? 285 : 320)
-        : currentThemeId === 'daylight'
-          ? new THREE.Fog(fogCol, 195, 450)
-          : new THREE.Fog(fogCol, 120, 355);
+      const bgHex = isRain ? fogCol : currentTheme.bgHex;
+      if (targetScene.background instanceof THREE.Color) {
+        targetScene.background.set(bgHex);
+      } else {
+        targetScene.background = new THREE.Color(bgHex);
+      }
+      const fogNear = isRain ? (isNight ? 75 : 95) : currentThemeId === 'daylight' ? 195 : 120;
+      const fogFar = isRain ? (isNight ? 285 : 320) : currentThemeId === 'daylight' ? 450 : 355;
+      if (targetScene.fog instanceof THREE.Fog) {
+        targetScene.fog.color.set(fogCol);
+        targetScene.fog.near = fogNear;
+        targetScene.fog.far = fogFar;
+      } else {
+        targetScene.fog = new THREE.Fog(fogCol, fogNear, fogFar);
+      }
     }
 
     if (currentThemeId === 'daylight') {
@@ -1393,10 +1479,10 @@ export function buildCityMap(
       skyUniforms.uStarStrength.value = isRain ? 0.0 : 0.85;
     }
 
-    // Dynamic Night City Lights: skyscraper windows, storefronts, streetlamps, ground light pools & aviation beacons!
-    const winEmissive = isNight ? 1.85 : isSunset ? 0.75 : isRain ? 0.34 : 0.07;
+    // Dynamic Night City Lights: realistic muted dark glass in daylight, warm architectural glow at dusk/night!
+    const winEmissive = isNight ? 1.55 : isSunset ? 0.65 : isRain ? 0.14 : 0.02;
     for (const m of buildingEmissiveMats) {
-      m.emissiveIntensity = m === storefrontMat ? Math.max(0.22, winEmissive * 1.18) : winEmissive;
+      m.emissiveIntensity = m === storefrontMat ? (isNight ? 1.35 : isSunset ? 0.52 : isRain ? 0.12 : 0.02) : winEmissive;
     }
     lampGlowMat.emissiveIntensity = isNight ? 4.2 : isSunset ? 1.8 : isRain ? 0.85 : 0.20;
     lightPoolMat.opacity = isNight ? (isRain ? 0.52 : 0.48) : isSunset ? (isRain ? 0.30 : 0.22) : isRain ? 0.10 : 0.0;
@@ -1434,7 +1520,8 @@ export function buildCityMap(
         renderer.toneMappingExposure = currentTheme.exposure * (isNight ? 1.12 : isRain ? 0.94 : 1.0);
       }
     }
-    keyLight.castShadow = !isSoftwareGl && shadowsAllowed && !isNight;
+    // Keep castShadow constant across Day/Night so NUM_DIR_LIGHT_SHADOWS never flips and recompiles all City shaders!
+    keyLight.castShadow = !isSoftwareGl && shadowsAllowed;
   };
 
   // Freeze matrices on all static city geometry
@@ -1472,7 +1559,7 @@ export function buildCityMap(
     },
     setShadowQuality(enabled: boolean, mapSize: number) {
       shadowsAllowed = enabled;
-      keyLight.castShadow = !isSoftwareGl && shadowsAllowed && currentThemeId !== 'midnight';
+      keyLight.castShadow = !isSoftwareGl && shadowsAllowed;
       if (keyLight.shadow.mapSize.width !== mapSize) {
         keyLight.shadow.mapSize.set(mapSize, mapSize);
         lastSnapX = Number.NaN;

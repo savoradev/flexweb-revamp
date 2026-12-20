@@ -21,6 +21,8 @@ export interface CityTextureAtlas {
   sidewalkMap: THREE.CanvasTexture;
   sidewalkBump: THREE.CanvasTexture;
   roofMap: THREE.CanvasTexture;
+  stoneWallMap: THREE.CanvasTexture;
+  stoneWallBump: THREE.CanvasTexture;
   parkGrassMap: THREE.CanvasTexture;
   barkMap: THREE.CanvasTexture;
   barkBump: THREE.CanvasTexture;
@@ -544,16 +546,16 @@ function buildStorefrontTexture(aniso: number): FacadePbrSet {
   gEmi.fillStyle = '#000000';
   gEmi.fillRect(0, 0, W, H);
 
-  // Granite entablature & top cornice
-  gCol.fillStyle = '#5a606a';
+  // Realistic dark recessed shopfront glazing (muted reflections in daylight, warm interior shelves at night)
+  gCol.fillStyle = '#5e5b55';
   gCol.fillRect(0, 0, W, 44);
-  gCol.fillStyle = '#20242a';
+  gCol.fillStyle = '#2d2c2a';
   gCol.fillRect(0, 44, W, 10);
 
   const shops = [
-    { name: 'BELASCO CAFE', signBg: '#1c2430', signFg: '#ffd98a', awning: '#1f4e78', glow: '#ffc978' },
-    { name: 'METRO BANK', signBg: '#1d2229', signFg: '#8ad8ff', awning: '#2a3648', glow: '#d8ecff' },
-    { name: 'BISTRO & BAR', signBg: '#2b1a1a', signFg: '#ffae70', awning: '#7a2525', glow: '#ffb86c' },
+    { name: 'BELASCO COFFEE', signBg: '#23282e', signFg: '#e8e2d2', awning: '#2a3c4c', glow: '#d8b482' },
+    { name: 'WESTCOAST BANK', signBg: '#25272b', signFg: '#d8e0e8', awning: '#313842', glow: '#c8d6e4' },
+    { name: 'MARKET & DELI', signBg: '#2b2422', signFg: '#ebd6b8', awning: '#4e2b28', glow: '#d8ae7e' },
   ];
   const bayW = W / shops.length;
 
@@ -561,66 +563,90 @@ function buildStorefrontTexture(aniso: number): FacadePbrSet {
     const sh = shops[i];
     const x0 = i * bayW;
 
-    // Granite pilasters separating shops
-    gCol.fillStyle = '#484d57';
-    gCol.fillRect(x0, 54, 16, H - 54);
-    gCol.fillRect(x0 + bayW - 16, 54, 16, H - 54);
+    // Dressed limestone pilasters separating bays
+    gCol.fillStyle = '#757168';
+    gCol.fillRect(x0, 54, 18, H - 54);
+    gCol.fillRect(x0 + bayW - 18, 54, 18, H - 54);
+    gCol.fillStyle = 'rgba(0,0,0,0.22)';
+    gCol.fillRect(x0 + 18, 54, 4, H - 54);
 
-    // Illuminated signboard fascia with real crisp typography
+    // Subtle matte signboard fascia
     gCol.fillStyle = sh.signBg;
-    gCol.fillRect(x0 + 18, 60, bayW - 36, 54);
-    gCol.font = 'bold 26px sans-serif';
+    gCol.fillRect(x0 + 20, 60, bayW - 40, 48);
+    gCol.font = 'bold 22px sans-serif';
     gCol.textAlign = 'center';
     gCol.textBaseline = 'middle';
     gCol.fillStyle = sh.signFg;
-    gCol.fillText(sh.name, x0 + bayW * 0.5, 88);
+    gCol.fillText(sh.name, x0 + bayW * 0.5, 84);
 
-    gEmi.font = 'bold 26px sans-serif';
+    gEmi.font = 'bold 22px sans-serif';
     gEmi.textAlign = 'center';
     gEmi.textBaseline = 'middle';
-    gEmi.fillStyle = sh.signFg;
-    gEmi.fillText(sh.name, x0 + bayW * 0.5, 88);
+    gEmi.fillStyle = '#a89a84';
+    gEmi.fillText(sh.name, x0 + bayW * 0.5, 84);
 
-    // Striped fabric awning strip
+    // Fabric storefront awning with soft shadow underneath
     gCol.fillStyle = sh.awning;
-    gCol.fillRect(x0 + 18, 120, bayW - 36, 30);
-    gCol.fillStyle = 'rgba(255,255,255,0.18)';
-    for (let sx = x0 + 22; sx < x0 + bayW - 22; sx += 22) {
-      gCol.fillRect(sx, 120, 9, 30);
+    gCol.fillRect(x0 + 20, 114, bayW - 40, 32);
+    gCol.fillStyle = 'rgba(255,255,255,0.12)';
+    for (let sx = x0 + 24; sx < x0 + bayW - 24; sx += 24) {
+      gCol.fillRect(sx, 114, 10, 32);
     }
+    gCol.fillStyle = 'rgba(0,0,0,0.42)';
+    gCol.fillRect(x0 + 20, 146, bayW - 40, 14);
 
-    // Wide shop display window + glass entry door
-    const wx = x0 + 22;
-    const wy = 158;
-    const ww = bayW - 44;
-    const wh = 286;
-    const wGrad = gCol.createLinearGradient(wx, wy, wx, wy + wh);
-    wGrad.addColorStop(0, '#5a6875');
-    wGrad.addColorStop(0.5, '#3b342b');
-    wGrad.addColorStop(1, '#1d1a16');
+    // Deep realistic glazed storefront (sky tint reflection + dark interior shelving, never flat yellow!)
+    const wx = x0 + 24;
+    const wy = 160;
+    const ww = bayW - 48;
+    const wh = 282;
+    const wGrad = gCol.createLinearGradient(wx, wy, wx + ww * 0.3, wy + wh);
+    wGrad.addColorStop(0, '#5a6672');
+    wGrad.addColorStop(0.35, '#2b323a');
+    wGrad.addColorStop(1, '#14171c');
     gCol.fillStyle = wGrad;
     gCol.fillRect(wx, wy, ww, wh);
 
-    // Warm interior display shelves & hanging lamps
-    gEmi.fillStyle = sh.glow;
-    gEmi.fillRect(wx + 8, wy + 16, ww - 16, wh - 34);
-    gEmi.fillStyle = 'rgba(0,0,0,0.45)';
-    gEmi.fillRect(wx + 8, wy + wh * 0.65, ww - 16, wh * 0.3);
+    // Diagonal sky reflection sheen across shop window
+    gCol.fillStyle = 'rgba(220,234,248,0.11)';
+    gCol.beginPath();
+    gCol.moveTo(wx, wy);
+    gCol.lineTo(wx + ww * 0.52, wy);
+    gCol.lineTo(wx + ww * 0.14, wy + wh);
+    gCol.lineTo(wx, wy + wh);
+    gCol.closePath();
+    gCol.fill();
 
-    gRgh.fillStyle = '#121212';
+    // Subtle interior illumination strictly for night emissive map (broken up by mullions & lower bulkhead)
+    const eGrad = gEmi.createLinearGradient(wx, wy, wx, wy + wh);
+    eGrad.addColorStop(0, sh.glow);
+    eGrad.addColorStop(0.55, '#594836');
+    eGrad.addColorStop(1, '#181410');
+    gEmi.fillStyle = eGrad;
+    gEmi.fillRect(wx + 10, wy + 18, ww - 20, wh - 40);
+    gEmi.fillStyle = '#000000';
+    gEmi.fillRect(wx + 10, wy + wh * 0.64, ww - 20, wh * 0.36);
+
+    gRgh.fillStyle = '#141414';
     gRgh.fillRect(wx, wy, ww, wh);
-    gBmp.fillStyle = '#323232';
+    gBmp.fillStyle = '#303030';
     gBmp.fillRect(wx, wy, ww, wh);
 
-    // Door frame & steel handle
-    gCol.fillStyle = '#1f2329';
-    gCol.fillRect(wx + ww * 0.66, wy, 7, wh);
-    gCol.fillStyle = '#c8d0d8';
-    gCol.fillRect(wx + ww * 0.66 + 15, wy + wh * 0.48, 5, 38);
+    // Dark anodized aluminum mullions & glass door frame
+    gCol.fillStyle = '#1d2126';
+    gCol.fillRect(wx + ww * 0.33, wy, 7, wh);
+    gCol.fillRect(wx + ww * 0.67, wy, 7, wh);
+    gCol.fillRect(wx, wy + wh * 0.24, ww, 5);
+    gEmi.fillStyle = '#000000';
+    gEmi.fillRect(wx + ww * 0.33, wy, 8, wh);
+    gEmi.fillRect(wx + ww * 0.67, wy, 8, wh);
+    gEmi.fillRect(wx, wy + wh * 0.24, ww, 6);
+    gCol.fillStyle = '#bcc4cc';
+    gCol.fillRect(wx + ww * 0.67 + 14, wy + wh * 0.48, 4, 34);
 
-    // Granite kickplate
-    gCol.fillStyle = '#474c55';
-    gCol.fillRect(x0 + 16, 446, bayW - 32, 66);
+    // Weathered stone kickplate bulkhead
+    gCol.fillStyle = '#68655e';
+    gCol.fillRect(x0 + 18, 444, bayW - 36, 68);
   }
 
   return {
@@ -644,27 +670,27 @@ function buildCityAsphaltTextures(aniso: number): {
   const [cBmp, gBmp] = makeCanvas(S, S);
   const rand = seededRand(606);
 
-  // Base aged asphalt binder
-  gCol.fillStyle = '#33363b';
+  // Base weathered sun-bleached West Coast USA concrete/asphalt (matches realistic BeamNG Belasco street tone)
+  gCol.fillStyle = '#62666c';
   gCol.fillRect(0, 0, S, S);
-  gRgh.fillStyle = '#d4d4d4';
+  gRgh.fillStyle = '#dadada';
   gRgh.fillRect(0, 0, S, S);
-  gBmp.fillStyle = '#7e7e7e';
+  gBmp.fillStyle = '#828282';
   gBmp.fillRect(0, 0, S, S);
 
-  // 1. Broad weathered tonal blotches (tileable via wrapped radial gradients)
+  // 1. Broad weathered sun-worn tonal blotches & concrete paving slabs
   for (let i = 0; i < 64; i++) {
     const x = rand() * S;
     const y = rand() * S;
     const rad = 54 + rand() * 140;
-    const lighter = rand() > 0.45;
-    const alpha = 0.04 + rand() * 0.07;
+    const lighter = rand() > 0.42;
+    const alpha = 0.045 + rand() * 0.075;
     const colStr = lighter
-      ? `rgba(88, 92, 99, ${alpha.toFixed(3)})`
-      : `rgba(22, 24, 28, ${(alpha * 1.15).toFixed(3)})`;
+      ? `rgba(146, 150, 156, ${alpha.toFixed(3)})`
+      : `rgba(54, 58, 64, ${(alpha * 1.15).toFixed(3)})`;
     const rghStr = lighter
-      ? `rgba(232, 232, 232, ${(alpha * 1.2).toFixed(3)})`
-      : `rgba(170, 170, 170, ${(alpha * 1.2).toFixed(3)})`;
+      ? `rgba(236, 236, 236, ${(alpha * 1.2).toFixed(3)})`
+      : `rgba(176, 176, 176, ${(alpha * 1.2).toFixed(3)})`;
     for (const ox of [-S, 0, S]) {
       for (const oy of [-S, 0, S]) {
         const px = x + ox;
@@ -685,61 +711,76 @@ function buildCityAsphaltTextures(aniso: number): {
     }
   }
 
-  // 2. Subtle tire-polished wheel tracks (slightly smoother & marginally warmer grey)
+  // 2. Realistic tire-polished wheel tracks + subtle darker oil center strip
   const trackBands = [S * 0.24, S * 0.76];
   for (const tx of trackBands) {
     const gr = gCol.createLinearGradient(tx - 88, 0, tx + 88, 0);
-    gr.addColorStop(0, 'rgba(66,70,76,0)');
-    gr.addColorStop(0.5, 'rgba(66,70,76,0.08)');
-    gr.addColorStop(1, 'rgba(66,70,76,0)');
+    gr.addColorStop(0, 'rgba(130,134,140,0)');
+    gr.addColorStop(0.5, 'rgba(130,134,140,0.12)');
+    gr.addColorStop(1, 'rgba(130,134,140,0)');
     gCol.fillStyle = gr;
     gCol.fillRect(tx - 88, 0, 176, S);
 
     const grR = gRgh.createLinearGradient(tx - 88, 0, tx + 88, 0);
     grR.addColorStop(0, 'rgba(155,155,155,0)');
-    grR.addColorStop(0.5, 'rgba(155,155,155,0.18)');
+    grR.addColorStop(0.5, 'rgba(155,155,155,0.20)');
     grR.addColorStop(1, 'rgba(155,155,155,0)');
     gRgh.fillStyle = grR;
     gRgh.fillRect(tx - 88, 0, 176, S);
   }
+  const oilGrad = gCol.createLinearGradient(S * 0.5 - 64, 0, S * 0.5 + 64, 0);
+  oilGrad.addColorStop(0, 'rgba(42,44,48,0)');
+  oilGrad.addColorStop(0.5, 'rgba(42,44,48,0.10)');
+  oilGrad.addColorStop(1, 'rgba(42,44,48,0)');
+  gCol.fillStyle = oilGrad;
+  gCol.fillRect(S * 0.5 - 64, 0, 128, S);
 
-  // 3. Multi-scale crushed stone aggregate (coarse basalt chips + fine quartz mineral grit)
-  // Coarse aggregate (3–5px irregular chips)
+  // Subtle weathered concrete road expansion joint seams
+  gCol.strokeStyle = 'rgba(38, 40, 44, 0.36)';
+  gCol.lineWidth = 2.2;
+  gBmp.strokeStyle = '#3c3c3c';
+  gBmp.lineWidth = 3.0;
+  for (const sy of [S * 0.25, S * 0.75]) {
+    gCol.beginPath(); gCol.moveTo(0, sy); gCol.lineTo(S, sy); gCol.stroke();
+    gBmp.beginPath(); gBmp.moveTo(0, sy); gBmp.lineTo(S, sy); gBmp.stroke();
+  }
+
+  // 3. Multi-scale crushed stone aggregate (sun-bleached quartz & weathered basalt grit)
   for (let i = 0; i < 14000; i++) {
     const x = rand() * S;
     const y = rand() * S;
     const tone = rand();
     const v =
-      tone > 0.86
-        ? 84 + Math.round(rand() * 34) // light granite/quartz stone
-        : tone > 0.35
-          ? 44 + Math.round(rand() * 28) // mid asphalt stone
-          : 20 + Math.round(rand() * 18); // dark basalt cavity
+      tone > 0.84
+        ? 124 + Math.round(rand() * 38)
+        : tone > 0.32
+          ? 84 + Math.round(rand() * 30)
+          : 54 + Math.round(rand() * 22);
     const warm = Math.round((rand() - 0.5) * 6);
     const w = 1.6 + rand() * 2.6;
     const h = 1.4 + rand() * 2.4;
-    gCol.fillStyle = `rgb(${v + warm},${v + 1},${v + 3 - warm})`;
+    gCol.fillStyle = `rgb(${v + warm},${v + 1},${v + 2 - warm})`;
     gCol.fillRect(x, y, w, h);
 
-    const bv = tone > 0.86 ? 176 + Math.round(rand() * 58) : tone > 0.35 ? 116 + Math.round(rand() * 56) : 52 + Math.round(rand() * 44);
+    const bv = tone > 0.84 ? 176 + Math.round(rand() * 58) : tone > 0.32 ? 118 + Math.round(rand() * 54) : 56 + Math.round(rand() * 42);
     gBmp.fillStyle = `rgb(${bv},${bv},${bv})`;
     gBmp.fillRect(x, y, w, h);
 
-    const rv = tone > 0.86 ? 170 + Math.round(rand() * 34) : 196 + Math.round(rand() * 46);
+    const rv = tone > 0.84 ? 176 + Math.round(rand() * 34) : 200 + Math.round(rand() * 44);
     gRgh.fillStyle = `rgb(${rv},${rv},${rv})`;
     gRgh.fillRect(x, y, w, h);
   }
 
   // Fine high-frequency mineral grain (1–2px)
-  for (let i = 0; i < 42000; i++) {
+  for (let i = 0; i < 38000; i++) {
     const x = rand() * S;
     const y = rand() * S;
-    const spark = rand() > 0.93;
-    const v = spark ? 112 + Math.round(rand() * 42) : 26 + Math.round(rand() * 44);
+    const spark = rand() > 0.92;
+    const v = spark ? 152 + Math.round(rand() * 38) : 64 + Math.round(rand() * 48);
     const sz = spark ? 1.2 : 1.0 + (rand() > 0.75 ? 0.9 : 0);
     gCol.fillStyle = `rgb(${v},${v + 1},${v + 2})`;
     gCol.fillRect(x, y, sz, sz);
-    const bv = spark ? 215 : 80 + Math.round(rand() * 110);
+    const bv = spark ? 215 : 82 + Math.round(rand() * 108);
     gBmp.fillStyle = `rgb(${bv},${bv},${bv})`;
     gBmp.fillRect(x, y, sz, sz);
   }
@@ -996,6 +1037,62 @@ function buildRoofAndGrassTextures(aniso: number): {
   };
 }
 
+/**
+ * Dressed grey ashlar stone-block retaining wall (Belasco / West Coast USA signature streetscape).
+ */
+function buildStoneWallTextures(aniso: number): {
+  stoneWallMap: THREE.CanvasTexture;
+  stoneWallBump: THREE.CanvasTexture;
+} {
+  const S = 512;
+  const [cCol, gCol] = makeCanvas(S, S);
+  const [cBmp, gBmp] = makeCanvas(S, S);
+  const rand = seededRand(1212);
+
+  gCol.fillStyle = '#6f716e';
+  gCol.fillRect(0, 0, S, S);
+  gBmp.fillStyle = '#383838';
+  gBmp.fillRect(0, 0, S, S);
+
+  const rows = 6;
+  const cols = 4;
+  const bh = S / rows;
+  const bw = S / cols;
+  const mortar = 5;
+
+  for (let r = 0; r < rows; r++) {
+    const xOff = (r % 2) * (bw * 0.5);
+    for (let c = -1; c <= cols; c++) {
+      const x = c * bw + xOff;
+      const y = r * bh;
+      const shade = 148 + Math.round((rand() - 0.5) * 28);
+      const warm = Math.round((rand() - 0.5) * 8);
+      gCol.fillStyle = `rgb(${shade + warm},${shade + 1},${shade - 2 - warm})`;
+      gCol.fillRect(x + mortar, y + mortar, bw - mortar * 2, bh - mortar * 2);
+
+      // Subtle top highlight bevel & bottom shadow on each ashlar block
+      gCol.fillStyle = 'rgba(255,255,255,0.12)';
+      gCol.fillRect(x + mortar, y + mortar, bw - mortar * 2, 4);
+      gCol.fillStyle = 'rgba(0,0,0,0.18)';
+      gCol.fillRect(x + mortar, y + bh - mortar - 4, bw - mortar * 2, 4);
+
+      const bv = 172 + Math.round((rand() - 0.5) * 40);
+      gBmp.fillStyle = `rgb(${bv},${bv},${bv})`;
+      gBmp.fillRect(x + mortar, y + mortar, bw - mortar * 2, bh - mortar * 2);
+    }
+  }
+  for (let i = 0; i < 6000; i++) {
+    const v = 115 + Math.round(rand() * 55);
+    gCol.fillStyle = `rgba(${v},${v},${v},0.20)`;
+    gCol.fillRect(rand() * S, rand() * S, 2, 2);
+  }
+
+  return {
+    stoneWallMap: toTexture(cCol, aniso, true),
+    stoneWallBump: toTexture(cBmp, aniso, false),
+  };
+}
+
 export function createCityTextureAtlas(maxAnisotropy = 4): CityTextureAtlas {
   const facades: Record<BuildingStyleId, FacadePbrSet> = {
     glassBlue: buildGlassCurtainTexture('blue', maxAnisotropy),
@@ -1008,6 +1105,7 @@ export function createCityTextureAtlas(maxAnisotropy = 4): CityTextureAtlas {
   const asphalt = buildCityAsphaltTextures(maxAnisotropy);
   const sidewalk = buildSidewalkTextures(maxAnisotropy);
   const { roofMap, parkGrassMap } = buildRoofAndGrassTextures(maxAnisotropy);
+  const { stoneWallMap, stoneWallBump } = buildStoneWallTextures(maxAnisotropy);
   const { barkMap, barkBump, leafClusterMap } = buildTreeTextures(maxAnisotropy);
   const lightPoolMap = buildLightPoolTexture();
 
@@ -1023,6 +1121,8 @@ export function createCityTextureAtlas(maxAnisotropy = 4): CityTextureAtlas {
     sidewalk.map,
     sidewalk.bump,
     roofMap,
+    stoneWallMap,
+    stoneWallBump,
     parkGrassMap,
     barkMap,
     barkBump,
@@ -1039,6 +1139,8 @@ export function createCityTextureAtlas(maxAnisotropy = 4): CityTextureAtlas {
     sidewalkMap: sidewalk.map,
     sidewalkBump: sidewalk.bump,
     roofMap,
+    stoneWallMap,
+    stoneWallBump,
     parkGrassMap,
     barkMap,
     barkBump,

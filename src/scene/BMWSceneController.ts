@@ -13,6 +13,7 @@ import {
   PaintId,
   ResolutionScaleId,
   ShowroomState,
+  StudioId,
   SuspensionTuning,
   WeatherId,
   getCaliperFinish,
@@ -31,6 +32,10 @@ import {
 } from './buildStudio';
 import { buildCityMap } from './buildCity';
 import { CITY_SPEC } from './cityLayout';
+import { buildHighwayMap } from './buildHighway';
+import { HIGHWAY_SPEC } from './highwayLayout';
+import { ExternalObstacle, SmartTrafficManager } from './trafficAI';
+import { TrafficCarRenderer } from './trafficRenderer';
 import { GpuRainSystem } from './rainSystem';
 import {
   BreakGroupEvent,
@@ -105,6 +110,10 @@ declare global {
       getActiveCarModel: () => CarModelId;
       getDeformationStats: () => DeformationStats;
       getPerfStats: () => PerfStats;
+      getTrafficCount: () => number;
+      getMapMode: () => 'grid' | 'city' | 'highway';
+      getPlayerPos: () => { x: number; z: number };
+      setTrafficEnabled: (enabled: boolean) => void;
     };
   }
 }
@@ -159,6 +168,7 @@ export class BMWSceneController {
   private controls: OrbitControls;
   private cloudRenderTarget: THREE.WebGLRenderTarget;
   private envRenderTarget: THREE.WebGLRenderTarget;
+  private envRenderTargetCache = new Map<StudioId, THREE.WebGLRenderTarget>();
 
   private textures: ReturnType<typeof createProceduralTextures>;
   private materials: ReturnType<typeof createCarMaterials>;
@@ -258,8 +268,14 @@ export class BMWSceneController {
   private onContextLostHandler: (e: Event) => void;
   private onContextRestoredHandler: () => void;
 
-  private readonly mapMode: 'grid' | 'city';
+  private readonly mapMode: 'grid' | 'city' | 'highway';
   private readonly rainSystem: GpuRainSystem;
+  private trafficManager: SmartTrafficManager | null = null;
+  private trafficRenderer: TrafficCarRenderer | null = null;
+  private trafficEnabled = true;
+  private trafficClockSec = 0;
+  private trafficCollisionCooldown = 0;
+  private readonly trafficExtraObstacles: ExternalObstacle[] = [];
   private weather: WeatherId = 'clear';
   private rainElapsedSec = 0;
 
@@ -271,7 +287,7 @@ export class BMWSceneController {
     onModelLoading?: (loading: boolean) => void,
     onVehiclesChange?: (vehicles: SpawnedVehicleInfo[]) => void,
     onSuspensionChange?: (tuning: SuspensionTuning) => void,
-    mapMode: 'grid' | 'city' = 'grid'
+    mapMode: 'grid' | 'city' | 'highway' = 'grid'
   ) {
     this.mapMode = mapMode;
     this.container = container;
@@ -317,12 +333,25 @@ export class BMWSceneController {
     // One-time GPU bake (<3ms) of seamless 1024x1024 volumetric cumulus/cirrus atlas shared by BOTH skybox & PMREM reflections!
     this.cloudRenderTarget = bakeSeamlessCloudTexture(this.renderer, this.maxAniso);
 
-    // High-contrast outdoor BeamNG sky + sunlit clouds + dark-tarmac horizon PMREM reflections
+    // High-contrast outdoor sky + sunlit clouds + dark-tarmac horizon PMREM reflections (cached per theme -> 0ms Day/Night switch!)
     this.envRenderTarget = createAutomotiveStudioEnvironment(
       this.renderer,
       initialState.studio,
       this.cloudRenderTarget.texture
     );
+    this.envRenderTargetCache.set(initialState.studio, this.envRenderTarget);
+    // Pre-cache the opposite primary lighting mode (daylight <-> midnight) once at startup on GPU so first Day/Night click is 0ms!
+    if (!this.isSoftwareGl) {
+      const altStudio: StudioId = initialState.studio === 'midnight' ? 'daylight' : 'midnight';
+      this.envRenderTargetCache.set(
+        altStudio,
+        createAutomotiveStudioEnvironment(
+          this.renderer,
+          altStudio,
+          this.cloudRenderTarget.texture
+        )
+      );
+    }
     this.scene.environment = this.envRenderTarget.texture;
 
     const startPreset = getCameraPreset(initialState.camera);
@@ -372,13 +401,21 @@ export class BMWSceneController {
             this.maxAniso,
             this.cloudRenderTarget.texture
           )
-        : buildAutomotiveStudio(
-            this.scene,
-            this.textures,
-            this.isSoftwareGl,
-            this.maxAniso,
-            this.cloudRenderTarget.texture
-          );
+        : this.mapMode === 'highway'
+          ? buildHighwayMap(
+              this.scene,
+              this.textures,
+              this.isSoftwareGl,
+              this.maxAniso,
+              this.cloudRenderTarget.texture
+            )
+          : buildAutomotiveStudio(
+              this.scene,
+              this.textures,
+              this.isSoftwareGl,
+              this.maxAniso,
+              this.cloudRenderTarget.texture
+            );
 
     // Build Soft-Body Physics (primary vehicle + 2nd vehicle for Car-to-Car crashes!)
     this.physics = new SoftBodyCarPhysics();
@@ -389,8 +426,27 @@ export class BMWSceneController {
       this.camera.position.set(CITY_SPEC.spawnX, 2.25, CITY_SPEC.spawnZ - 6.4);
       this.controls.target.set(CITY_SPEC.spawnX, 0.95, CITY_SPEC.spawnZ + 3.5);
       this.controls.update();
+    } else if (this.mapMode === 'highway') {
+      this.physics.setHighwayMapMode(true);
+      this.physics.startFreeDrive();
+      this.state.camera = 'chase';
+      this.camera.position.set(HIGHWAY_SPEC.spawnX, 2.25, HIGHWAY_SPEC.spawnZ - 6.6);
+      this.controls.target.set(HIGHWAY_SPEC.spawnX, 0.95, HIGHWAY_SPEC.spawnZ + 5.0);
+      this.controls.update();
     } else {
       this.physics.enableWorldObstacles = true;
+    }
+
+    // Ultra-smart real-model AI traffic on both City and Endless Highway!
+    if (this.mapMode === 'city' || this.mapMode === 'highway') {
+      const count =
+        this.mapMode === 'highway'
+          ? this.isSoftwareGl ? 9 : 12
+          : this.isSoftwareGl ? 6 : 8;
+      this.trafficManager = new SmartTrafficManager(this.mapMode, count);
+      this.trafficRenderer = new TrafficCarRenderer(this.scene, this.textures.contactShadow);
+      this.trafficRenderer.setNightMode(initialState.studio !== 'daylight');
+      this.trafficRenderer.sync(this.trafficManager.agents, 0);
     }
     this.gpuSkin = new JBeamGpuSkinningState(
       this.physics.nodes.length,
@@ -424,7 +480,7 @@ export class BMWSceneController {
     this.crashEffects = new CrashEffectsSystem(this.textures.steamPuff, this.maxAniso);
     this.crashEffects.setPaintTint(getPaintFinish(initialState.paint).hex);
     this.scene.add(this.crashEffects.group);
-    this.rainSystem = new GpuRainSystem(950);
+    this.rainSystem = new GpuRainSystem(650);
     this.rainSystem.applyTheme(initialState.studio);
     this.scene.add(this.rainSystem.mesh);
     this.crashAudio = new CrashAudioEngine();
@@ -628,6 +684,11 @@ export class BMWSceneController {
               peakUpdateMs: 0,
               updateCalls: 0,
             },
+      getTrafficCount: () =>
+        this.trafficEnabled && this.trafficManager ? this.trafficManager.agents.length : 0,
+      getMapMode: () => this.mapMode,
+      getPlayerPos: () => ({ x: this.physics.cabinCenterX, z: this.physics.cabinCenterZ }),
+      setTrafficEnabled: (enabled) => this.setTrafficEnabled(enabled),
     };
 
     // Kick off async streaming of the selected 3D HD GLTF/GLB car model immediately
@@ -710,6 +771,8 @@ export class BMWSceneController {
       const phys = new SoftBodyCarPhysics();
       if (this.mapMode === 'city') {
         phys.setCityMapMode(true);
+      } else if (this.mapMode === 'highway') {
+        phys.setHighwayMapMode(true);
       } else {
         phys.enableWorldObstacles = true;
       }
@@ -1387,7 +1450,7 @@ export class BMWSceneController {
   }
 
   public resetCrash(): void {
-    if (this.mapMode === 'city') {
+    if (this.mapMode === 'city' || this.mapMode === 'highway') {
       this.physics.startFreeDrive();
     } else {
       this.physics.reset();
@@ -1416,9 +1479,24 @@ export class BMWSceneController {
     this.crashAudio.updateEngineSound(820, 0, false);
     this.clearCameraShakeOffset();
     this.studio.setImpactType(this.impactType);
-    const sx = this.mapMode === 'city' ? CITY_SPEC.spawnX : 0;
-    const sz = this.mapMode === 'city' ? CITY_SPEC.spawnZ : 0;
+    const sx =
+      this.mapMode === 'city'
+        ? CITY_SPEC.spawnX
+        : this.mapMode === 'highway'
+          ? HIGHWAY_SPEC.spawnX
+          : 0;
+    const sz =
+      this.mapMode === 'city'
+        ? CITY_SPEC.spawnZ
+        : this.mapMode === 'highway'
+          ? HIGHWAY_SPEC.spawnZ
+          : 0;
     this.studio.updateCarShadow(sx, sz, 1, 0, 0);
+    if (this.trafficManager && this.trafficRenderer) {
+      this.trafficManager.reset(sz);
+      this.trafficCollisionCooldown = 0;
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec);
+    }
     if (this.showJBeam) {
       this.jbeamVisualizer.update(this.physics);
     }
@@ -1662,16 +1740,20 @@ export class BMWSceneController {
       }
     }
     if (prev.studio !== next.studio) {
-      const nextEnv = createAutomotiveStudioEnvironment(
-        this.renderer,
-        next.studio,
-        this.cloudRenderTarget.texture
-      );
-      this.envRenderTarget.dispose();
-      this.envRenderTarget = nextEnv;
+      let cachedEnv = this.envRenderTargetCache.get(next.studio);
+      if (!cachedEnv) {
+        cachedEnv = createAutomotiveStudioEnvironment(
+          this.renderer,
+          next.studio,
+          this.cloudRenderTarget.texture
+        );
+        this.envRenderTargetCache.set(next.studio, cachedEnv);
+      }
+      this.envRenderTarget = cachedEnv;
       this.scene.environment = this.envRenderTarget.texture;
       this.studio.applyTheme(getStudioTheme(next.studio), this.scene, this.renderer);
       this.rainSystem.applyTheme(next.studio);
+      this.trafficRenderer?.setNightMode(next.studio !== 'daylight');
       this.studio.setWeather?.(this.weather);
       this.updateVehicleLighting();
       this.shadowDirty = true;
@@ -2282,9 +2364,12 @@ export class BMWSceneController {
       this.headlightSpotR.intensity > 0.05 ||
       this.headlightFillSpot.intensity > 0.05;
 
-    this.headlightSpotL.visible = this.headlightSpotL.intensity > 0.05;
-    this.headlightSpotR.visible = this.headlightSpotR.intensity > 0.05;
-    this.headlightFillSpot.visible = this.headlightFillSpot.intensity > 0.05;
+    // CRITICAL: NEVER toggle SpotLight.visible at runtime! Changing light.visible changes NUM_SPOT_LIGHTS in GLSL
+    // and synchronously recompiles EVERY lit material shader in the scene (causing 1-4s freezes).
+    // Keep all 4 lights visible=true permanently and modulate solely via intensity (0 = off, 0ms cost!).
+    this.headlightSpotL.visible = true;
+    this.headlightSpotR.visible = true;
+    this.headlightFillSpot.visible = true;
 
     // Vivid crimson rear LED spill light & tight signature glow halos (brighter at dusk/night and when braking!)
     const isBrakingNow = this.physics.phase === 'driving' && this.physics.driveIsBraking;
@@ -2292,8 +2377,8 @@ export class BMWSceneController {
     const tailBoost = isBrakingNow ? 1.85 : 1.0;
     const tailNight = isNight ? 1.4 : isDusk ? 1.05 : 0.35;
     const tailIntensity = tailBase * tailBoost * tailNight;
-    this.taillightGlowLight.intensity = tailIntensity;
-    this.taillightGlowLight.visible = tailIntensity > 0.2;
+    this.taillightGlowLight.intensity = tailIntensity > 0.2 ? tailIntensity : 0;
+    this.taillightGlowLight.visible = true;
 
     const showTailHalo = false;
     this.headlightSpriteL.visible = false;
@@ -2301,7 +2386,7 @@ export class BMWSceneController {
     this.taillightSpriteL.visible = false;
     this.taillightSpriteR.visible = false;
 
-    if (!anyHeadlightOn && !this.taillightGlowLight.visible && !showTailHalo) return;
+    if (!anyHeadlightOn && tailIntensity <= 0.2 && !showTailHalo) return;
 
     const isSuv = this.activeModelId === 'bmw-x7-m60i';
     const yLift = isSuv ? 0.24 : 0;
@@ -2535,9 +2620,79 @@ export class BMWSceneController {
     this.requestRender();
   }
 
+  public setTrafficEnabled(enabled: boolean): void {
+    this.trafficEnabled = enabled;
+    this.trafficRenderer?.setVisible(enabled);
+    if (enabled && this.trafficManager && this.trafficRenderer) {
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec);
+    }
+    this.requestRender();
+  }
+
   private stepAnimations(dt: number): boolean {
     let stillActive = false;
     this.studio.updateSky(dt);
+
+    // Live Ultra-Smart AI Traffic (City & Endless Highway)
+    if (this.trafficEnabled && this.trafficManager && this.trafficRenderer) {
+      const effSlowMo = this.getEffectiveSlowMoScale();
+      const trafficDt = dt * effSlowMo;
+      this.trafficClockSec += trafficDt;
+      if (this.trafficCollisionCooldown > 0) {
+        this.trafficCollisionCooldown = Math.max(0, this.trafficCollisionCooldown - trafficDt);
+      }
+
+      const pPose = this.physics.livePose;
+      const pFwdSpd = this.physics.carForwardSpeedMs;
+      const playerObs: ExternalObstacle = {
+        x: this.physics.cabinCenterX,
+        z: this.physics.cabinCenterZ,
+        vx: pPose.fx * pFwdSpd,
+        vz: pPose.fz * pFwdSpd,
+        length: this.activeModelId === 'bmw-x7-m60i' ? 5.15 : 4.8,
+        width: this.activeModelId === 'bmw-x7-m60i' ? 2.04 : 1.9,
+      };
+
+      // Include any extra spawned fleet cars as obstacles so AI smartly changes lanes around parked cars too!
+      this.trafficExtraObstacles.length = 0;
+      for (const fv of this.fleet) {
+        if (fv.id === this.activeVehicleId) continue;
+        const fPose = fv.physics.livePose;
+        const fSpd = fv.physics.carForwardSpeedMs;
+        this.trafficExtraObstacles.push({
+          x: fv.physics.cabinCenterX,
+          z: fv.physics.cabinCenterZ,
+          vx: fPose.fx * fSpd,
+          vz: fPose.fz * fSpd,
+          length: fv.modelId === 'bmw-x7-m60i' ? 5.15 : 4.8,
+          width: fv.modelId === 'bmw-x7-m60i' ? 2.04 : 1.9,
+        });
+      }
+
+      const hit = this.trafficManager.step(trafficDt, playerObs, this.trafficExtraObstacles);
+      if (hit && this.trafficCollisionCooldown <= 0) {
+        this.trafficCollisionCooldown = 0.28;
+        // Knock the struck traffic car into a realistic post-crash slide with hazard flashers
+        this.trafficManager.applyCollisionImpact(
+          hit.agent,
+          -hit.normalX * hit.relSpeedMs * 0.55 + playerObs.vx * 0.35,
+          -hit.normalZ * hit.relSpeedMs * 0.55 + playerObs.vz * 0.35,
+          (playerObs.x >= hit.agent.x ? -1 : 1) * Math.min(2.6, hit.relSpeedMs * 0.08)
+        );
+        // Trigger realistic soft-body JBeam deformation, sparks & crash sound on the player's car!
+        this.physics.triggerTrafficCollision(
+          hit.normalX,
+          hit.normalZ,
+          hit.relSpeedMs,
+          hit.contactX,
+          hit.contactZ
+        );
+        this.drainEventsFor(this.physics, this.activeEntry, true);
+      }
+
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec);
+      stillActive = true;
+    }
 
     if (this.weather === 'rain') {
       this.rainElapsedSec += dt;
@@ -3000,6 +3155,9 @@ export class BMWSceneController {
     this.jbeamVisualizer.dispose();
     this.crashEffects.dispose();
     this.rainSystem.dispose();
+    this.trafficRenderer?.dispose();
+    this.trafficRenderer = null;
+    this.trafficManager = null;
     this.crashAudio.dispose();
     this.opponentGpuSkin.dispose();
 
@@ -3030,7 +3188,10 @@ export class BMWSceneController {
     this.studio.dispose();
     this.opponentMaterials.dispose();
     this.textures.dispose();
-    this.envRenderTarget.dispose();
+    for (const rt of this.envRenderTargetCache.values()) {
+      rt.dispose();
+    }
+    this.envRenderTargetCache.clear();
     this.cloudRenderTarget.dispose();
     this.renderer.dispose();
 

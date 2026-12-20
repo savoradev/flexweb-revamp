@@ -21,6 +21,7 @@ import {
   Plus,
   RotateCcw,
   RotateCw,
+  Route,
   Settings,
   CloudRain,
   Moon,
@@ -28,6 +29,7 @@ import {
   Sliders,
   Sparkles,
   Sun,
+  TrafficCone,
   Volume2,
   VolumeX,
   X,
@@ -67,8 +69,9 @@ type DockTab = 'crash' | 'exterior' | 'camera' | 'actions';
 
 interface ShowroomHUDProps {
   state: ShowroomState;
-  activeMap: 'grid' | 'city';
+  activeMap: 'grid' | 'city' | 'highway';
   weather: WeatherId;
+  trafficEnabled: boolean;
   dockOpen: boolean;
   guiHidden: boolean;
   isFullscreen: boolean;
@@ -112,14 +115,16 @@ interface ShowroomHUDProps {
   onToggleAutoSlowMo: () => void;
   onToggleAudioMuted: () => void;
   onToggleJBeam: () => void;
-  onSwitchMap: (map: 'grid' | 'city' | 'airport') => void;
+  onSwitchMap: (map: 'grid' | 'city' | 'highway' | 'airport') => void;
   onChangeWeather: (weather: WeatherId) => void;
+  onToggleTraffic: () => void;
 }
 
 export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   state,
   activeMap,
   weather,
+  trafficEnabled,
   dockOpen,
   guiHidden,
   isFullscreen,
@@ -165,6 +170,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onToggleJBeam,
   onSwitchMap,
   onChangeWeather,
+  onToggleTraffic,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>('crash');
   const [spawnMenuOpen, setSpawnMenuOpen] = useState(false);
@@ -213,8 +219,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
           <button
             type="button"
             onClick={onToggleGuiHidden}
-            aria-label="Afficher le GUI"
-            title="Afficher le GUI (U)"
+            aria-label="Show GUI"
+            title="Show GUI (U)"
             data-testid="gui-show-btn"
             className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer ${pillBtnIdle}`}
           >
@@ -225,8 +231,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             type="button"
             onClick={onToggleFullscreen}
             aria-pressed={isFullscreen}
-            aria-label={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
-            title={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+            title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
             data-testid="fullscreen-btn"
             className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
               isFullscreen ? pillBtnActive : pillBtnIdle
@@ -272,13 +278,26 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               data-testid="map-city-btn"
               aria-pressed={activeMap === 'city'}
               onClick={() => onSwitchMap('city')}
-              title="Switch to Belasco Downtown City Map"
+              title="Switch to Downtown City Map"
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeMap === 'city' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
               }`}
             >
               <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>City</span>
+            </button>
+            <button
+              type="button"
+              data-testid="map-highway-btn"
+              aria-pressed={activeMap === 'highway'}
+              onClick={() => onSwitchMap('highway')}
+              title="Switch to Endless Highway with Smart Traffic"
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeMap === 'highway' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
+            >
+              <Route className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Highway</span>
             </button>
             <button
               type="button"
@@ -292,6 +311,28 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               <span>Airport</span>
             </button>
           </div>
+
+          {(activeMap === 'city' || activeMap === 'highway') && (
+            <div
+              className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
+              role="group"
+              aria-label="Traffic AI controls"
+            >
+              <button
+                type="button"
+                data-testid="traffic-toggle-btn"
+                aria-pressed={trafficEnabled}
+                onClick={onToggleTraffic}
+                title="Toggle Smart AI Traffic"
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  trafficEnabled ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+                }`}
+              >
+                <TrafficCone className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Traffic</span>
+              </button>
+            </div>
+          )}
 
           {/* Time & Weather Quick Bar (Day | Night | Rain) */}
           <div
@@ -542,8 +583,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               type="button"
               onClick={onToggleGuiHidden}
               aria-pressed={guiHidden}
-              title="Cacher le GUI (U)"
-              aria-label="Cacher le GUI"
+              title="Hide GUI (U)"
+              aria-label="Hide GUI"
               data-testid="gui-hide-btn"
               className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${pillBtnIdle}`}
             >
@@ -553,8 +594,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               type="button"
               onClick={onToggleFullscreen}
               aria-pressed={isFullscreen}
-              title={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
-              aria-label={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+              title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+              aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
               data-testid="fullscreen-btn"
               className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
                 isFullscreen ? pillBtnActive : pillBtnIdle

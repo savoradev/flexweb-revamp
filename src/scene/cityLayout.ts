@@ -90,8 +90,8 @@ export const CITY_SPEC = {
   grandBlvdHalfW: 8.0,
   /** Half-width of standard 2-lane city streets: 12m total */
   streetHalfW: 6.0,
-  /** Default BMW spawn on Grand Boulevard right lane facing +Z */
-  spawnX: 3.2,
+  /** Default vehicle spawn on Grand Boulevard right-hand lane facing +Z (double-yellow line on left) */
+  spawnX: -3.8,
   spawnZ: -12.0,
 } as const;
 

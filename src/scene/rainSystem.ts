@@ -137,14 +137,14 @@ export class GpuRainSystem {
 
   public applyTheme(studio: StudioId): void {
     if (studio === 'midnight') {
-      this.uniforms.uColor.value.set('#b8d0ec');
-      this.uniforms.uOpacity.value = 0.48;
+      this.uniforms.uColor.value.set('#a8c4e4');
+      this.uniforms.uOpacity.value = 0.34;
     } else if (studio === 'dark') {
-      this.uniforms.uColor.value.set('#e2ccb8');
-      this.uniforms.uOpacity.value = 0.40;
+      this.uniforms.uColor.value.set('#d8c4b0');
+      this.uniforms.uOpacity.value = 0.30;
     } else {
-      this.uniforms.uColor.value.set('#dde8f4');
-      this.uniforms.uOpacity.value = 0.36;
+      this.uniforms.uColor.value.set('#d4e2f0');
+      this.uniforms.uOpacity.value = 0.26;
     }
   }
 

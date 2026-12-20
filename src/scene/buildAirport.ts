@@ -500,8 +500,20 @@ export function buildAirportScene(
     const theme = getStudioTheme(studioId);
     const isDay = studioId === 'daylight';
     const isNight = studioId === 'midnight';
-    scene.background = new THREE.Color(isDay ? '#7db3e8' : isNight ? '#060c18' : '#2c3d59');
-    scene.fog = new THREE.FogExp2(isDay ? '#bfd7ee' : isNight ? '#091122' : '#4a5568', isDay ? 0.00028 : 0.00042);
+    const bgHex = isDay ? '#7db3e8' : isNight ? '#060c18' : '#2c3d59';
+    if (scene.background instanceof THREE.Color) {
+      scene.background.set(bgHex);
+    } else {
+      scene.background = new THREE.Color(bgHex);
+    }
+    const fogHex = isDay ? '#bfd7ee' : isNight ? '#091122' : '#4a5568';
+    const fogDensity = isDay ? 0.00028 : 0.00042;
+    if (scene.fog instanceof THREE.FogExp2) {
+      scene.fog.color.set(fogHex);
+      scene.fog.density = fogDensity;
+    } else {
+      scene.fog = new THREE.FogExp2(fogHex, fogDensity);
+    }
 
     sunLight.color.set(isDay ? '#fff3d6' : isNight ? '#8fb2e8' : '#ffb982');
     sunLight.intensity = isDay ? 2.4 : isNight ? 0.55 : 1.4;
