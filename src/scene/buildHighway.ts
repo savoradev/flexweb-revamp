@@ -256,13 +256,13 @@ export function buildHighwayMap(
 
   const roadTex = atlas.asphaltMap.clone();
   roadTex.needsUpdate = true;
-  roadTex.repeat.set(roadWidth / 8.5, chunkLen / 8.5);
+  roadTex.repeat.set(roadWidth / 4.2, chunkLen / 4.2);
   const roadRgh = atlas.asphaltRoughness.clone();
   roadRgh.needsUpdate = true;
-  roadRgh.repeat.set(roadWidth / 8.5, chunkLen / 8.5);
+  roadRgh.repeat.set(roadWidth / 4.2, chunkLen / 4.2);
   const roadBmp = atlas.asphaltBump.clone();
   roadBmp.needsUpdate = true;
-  roadBmp.repeat.set(roadWidth / 8.5, chunkLen / 8.5);
+  roadBmp.repeat.set(roadWidth / 4.2, chunkLen / 4.2);
   disposables.push(roadTex, roadRgh, roadBmp);
 
   const roadMat = new THREE.MeshStandardMaterial({
@@ -324,8 +324,22 @@ export function buildHighwayMap(
   const reflectorAmberMat = new THREE.MeshStandardMaterial({
     color: '#fbbf24',
     emissive: '#f59e0b',
-    emissiveIntensity: 0.65,
-    roughness: 0.25,
+    emissiveIntensity: 0.78,
+    roughness: 0.22,
+  });
+
+  const delineatorWhiteMat = new THREE.MeshStandardMaterial({
+    color: '#f8fafc',
+    emissive: '#e2e8f0',
+    emissiveIntensity: 0.45,
+    roughness: 0.28,
+  });
+
+  const expansionJointMat = new THREE.MeshBasicMaterial({
+    color: '#1b1f26',
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
   });
 
   const lampGlowMat = new THREE.MeshStandardMaterial({
@@ -369,6 +383,8 @@ export function buildHighwayMap(
     whiteStripeMat,
     yellowStripeMat,
     reflectorAmberMat,
+    delineatorWhiteMat,
+    expansionJointMat,
     lampGlowMat,
     lightPoolMat,
     trunkMat,
@@ -426,6 +442,9 @@ export function buildHighwayMap(
   const railBeamGeo = new THREE.BoxGeometry(0.18, 0.36, chunkLen);
   const railPostGeo = new THREE.BoxGeometry(0.12, 0.92, 0.12);
   const reflectorGeo = new THREE.BoxGeometry(0.24, 0.10, 0.06);
+  const delineatorGeo = new THREE.BoxGeometry(0.10, 1.05, 0.06);
+  const expansionJointGeo = new THREE.PlaneGeometry(roadWidth - 0.8, 0.14);
+  expansionJointGeo.rotateX(-Math.PI / 2);
 
   // Roadside grassy embankments extending far out to the horizon
   const bankGeo = new THREE.PlaneGeometry(180, chunkLen);
@@ -457,6 +476,8 @@ export function buildHighwayMap(
     railBeamGeo,
     railPostGeo,
     reflectorGeo,
+    delineatorGeo,
+    expansionJointGeo,
     bankGeo,
     lampPoleGeo,
     lampArmGeo,
@@ -555,9 +576,39 @@ export function buildHighwayMap(
     chunk.add(postInst);
     disposables.push(postInst);
 
-    const reflInst = new THREE.InstancedMesh(reflectorGeo, reflectorAmberMat, 10);
-    for (let r = 0; r < 10; r++) {
-      dummy.position.set(0, HIGHWAY_SPEC.medianHeight + 0.05, -chunkLen * 0.5 + 6 + r * 12);
+    // Subtle asphalt transverse expansion joints every 15m (8 per chunk -> crisp ground-speed ticks!)
+    const jointInst = new THREE.InstancedMesh(expansionJointGeo, expansionJointMat, 8);
+    for (let j = 0; j < 8; j++) {
+      dummy.position.set(roadCenterX, 0.014, -chunkLen * 0.5 + 7.5 + j * 15);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      jointInst.setMatrixAt(j, dummy.matrix);
+    }
+    jointInst.instanceMatrix.needsUpdate = true;
+    chunk.add(jointInst);
+    disposables.push(jointInst);
+
+    // High-contrast white roadside shoulder delineator reflector posts every 15m (16 per chunk)
+    const delinInst = new THREE.InstancedMesh(delineatorGeo, delineatorWhiteMat, 16);
+    let dli = 0;
+    for (const gx of [HIGHWAY_SPEC.rightGuardrailX + 0.28, HIGHWAY_SPEC.leftGuardrailX - 0.28]) {
+      for (let j = 0; j < 8; j++) {
+        dummy.position.set(gx, 0.54, -chunkLen * 0.5 + 7.5 + j * 15);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        delinInst.setMatrixAt(dli++, dummy.matrix);
+      }
+    }
+    delinInst.instanceMatrix.needsUpdate = true;
+    chunk.add(delinInst);
+    disposables.push(delinInst);
+
+    // Median amber cat's-eye reflectors every 8m (15 per chunk)
+    const reflInst = new THREE.InstancedMesh(reflectorGeo, reflectorAmberMat, 15);
+    for (let r = 0; r < 15; r++) {
+      dummy.position.set(0, HIGHWAY_SPEC.medianHeight + 0.05, -chunkLen * 0.5 + 4 + r * 8);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
@@ -606,8 +657,8 @@ export function buildHighwayMap(
       chunk.add(legL, legR, beam, signPanel);
     }
 
-    // Scenic Roadside Pine Groves (Instanced per chunk: 20 composite 3-part trees)
-    const treeCount = 20;
+    // Scenic Roadside Pine Groves (Instanced per chunk: 28 trees with closer shoulder band for vivid parallax)
+    const treeCount = 28;
     const trunkInst = new THREE.InstancedMesh(treeTrunkGeo, trunkMat, treeCount);
     const crownLInst = new THREE.InstancedMesh(treeCrownLowerGeo, crownMat, treeCount);
     const crownUInst = new THREE.InstancedMesh(treeCrownUpperGeo, crownMat, treeCount);
@@ -616,11 +667,13 @@ export function buildHighwayMap(
       const rightSide = t % 2 === 0;
       const hHash = Math.sin((c * 31 + t * 17) * 12.9898) * 43758.5453;
       const frac = hHash - Math.floor(hHash);
+      const nearBand = t % 4 < 2;
+      const lateralOffset = nearBand ? 4.2 + frac * 11.5 : 15.0 + frac * 26.0;
       const tx = rightSide
-        ? HIGHWAY_SPEC.rightGuardrailX - 8.5 - frac * 34
-        : HIGHWAY_SPEC.leftGuardrailX + 8.5 + frac * 34;
+        ? HIGHWAY_SPEC.rightGuardrailX - lateralOffset
+        : HIGHWAY_SPEC.leftGuardrailX + lateralOffset;
       const tz = -chunkLen * 0.5 + ((t + 0.5) / treeCount) * chunkLen;
-      const sc = 0.82 + frac * 0.55;
+      const sc = 0.8 + frac * 0.52;
 
       dummy.position.set(tx, 1.6 * sc, tz);
       dummy.rotation.set(0, frac * Math.PI * 2, 0);

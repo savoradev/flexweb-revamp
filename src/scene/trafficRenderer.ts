@@ -28,6 +28,17 @@ interface TrafficModelPrototype {
   height: number;
 }
 
+interface DeformableTrafficMesh {
+  mesh: THREE.Mesh;
+  origGeo: THREE.BufferGeometry;
+  clonedGeo: THREE.BufferGeometry | null;
+  restPos: Float32Array | null;
+  localToCar: THREE.Matrix4;
+  carToLocal: THREE.Matrix4;
+  carBox: THREE.Box3;
+  matricesReady: boolean;
+}
+
 interface TrafficCarVisual {
   agentId: number;
   modelId: CarModelId;
@@ -36,11 +47,16 @@ interface TrafficCarVisual {
   modelHolder: THREE.Group;
   shadowMesh: THREE.Mesh;
   paintMat: THREE.MeshStandardMaterial;
-  headlightMat: THREE.MeshStandardMaterial;
-  taillightMat: THREE.MeshStandardMaterial;
+  headlightLMat: THREE.MeshStandardMaterial;
+  headlightRMat: THREE.MeshStandardMaterial;
+  taillightLMat: THREE.MeshStandardMaterial;
+  taillightRMat: THREE.MeshStandardMaterial;
   signalLMat: THREE.MeshStandardMaterial;
   signalRMat: THREE.MeshStandardMaterial;
   loadedRealModel: boolean;
+  deformableMeshes: DeformableTrafficMesh[];
+  lastDeformSig: string;
+  hasDeformedClones: boolean;
 }
 
 const SKIP_TRAFFIC_G82 = [
@@ -334,6 +350,7 @@ function loadTrafficPrototype(modelId: CarModelId): Promise<TrafficModelPrototyp
               tmpBox.getCenter(centerTmp);
               const tag = classifyTrafficMaterialTag(obj, topName, variant, centerTmp.x);
               obj.userData.trafficMatTag = tag;
+              obj.userData.trafficSide = centerTmp.x >= 0 ? 'L' : 'R';
               obj.castShadow = false;
               obj.receiveShadow = false;
               obj.matrixAutoUpdate = false;
@@ -550,19 +567,38 @@ export class TrafficCarRenderer {
       vis.bodyTiltGroup.rotation.x = a.pitchRad;
       vis.bodyTiltGroup.rotation.z = a.rollRad;
 
-      // Live headlight brightness (daytime crisp DRL vs nighttime bright LED beam optics)
-      vis.headlightMat.emissiveIntensity = this.isNight ? 4.4 : 1.15;
+      // Live headlight brightness (daytime crisp DRL vs nighttime bright LED, dims/shatters on impacted corner!)
+      const hlIntensity = this.isNight ? 4.4 : 1.15;
+      vis.headlightLMat.emissiveIntensity = a.brokenHeadlightL ? 0.02 : hlIntensity;
+      vis.headlightRMat.emissiveIntensity = a.brokenHeadlightR ? 0.02 : hlIntensity;
 
-      // Live vivid ruby-red brake & running taillights (zero extra scene lights!)
+      // Live vivid ruby-red brake & running taillights (independent L/R so smashed corner goes dark!)
       const baseTail = this.isNight ? 1.85 : 0.35;
       const brakeBoost = a.brakeIntensity * (this.isNight ? 5.6 : 4.2);
-      vis.taillightMat.emissiveIntensity = baseTail + brakeBoost;
+      const tlIntensity = baseTail + brakeBoost;
+      vis.taillightLMat.emissiveIntensity = a.brokenTaillightL ? 0.02 : tlIntensity;
+      vis.taillightRMat.emissiveIntensity = a.brokenTaillightR ? 0.02 : tlIntensity;
 
       // Live crisp amber Left/Right turn signals & post-crash hazard flashers
       const leftOn = (a.signalLeft || a.hazardsOn) && blinkOn;
       const rightOn = (a.signalRight || a.hazardsOn) && blinkOn;
       vis.signalLMat.emissiveIntensity = leftOn ? 6.2 : 0.04;
       vis.signalRMat.emissiveIntensity = rightOn ? 6.2 : 0.04;
+
+      // On-demand progressive 3D crash deformation (0 CPU cost on undamaged traffic!)
+      if (a.impacts.length > 0) {
+        let sig = '';
+        for (let m = 0; m < a.impacts.length; m++) {
+          const imp = a.impacts[m];
+          sig += `${imp.severity.toFixed(2)}:${Math.round(imp.progress * 4)}|`;
+        }
+        if (sig !== vis.lastDeformSig) {
+          vis.lastDeformSig = sig;
+          this.applyProgressiveDeformation(vis, a);
+        }
+      } else if (vis.hasDeformedClones) {
+        this.restorePristineGeometry(vis);
+      }
     }
 
     // Remove visuals for any agents no longer present
@@ -571,6 +607,197 @@ export class TrafficCarRenderer {
         this.removeVisual(id, vis);
       }
     }
+  }
+
+  /**
+   * Lazily clones ONLY the struck traffic car's impacted exterior panels (bounding-box culled!)
+   * and applies progressive localized 3D plastic crumpling (bumper/door cave-in, hood/trunk
+   * V-buckle, fender flare, stamped steel crease waves, and smooth recomputed normals).
+   * Zero cost on undamaged cars and <1 ms on struck cars!
+   */
+  private applyProgressiveDeformation(vis: TrafficCarVisual, agent: TrafficAgent): void {
+    const impacts = agent.impacts;
+    if (impacts.length === 0 || vis.deformableMeshes.length === 0) return;
+
+    // Slightly dull/scuff clearcoat roughness on heavily damaged cars
+    vis.paintMat.roughness = 0.16 + Math.min(0.24, agent.damageLevel * 0.24);
+
+    let holderInv: THREE.Matrix4 | null = null;
+    const halfL = agent.length * 0.5;
+    const impCount = impacts.length;
+
+    for (let i = 0; i < vis.deformableMeshes.length; i++) {
+      const rec = vis.deformableMeshes[i];
+
+      if (!rec.matricesReady) {
+        if (!holderInv) {
+          vis.modelHolder.updateMatrixWorld(true);
+          holderInv = new THREE.Matrix4().copy(vis.modelHolder.matrixWorld).invert();
+        }
+        rec.localToCar.multiplyMatrices(holderInv, rec.mesh.matrixWorld);
+        rec.carToLocal.copy(rec.localToCar).invert();
+        if (!rec.origGeo.boundingBox) {
+          rec.origGeo.computeBoundingBox();
+        }
+        if (rec.origGeo.boundingBox) {
+          rec.carBox.copy(rec.origGeo.boundingBox).applyMatrix4(rec.localToCar);
+        }
+        rec.matricesReady = true;
+      }
+
+      // Fast AABB rejection: skip panels completely outside every active impact sphere!
+      let hitsMesh = false;
+      for (let k = 0; k < impCount; k++) {
+        const imp = impacts[k];
+        const effSev = imp.severity * imp.progress;
+        if (effSev <= 0.01) continue;
+        const radius = 1.15 + effSev * 0.50;
+        const b = rec.carBox;
+        if (
+          imp.localX + radius >= b.min.x &&
+          imp.localX - radius <= b.max.x &&
+          imp.localZ + radius >= b.min.z &&
+          imp.localZ - radius <= b.max.z
+        ) {
+          hitsMesh = true;
+          break;
+        }
+      }
+      if (!hitsMesh) continue;
+
+      if (!rec.clonedGeo) {
+        const cloned = rec.origGeo.clone();
+        const posAttr = cloned.getAttribute('position') as THREE.BufferAttribute | undefined;
+        if (posAttr) {
+          rec.restPos = new Float32Array(posAttr.array as Float32Array);
+          rec.clonedGeo = cloned;
+          rec.mesh.geometry = cloned;
+          vis.hasDeformedClones = true;
+        } else {
+          cloned.dispose();
+          continue;
+        }
+      }
+      if (!rec.clonedGeo || !rec.restPos) continue;
+      const posAttr = rec.clonedGeo.getAttribute('position') as THREE.BufferAttribute;
+      const dst = posAttr.array as Float32Array;
+      const src = rec.restPos;
+      const vCount = posAttr.count;
+
+      const m = rec.localToCar.elements;
+      const m0 = m[0], m1 = m[1], m2 = m[2];
+      const m4 = m[4], m5 = m[5], m6 = m[6];
+      const m8 = m[8], m9 = m[9], m10 = m[10];
+      const m12 = m[12], m13 = m[13], m14 = m[14];
+
+      const inv = rec.carToLocal.elements;
+      const i0 = inv[0], i1 = inv[1], i2 = inv[2];
+      const i4 = inv[4], i5 = inv[5], i6 = inv[6];
+      const i8 = inv[8], i9 = inv[9], i10 = inv[10];
+      const i12 = inv[12], i13 = inv[13], i14 = inv[14];
+
+      let anyMoved = false;
+
+      for (let v = 0; v < vCount; v++) {
+        const v3 = v * 3;
+        const lx = src[v3];
+        const ly = src[v3 + 1];
+        const lz = src[v3 + 2];
+
+        // Transform vertex to car-local coordinates (+X left, +Y up, +Z front)
+        const cx0 = m0 * lx + m4 * ly + m8 * lz + m12;
+        const cy0 = m1 * lx + m5 * ly + m9 * lz + m13;
+        const cz0 = m2 * lx + m6 * ly + m10 * lz + m14;
+
+        let dxTotal = 0;
+        let dyTotal = 0;
+        let dzTotal = 0;
+
+        for (let k = 0; k < impCount; k++) {
+          const imp = impacts[k];
+          const effSev = imp.severity * imp.progress;
+          if (effSev <= 0.01) continue;
+
+          const rx = cx0 - imp.localX;
+          const ry = (cy0 - imp.localY) * 0.72;
+          const rz = cz0 - imp.localZ;
+          const radius = 1.12 + effSev * 0.48;
+          const dSq = rx * rx + ry * ry + rz * rz;
+          const rSq = radius * radius;
+          if (dSq >= rSq) continue;
+
+          const t = 1 - Math.sqrt(dSq) / radius;
+          const w = t * t * (3 - 2 * t); // smooth C1 cubic falloff
+
+          // Primary inward structural crush along collision impulse axis
+          const crushDepth = (0.42 + effSev * 0.24) * effSev * w;
+          dxTotal += imp.dirX * crushDepth;
+          dzTotal += imp.dirZ * crushDepth;
+
+          // Multi-scale stamped automotive sheet-metal crease wrinkles
+          const crease =
+            Math.sin(cx0 * 7.4 + cz0 * 8.2 + k * 1.7) * 0.55 +
+            Math.cos(cx0 * 11.5 - cy0 * 8.4 + cz0 * 6.3) * 0.45;
+          const creaseAmp = 0.048 * effSev * w;
+          dxTotal += imp.dirX * crease * creaseAmp + Math.sign(cx0 || 1) * crease * creaseAmp * 0.45;
+          dyTotal += crease * creaseAmp * 0.65;
+          dzTotal += imp.dirZ * crease * creaseAmp;
+
+          // Authentic upward hood V-buckle on front impacts
+          if (cz0 > 0.45 && cy0 > 0.52 && imp.localZ > 0.25) {
+            const hoodBell = Math.sin(Math.min(1, Math.max(0, (cz0 - 0.45) / (halfL - 0.45))) * Math.PI);
+            dyTotal += hoodBell * 0.21 * effSev * w;
+          }
+
+          // Authentic trunk lid pop & upward crumple on rear-end impacts
+          if (cz0 < -0.9 && cy0 > 0.55 && imp.localZ < -0.25) {
+            const trunkBell = Math.sin(Math.min(1, Math.max(0, (-cz0 - 0.9) / (halfL - 0.9))) * Math.PI);
+            dyTotal += trunkBell * 0.19 * effSev * w;
+          }
+
+          // Outward wheel-arch / fender flare when front or rear end crushes inward
+          if (Math.abs(cx0) > 0.62 && Math.abs(imp.dirZ) > 0.45) {
+            dxTotal += Math.sign(cx0) * 0.11 * effSev * w;
+          }
+        }
+
+        if (dxTotal !== 0 || dyTotal !== 0 || dzTotal !== 0) {
+          anyMoved = true;
+          // Clamp total deformation so panels stay cohesive (no explosive vertex spikes!)
+          const cx = cx0 + Math.max(-0.68, Math.min(0.68, dxTotal));
+          const cy = Math.max(0.05, cy0 + Math.max(-0.32, Math.min(0.42, dyTotal)));
+          const cz = cz0 + Math.max(-0.82, Math.min(0.82, dzTotal));
+
+          dst[v3] = i0 * cx + i4 * cy + i8 * cz + i12;
+          dst[v3 + 1] = i1 * cx + i5 * cy + i9 * cz + i13;
+          dst[v3 + 2] = i2 * cx + i6 * cy + i10 * cz + i14;
+        } else {
+          dst[v3] = lx;
+          dst[v3 + 1] = ly;
+          dst[v3 + 2] = lz;
+        }
+      }
+
+      if (anyMoved) {
+        posAttr.needsUpdate = true;
+        rec.clonedGeo.computeVertexNormals();
+      }
+    }
+  }
+
+  private restorePristineGeometry(vis: TrafficCarVisual): void {
+    for (let i = 0; i < vis.deformableMeshes.length; i++) {
+      const rec = vis.deformableMeshes[i];
+      if (rec.clonedGeo) {
+        rec.mesh.geometry = rec.origGeo;
+        rec.clonedGeo.dispose();
+        rec.clonedGeo = null;
+        rec.restPos = null;
+      }
+    }
+    vis.hasDeformedClones = false;
+    vis.lastDeformSig = '';
+    vis.paintMat.roughness = 0.16;
   }
 
   private createVisual(agent: TrafficAgent): TrafficCarVisual {
@@ -596,20 +823,22 @@ export class TrafficCarRenderer {
       roughness: 0.16,
       envMapIntensity: 1.55,
     });
-    const headlightMat = new THREE.MeshStandardMaterial({
+    const headlightLMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#f4f8ff'),
       emissive: new THREE.Color('#eef5ff'),
       emissiveIntensity: this.isNight ? 4.4 : 1.15,
       roughness: 0.15,
       metalness: 0.1,
     });
-    const taillightMat = new THREE.MeshStandardMaterial({
+    const headlightRMat = headlightLMat.clone();
+    const taillightLMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#4d080c'),
       emissive: new THREE.Color('#ff141c'),
       emissiveIntensity: this.isNight ? 1.85 : 0.35,
       roughness: 0.18,
       metalness: 0.1,
     });
+    const taillightRMat = taillightLMat.clone();
     const signalLMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#5a3204'),
       emissive: new THREE.Color('#ff8c00'),
@@ -625,7 +854,15 @@ export class TrafficCarRenderer {
       metalness: 0.1,
     });
 
-    this.ownedMaterials.push(paintMat, headlightMat, taillightMat, signalLMat, signalRMat);
+    this.ownedMaterials.push(
+      paintMat,
+      headlightLMat,
+      headlightRMat,
+      taillightLMat,
+      taillightRMat,
+      signalLMat,
+      signalRMat
+    );
 
     const visual: TrafficCarVisual = {
       agentId: agent.id,
@@ -635,11 +872,16 @@ export class TrafficCarRenderer {
       modelHolder,
       shadowMesh,
       paintMat,
-      headlightMat,
-      taillightMat,
+      headlightLMat,
+      headlightRMat,
+      taillightLMat,
+      taillightRMat,
       signalLMat,
       signalRMat,
       loadedRealModel: false,
+      deformableMeshes: [],
+      lastDeformSig: '',
+      hasDeformedClones: false,
     };
 
     const proto = this.prototypes.get(agent.modelId);
@@ -672,12 +914,18 @@ export class TrafficCarRenderer {
     const headZ = agent.length * 0.485;
 
     for (const side of [-1, 1] as const) {
-      const hl = new THREE.Mesh(this.signalDotGeo, visual.headlightMat);
+      const hl = new THREE.Mesh(
+        this.signalDotGeo,
+        side > 0 ? visual.headlightLMat : visual.headlightRMat
+      );
       hl.scale.set(1.8, 1.1, 0.8);
       hl.position.set(side * agent.width * 0.34, tailY - 0.08, headZ);
       visual.modelHolder.add(hl);
 
-      const tl = new THREE.Mesh(this.signalDotGeo, visual.taillightMat);
+      const tl = new THREE.Mesh(
+        this.signalDotGeo,
+        side > 0 ? visual.taillightLMat : visual.taillightRMat
+      );
       tl.scale.set(2.0, 1.1, 0.8);
       tl.position.set(side * agent.width * 0.34, tailY, tailZ);
       visual.modelHolder.add(tl);
@@ -685,7 +933,9 @@ export class TrafficCarRenderer {
   }
 
   private attachRealModel(visual: TrafficCarVisual, proto: TrafficModelPrototype): void {
-    // Clear any temporary proxy meshes
+    // Clean up any temporary deformed clones before swapping in real model
+    this.restorePristineGeometry(visual);
+    visual.deformableMeshes.length = 0;
     visual.modelHolder.clear();
 
     // Clone scene graph while SHARING all BufferGeometries across instances!
@@ -693,15 +943,16 @@ export class TrafficCarRenderer {
     clone.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const tag = (obj.userData.trafficMatTag as TrafficMatTag | undefined) ?? 'interior';
+      const side = (obj.userData.trafficSide as 'L' | 'R' | undefined) ?? 'L';
       switch (tag) {
         case 'paint':
           obj.material = visual.paintMat;
           break;
         case 'headlight':
-          obj.material = visual.headlightMat;
+          obj.material = side === 'L' ? visual.headlightLMat : visual.headlightRMat;
           break;
         case 'taillight':
-          obj.material = visual.taillightMat;
+          obj.material = side === 'L' ? visual.taillightLMat : visual.taillightRMat;
           break;
         case 'signalL':
           obj.material = visual.signalLMat;
@@ -715,6 +966,20 @@ export class TrafficCarRenderer {
       }
       obj.castShadow = false;
       obj.receiveShadow = false;
+
+      // Register exterior body/glass/trim/lamp meshes (skip tires & alloy wheels) for on-demand 3D crash deformation!
+      if (tag !== 'tire' && tag !== 'wheel' && obj.geometry instanceof THREE.BufferGeometry) {
+        visual.deformableMeshes.push({
+          mesh: obj,
+          origGeo: obj.geometry,
+          clonedGeo: null,
+          restPos: null,
+          localToCar: new THREE.Matrix4(),
+          carToLocal: new THREE.Matrix4(),
+          carBox: new THREE.Box3(),
+          matricesReady: false,
+        });
+      }
     });
 
     // Subtle crisp corner turn-signal accent blades at exact model corners so Left/Right lane-change
@@ -742,6 +1007,7 @@ export class TrafficCarRenderer {
 
     visual.modelHolder.add(clone);
     visual.loadedRealModel = true;
+    visual.lastDeformSig = '';
   }
 
   private upgradePendingVisuals(modelId: CarModelId, proto: TrafficModelPrototype): void {
@@ -753,10 +1019,13 @@ export class TrafficCarRenderer {
   }
 
   private removeVisual(id: number, vis: TrafficCarVisual): void {
+    this.restorePristineGeometry(vis);
     this.container.remove(vis.root);
     vis.paintMat.dispose();
-    vis.headlightMat.dispose();
-    vis.taillightMat.dispose();
+    vis.headlightLMat.dispose();
+    vis.headlightRMat.dispose();
+    vis.taillightLMat.dispose();
+    vis.taillightRMat.dispose();
     vis.signalLMat.dispose();
     vis.signalRMat.dispose();
     this.visuals.delete(id);
@@ -766,9 +1035,12 @@ export class TrafficCarRenderer {
     this.disposed = true;
     this.parentScene.remove(this.container);
     for (const vis of this.visuals.values()) {
+      this.restorePristineGeometry(vis);
       vis.paintMat.dispose();
-      vis.headlightMat.dispose();
-      vis.taillightMat.dispose();
+      vis.headlightLMat.dispose();
+      vis.headlightRMat.dispose();
+      vis.taillightLMat.dispose();
+      vis.taillightRMat.dispose();
       vis.signalLMat.dispose();
       vis.signalRMat.dispose();
     }

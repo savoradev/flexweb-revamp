@@ -21,7 +21,7 @@
  * Conversion to Three.js (+Z forward, +X left, +yaw = left) happens cleanly in the adapter.
  */
 
-import { BMW_DIMS, SuspensionTuning } from './carConfig';
+import { BMW_DIMS, CarModelId, SuspensionTuning } from './carConfig';
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
@@ -227,59 +227,130 @@ interface AssistState {
   driftGrip: number;
 }
 
-// High-performance UHP street tire (Michelin Pilot Sport 4S on BMW M4 G82)
+// High-performance UHP street tire (GT Coupe & CS Coupe)
 const m4SportTire: TireSettings = {
   longitudinal: new Curve([
-    key(0, 0, 8.0),
-    key(0.15, 1.2),
-    key(1, 0.84, 0.007),
+    key(0, 0, 7.8),
+    key(0.15, 1.14),
+    key(1, 0.82, 0.007),
   ]),
   lateral: new Curve([
     key(0, 0, 19.2),
-    key(0.0667, 1.28),
-    key(0.2, 1.22),
-    key(1, 0.9),
+    key(0.0667, 1.24),
+    key(0.2, 1.18),
+    key(1, 0.88),
   ]),
-  longitudinalRelaxationLength: 0.01,
-  lateralRelaxationLength: 0.007,
-  rollingResistance: 0.012,
+  longitudinalRelaxationLength: 0.014,
+  lateralRelaxationLength: 0.008,
+  rollingResistance: 0.013,
 };
 
-// BMW S58 3.0L Twin-Turbo Straight-Six (510 PS / 650 N·m)
+// Heavy performance all-season SUV tire (V8 SUV)
+const suvPerfTire: TireSettings = {
+  longitudinal: new Curve([
+    key(0, 0, 7.2),
+    key(0.16, 1.04),
+    key(1, 0.75, 0.007),
+  ]),
+  lateral: new Curve([
+    key(0, 0, 16.2),
+    key(0.075, 1.10),
+    key(0.22, 1.04),
+    key(1, 0.80),
+  ]),
+  longitudinalRelaxationLength: 0.018,
+  lateralRelaxationLength: 0.012,
+  rollingResistance: 0.016,
+};
+
+// GT Coupe 3.0L Twin-Turbo Inline-6 (510 PS / 650 N·m — progressive midrange surge & 7,200 rpm redline)
 const s58Engine: EngineSettings = {
   maxTorque: 650,
   torqueCurve: new Curve([
-    key(0, 0.56, 1.6),
-    key(0.3, 1.0), // 2750 rpm: twin-turbo plateau begins
-    key(0.74, 1.0, -0.05), // 5500 rpm: sustained peak torque
-    key(0.95, 0.86, -0.6), // 6900 rpm: peak 510 PS
-    key(1, 0, -30), // 7200 rpm: fuel cut
+    key(0, 0.44, 1.5),
+    key(0.20, 0.76, 1.25), // 2,100 rpm: spool building naturally
+    key(0.42, 0.98, 0.35), // 3,500 rpm: full midrange pull
+    key(0.76, 1.0, -0.08), // 5,650 rpm: sustained peak torque
+    key(0.95, 0.86, -0.7), // 6,900 rpm: peak 510 PS
+    key(1, 0, -30), // 7,200 rpm: soft fuel cut
   ]),
   idleRpm: 820,
   maxRpm: 7200,
-  engineBrakeTorque: 85,
+  engineBrakeTorque: 88,
   inertia: 0.22,
 };
 
-// ZF 8HP76 8-Speed M Steptronic
+// CS Coupe 3.0L Twin-Turbo Inline-6 (460 PS / 600 N·m — crisp high-revving 7,500 rpm track pull)
+const s55Engine: EngineSettings = {
+  maxTorque: 600,
+  torqueCurve: new Curve([
+    key(0, 0.42, 1.4),
+    key(0.22, 0.74, 1.3),
+    key(0.45, 0.97, 0.3),
+    key(0.74, 1.0, -0.1),
+    key(0.94, 0.84, -0.75),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 850,
+  maxRpm: 7500,
+  engineBrakeTorque: 82,
+  inertia: 0.19,
+};
+
+// V8 SUV 4.4L Twin-Turbo V8 (530 PS / 750 N·m — massive low-end V8 torque, 6,500 rpm redline)
+const s68V8Engine: EngineSettings = {
+  maxTorque: 750,
+  torqueCurve: new Curve([
+    key(0, 0.54, 1.8),
+    key(0.18, 0.88, 0.95), // 1,850 rpm: strong V8 low-end wall of torque
+    key(0.55, 1.0, -0.05), // 3,950 rpm: broad V8 plateau
+    key(0.84, 0.90, -0.45), // 5,600 rpm: peak 530 PS
+    key(0.95, 0.76, -0.9),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 680,
+  maxRpm: 6500,
+  engineBrakeTorque: 105,
+  inertia: 0.30,
+};
+
+// 8-Speed Performance Automatic (GT Coupe AWD)
 const zf8Gearbox: GearboxSettings = {
   gearRatios: [4.714, 3.143, 2.106, 1.667, 1.285, 1.0, 0.839, 0.667],
   reverseRatio: 3.317,
   finalDriveRatio: 3.154,
-  shiftUpRpm: 6850,
-  shiftDownRpm: 2700,
+  shiftUpRpm: 6900,
+  shiftDownRpm: 2650,
+};
+
+// 7-Speed Dual-Clutch (CS Coupe RWD)
+const dct7Gearbox: GearboxSettings = {
+  gearRatios: [4.806, 2.593, 1.701, 1.277, 1.0, 0.844, 0.671],
+  reverseRatio: 4.172,
+  finalDriveRatio: 3.462,
+  shiftUpRpm: 7200,
+  shiftDownRpm: 2800,
+};
+
+// 8-Speed Heavy-Duty AWD Automatic (V8 SUV)
+const suvZf8Gearbox: GearboxSettings = {
+  gearRatios: [5.0, 3.2, 2.143, 1.72, 1.314, 1.0, 0.822, 0.64],
+  reverseRatio: 3.456,
+  finalDriveRatio: 3.154,
+  shiftUpRpm: 6200,
+  shiftDownRpm: 2200,
 };
 
 export const BMW_M4_VF_SETTINGS: VehicleSettings = {
-  mass: 1725,
-  yawInertia: 2920,
-  centerOfMass: { x: 0, y: 0.48, z: 0.06 },
-  turningCircle: 10.4,
-  turnCenter: BMW_DIMS.rearAxleZ, // -1.486 m
-  maxBrakeTorque: 4800,
+  mass: 1775,
+  yawInertia: 2980,
+  centerOfMass: { x: 0, y: 0.48, z: 0.08 },
+  turningCircle: 10.6,
+  turnCenter: BMW_DIMS.rearAxleZ,
+  maxBrakeTorque: 5000,
   maxHandbrakeTorque: 14000,
-  speedLimit: 305,
-  dragArea: 0.64,
+  speedLimit: 295,
+  dragArea: 0.68,
   engine: s58Engine,
   gearbox: zf8Gearbox,
   assists: {
@@ -289,7 +360,7 @@ export const BMW_M4_VF_SETTINGS: VehicleSettings = {
     brakes: 1,
   },
   frontAxle: {
-    position: BMW_DIMS.frontAxleZ, // +1.371 m
+    position: BMW_DIMS.frontAxleZ,
     trackWidth: BMW_DIMS.frontTrackHalf * 2,
     mountHeight: 0.67,
     wheelRadius: BMW_DIMS.frontWheelRadius,
@@ -298,14 +369,15 @@ export const BMW_M4_VF_SETTINGS: VehicleSettings = {
     springRate: 36000,
     damperRate: 3200,
     antiRollRate: 14000,
-    driveShare: 0,
-    limitedSlip: 0,
+    // Performance rear-biased AWD (32% front / 68% rear) for authentic 3.5s 0-100 launch bite & progressive pull!
+    driveShare: 0.32,
+    limitedSlip: 0.35,
     brakeShare: 1.0,
     handbrakeShare: 0,
     tire: m4SportTire,
   },
   rearAxle: {
-    position: BMW_DIMS.rearAxleZ, // -1.486 m
+    position: BMW_DIMS.rearAxleZ,
     trackWidth: BMW_DIMS.rearTrackHalf * 2,
     mountHeight: 0.67,
     wheelRadius: BMW_DIMS.rearWheelRadius,
@@ -314,13 +386,91 @@ export const BMW_M4_VF_SETTINGS: VehicleSettings = {
     springRate: 38000,
     damperRate: 3400,
     antiRollRate: 11000,
-    driveShare: 1,
-    limitedSlip: 0.55,
-    brakeShare: 0.55,
+    driveShare: 0.68,
+    limitedSlip: 0.65,
+    brakeShare: 0.56,
     handbrakeShare: 1.0,
     tire: m4SportTire,
   },
 };
+
+const csTrackTire: TireSettings = {
+  ...m4SportTire,
+  longitudinal: new Curve([
+    key(0, 0, 8.2),
+    key(0.15, 1.24),
+    key(1, 0.86, 0.007),
+  ]),
+};
+
+export const CS_COUPE_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 1585,
+  yawInertia: 2680,
+  centerOfMass: { x: 0, y: 0.46, z: 0.04 },
+  turningCircle: 10.2,
+  speedLimit: 282,
+  dragArea: 0.66,
+  engine: s55Engine,
+  gearbox: dct7Gearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    // Classic 100% RWD track coupe
+    driveShare: 0,
+    limitedSlip: 0,
+    tire: csTrackTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    driveShare: 1.0,
+    limitedSlip: 0.72,
+    tire: csTrackTire,
+  },
+};
+
+export const V8_SUV_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 2490,
+  yawInertia: 4480,
+  centerOfMass: { x: 0, y: 0.72, z: 0.12 },
+  turningCircle: 12.1,
+  maxBrakeTorque: 6200,
+  maxHandbrakeTorque: 16500,
+  speedLimit: 252,
+  dragArea: 0.98,
+  engine: s68V8Engine,
+  gearbox: suvZf8Gearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    wheelRadius: 0.405,
+    wheelMass: 30,
+    suspensionTravel: 0.42,
+    springRate: 46000,
+    damperRate: 4200,
+    antiRollRate: 16000,
+    driveShare: 0.44,
+    limitedSlip: 0.4,
+    tire: suvPerfTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    wheelRadius: 0.405,
+    wheelMass: 31,
+    suspensionTravel: 0.42,
+    springRate: 48000,
+    damperRate: 4400,
+    antiRollRate: 14500,
+    driveShare: 0.56,
+    limitedSlip: 0.55,
+    tire: suvPerfTire,
+  },
+};
+
+export function getVehicleVFSettings(modelId: CarModelId): VehicleSettings {
+  if (modelId === 'bmw-x7-m60i') return V8_SUV_VF_SETTINGS;
+  if (modelId === 'bmw-m4-f82') return CS_COUPE_VF_SETTINGS;
+  return BMW_M4_VF_SETTINGS;
+}
 
 // ============================================================================
 // Constants from Vehicle Fundamentals chapters
@@ -600,6 +750,15 @@ class VFWheel {
     let longitudinalTarget = tire.longitudinal.evaluate(gripSlip);
     let lateralTarget = tire.lateral.evaluate(slipAngle / (0.5 * Math.PI));
 
+    // Timestep-independent rolling traction: a non-spinning rolling tire develops full requested
+    // wheel torque up to its friction-circle peak at ALL speeds (0..300 km/h), preventing artificial
+    // high-speed torque starvation from tiny (driveTorque/inertia * dt / v) slip ratios!
+    if (this.isRolling && !this.isAntiLockActive && this.load > 10) {
+      const wheelTorqueReq = Math.max(Math.abs(this.driveTorque), this.brakeTorque);
+      const demandGrip = wheelTorqueReq / (this.radius * this.load);
+      longitudinalTarget = Math.min(this.longitudinalPeakGrip, Math.max(longitudinalTarget, demandGrip));
+    }
+
     if (!isHolding && (isLocked || this.isSpinning)) {
       const longitudinalSlip =
         this.isSpinning && forwardSpeed > 0
@@ -617,17 +776,22 @@ class VFWheel {
       }
     }
 
-    longitudinalTarget *= Math.sign(this.slipRatio);
+    const longSign =
+      this.slipRatio !== 0
+        ? Math.sign(this.slipRatio)
+        : Math.abs(this.driveTorque) > 1
+          ? Math.sign(this.driveTorque)
+          : -Math.sign(this.forwardSpeed);
+    longitudinalTarget *= longSign;
     lateralTarget *= -Math.sign(this.sideSpeed);
     if (isHolding) longitudinalTarget = -Math.sign(this.forwardSpeed);
     longitudinalTarget *= this.surfaceGrip;
     lateralTarget *= this.surfaceGrip;
 
-    this.longitudinalGrip = lerp(
-      this.longitudinalGrip,
-      longitudinalTarget,
-      (Math.abs(slipSpeed) * dt) / tire.longitudinalRelaxationLength
-    );
+    const longAlpha = this.isRolling
+      ? clamp01(1 - Math.exp(-38 * dt))
+      : clamp01((Math.abs(slipSpeed) * dt) / tire.longitudinalRelaxationLength);
+    this.longitudinalGrip = lerp(this.longitudinalGrip, longitudinalTarget, longAlpha);
     this.lateralGrip = lerp(
       this.lateralGrip,
       lateralTarget,
@@ -1101,6 +1265,8 @@ class VFCombustionDrive {
   rpm: number;
   isAtLimiter = false;
   shiftTimer = 0;
+  shiftCutTimer = 0;
+  throttleResponse = 0;
   didUpshift = false;
   didDownshift = false;
 
@@ -1115,6 +1281,8 @@ class VFCombustionDrive {
     this.rpm = this.engine.idleRpm;
     this.isAtLimiter = false;
     this.shiftTimer = 0;
+    this.shiftCutTimer = 0;
+    this.throttleResponse = 0;
     this.didUpshift = false;
     this.didDownshift = false;
   }
@@ -1130,7 +1298,7 @@ class VFCombustionDrive {
   }
 
   launchRpm(): number {
-    return lerp(this.engine.idleRpm, this.engine.maxRpm, this.engine.torqueCurve.peakTime());
+    return lerp(this.engine.idleRpm, this.engine.maxRpm, Math.min(0.36, this.engine.torqueCurve.peakTime() * 0.72));
   }
 
   private selectDirection(travelSpeed: number, throttle: number): void {
@@ -1148,6 +1316,7 @@ class VFCombustionDrive {
     dt: number
   ): void {
     this.shiftTimer = Math.max(0, this.shiftTimer - dt);
+    this.shiftCutTimer = Math.max(0, this.shiftCutTimer - dt);
     if (this.shiftTimer > 0 || this.gear < 0) return;
 
     const roadRpm = Math.abs(drivenRollingSpeed * this.gearRatio()) * RAD_PER_SEC_TO_RPM;
@@ -1164,11 +1333,14 @@ class VFCombustionDrive {
       (roadRpm > Math.min(g.shiftUpRpm, maxRpm) || isHeldByLimiter)
     ) {
       this.gear++;
-      this.shiftTimer = SHIFT_DELAY;
+      this.shiftTimer = 0.24;
+      // Realistic crisp DCT / ZF8 torque interruption on upshift (~115 ms) so every gear shift feels alive!
+      this.shiftCutTimer = 0.115;
       this.didUpshift = true;
     } else if (roadRpm < g.shiftDownRpm && this.gear > 1) {
       this.gear--;
-      this.shiftTimer = SHIFT_DELAY;
+      this.shiftTimer = 0.22;
+      this.shiftCutTimer = 0.06;
       this.didDownshift = true;
     }
   }
@@ -1192,30 +1364,54 @@ class VFCombustionDrive {
     const ratio = this.gearRatio();
     const gearboxRpm = drivenWheelSpeed * ratio * RAD_PER_SEC_TO_RPM;
     const gearboxSpeed = Math.abs(gearboxRpm);
-    const throttle = clamp01(inputThrottle * Math.sign(ratio));
+    const rawThrottle = clamp01(inputThrottle * Math.sign(ratio));
+
+    // Smooth engine intake/throttle spool response (eliminates instant step-function electric feel on launch!)
+    const respRate = rawThrottle > this.throttleResponse ? 7.8 : 15.0;
+    this.throttleResponse = moveTowards(this.throttleResponse, rawThrottle, respRate * dt);
+    const throttle = this.throttleResponse;
+
     const { idleRpm, maxRpm } = this.engine;
     const clutchReleaseRpm = idleRpm * CLUTCH_RELEASE_FACTOR;
 
     this.rpm = clamp(this.rpm, idleRpm, maxRpm);
     this.isAtLimiter = false;
+
     let throttleTorque =
       this.engine.torqueCurve.evaluate(inverseLerp(idleRpm, maxRpm, this.rpm)) *
       this.engine.maxTorque *
       throttle;
-    const clutch = clamp01(throttle / CLUTCH_CLOSED_THROTTLE);
+
+    // Brief realistic torque cut during gear shift (smooth drop & crisp re-engagement)
+    const isShiftCut = this.shiftCutTimer > 0;
+    if (isShiftCut) {
+      throttleTorque *= 0.12;
+    }
+
+    const clutch = clamp01(rawThrottle / CLUTCH_CLOSED_THROTTLE);
     const engineBrake =
       this.engine.engineBrakeTorque *
+      (1 - throttle) *
       inverseLerp(clutchReleaseRpm, maxRpm * FULL_ENGINE_BRAKE_SHARE, gearboxSpeed) *
       Math.sign(gearboxRpm);
 
-    if (throttle > 0 && clutch >= 1) {
+    if (rawThrottle > 0 && clutch >= 1) {
       const wheelRpm = Math.abs(drivenTurningSpeed * ratio * RAD_PER_SEC_TO_RPM);
-      this.rpm = Math.max(wheelRpm, this.launchRpm());
+      if (isShiftCut) {
+        // Match engine RPM swiftly down/up to the new gear's road RPM during the shift cut
+        this.rpm = moveTowards(this.rpm, Math.max(wheelRpm, idleRpm), 14500 * dt);
+      } else {
+        // Smooth progressive torque-converter / launch clutch flare (no 1-frame teleport to 2734 RPM!)
+        const targetLaunchRpm = lerp(idleRpm + 380, this.launchRpm(), throttle);
+        const targetRpm = Math.max(wheelRpm, targetLaunchRpm);
+        const rpmRate = targetRpm > this.rpm ? 5800 : 8800;
+        this.rpm = moveTowards(this.rpm, targetRpm, rpmRate * dt);
+      }
       this.isAtLimiter = wheelRpm > maxRpm - LIMITER_BAND;
       if (this.isAtLimiter) {
         throttleTorque *= inverseLerp(maxRpm, maxRpm - LIMITER_BAND, wheelRpm);
       }
-    } else if (throttle > 0) {
+    } else if (rawThrottle > 0) {
       this.rpm += throttleTorque * REV_UP_RATE * dt;
       this.rpm = moveTowards(
         this.rpm,
@@ -1229,7 +1425,16 @@ class VFCombustionDrive {
     }
 
     this.rpm = clamp(this.rpm, idleRpm, maxRpm);
-    return (throttleTorque * clutch - engineBrake) * ratio;
+
+    // Progressive launch clutch slip torque modulation at very low road speed so takeoff feels organic
+    const launchSlipBlend =
+      Math.abs(this.gear) === 1 && Math.abs(travelSpeed) < 3.5
+        ? lerp(0.58, 1.0, inverseLerp(0, 3.2, Math.abs(travelSpeed)))
+        : 1.0;
+
+    // Authentic ~13% gearbox/differential/driveline mechanical efficiency loss (flywheel -> wheels)
+    const drivetrainEfficiency = 0.87;
+    return (throttleTorque * clutch * launchSlipBlend * drivetrainEfficiency - engineBrake) * ratio;
   }
 }
 
@@ -1626,7 +1831,7 @@ export class VehicleFundamentalsSim {
       steer: vfSteerRaw,
     };
 
-    const substeps = Math.max(1, Math.min(4, Math.ceil(dt * 60)));
+    const substeps = Math.max(2, Math.min(8, Math.ceil(dt * 120)));
     const h = dt / substeps;
 
     this.drive.didUpshift = false;

@@ -38,6 +38,12 @@ import { ExternalObstacle, SmartTrafficManager } from './trafficAI';
 import { TrafficCarRenderer } from './trafficRenderer';
 import { GpuRainSystem } from './rainSystem';
 import {
+  computeChaseCameraRig,
+  computeHighSpeedRoadShake,
+  computeOnboardSpeedFov,
+  computeRealTimeFrameDt,
+} from './speedSense';
+import {
   BreakGroupEvent,
   CrashTelemetry,
   DrivingControls,
@@ -485,7 +491,7 @@ export class BMWSceneController {
     this.scene.add(this.rainSystem.mesh);
     this.crashAudio = new CrashAudioEngine();
     this.crashAudio.setEngineProfile(initialState.carModel === 'bmw-x7-m60i' ? 'v8' : 'i6');
-    this.physics.setVehicleClass(initialState.carModel === 'bmw-x7-m60i');
+    this.physics.setVehicleModel(initialState.carModel);
 
     // Build real physical vehicle lighting rig (Headlight SpotLights + Vivid Red Taillight PointLight & lens coronas)
     const makeCoronaTexture = (inner: string, mid: string, outer: string): THREE.CanvasTexture => {
@@ -776,7 +782,7 @@ export class BMWSceneController {
       } else {
         phys.enableWorldObstacles = true;
       }
-      phys.setVehicleClass(modelId === 'bmw-x7-m60i');
+      phys.setVehicleModel(modelId);
       const skin = new JBeamGpuSkinningState(phys.nodes.length, phys.getNodeRestPositions());
 
       const rig = await loadAdaptedGltfBMW(spec.modelUrl, mats, this.maxAniso, spec.variant);
@@ -896,7 +902,7 @@ export class BMWSceneController {
     this.state.caliper = target.caliperId;
 
     this.crashAudio.setEngineProfile(target.modelId === 'bmw-x7-m60i' ? 'v8' : 'i6');
-    this.physics.setVehicleClass(target.modelId === 'bmw-x7-m60i');
+    this.physics.setVehicleModel(target.modelId);
     this.crashEffects.setPaintTint(getPaintFinish(target.paintId).hex);
     this.materials.applyLightMode(this.state.lightMode);
     this.updateVehicleLighting();
@@ -1173,7 +1179,7 @@ export class BMWSceneController {
       activeFleet.modelId = id;
     }
     this.crashAudio.setEngineProfile(id === 'bmw-x7-m60i' ? 'v8' : 'i6');
-    this.physics.setVehicleClass(id === 'bmw-x7-m60i');
+    this.physics.setVehicleModel(id);
 
     entry.deformer.reset();
     entry.rigidAnchors.reset();
@@ -1968,19 +1974,43 @@ export class BMWSceneController {
 
   private applyCameraShakeOffset(): void {
     this.clearCameraShakeOffset();
+    if (this.isSoftwareGl) return;
+
+    // 1. High-energy crash impact camera shake
     const intensity = Math.max(
       this.physics.impactShakeIntensity,
       this.isCarToCarMode(this.physics.impactType) ? this.opponentPhysics.impactShakeIntensity : 0
     );
-    if (intensity <= 0.01 || this.physics.phase !== 'impact' || this.isSoftwareGl) return;
-    const t = performance.now() * 0.065;
-    const amp = Math.min(0.11, intensity * 0.095);
-    this.lastShakeOffset.set(
-      Math.sin(t * 1.9) * amp * 0.65,
-      Math.cos(t * 2.7) * amp,
-      Math.sin(t * 2.3) * amp * 0.45
-    );
-    this.camera.position.add(this.lastShakeOffset);
+    if (intensity > 0.01 && this.physics.phase === 'impact') {
+      const t = performance.now() * 0.065;
+      const amp = Math.min(0.11, intensity * 0.095);
+      this.lastShakeOffset.set(
+        Math.sin(t * 1.9) * amp * 0.65,
+        Math.cos(t * 2.7) * amp,
+        Math.sin(t * 2.3) * amp * 0.45
+      );
+      this.camera.position.add(this.lastShakeOffset);
+      return;
+    }
+
+    // 2. Subtle visceral road-surface micro-rumble during high-speed driving (> 65 km/h)
+    if (
+      this.physics.phase === 'driving' &&
+      (this.state.camera === 'chase' ||
+        this.state.camera === 'cockpit' ||
+        this.state.camera === 'hood')
+    ) {
+      const speedKmh = Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6;
+      const shake = computeHighSpeedRoadShake(
+        speedKmh,
+        performance.now() * 0.001,
+        this.getEffectiveSlowMoScale()
+      );
+      if (shake.x !== 0 || shake.y !== 0 || shake.z !== 0) {
+        this.lastShakeOffset.set(shake.x, shake.y, shake.z);
+        this.camera.position.add(this.lastShakeOffset);
+      }
+    }
   }
 
   private applyDoorPose(angle: number): void {
@@ -2038,7 +2068,12 @@ export class BMWSceneController {
       this.camera.position.lerp(_targetCamPos, lerpAlpha);
       this.controls.target.lerp(_targetLookAt, lerpAlpha);
     }
-    const desiredFov = this.computeResponsiveFov(mode === 'cockpit' ? 56 : 50, this.camera.aspect);
+    const onboardSpeedKmh =
+      this.physics.phase === 'driving'
+        ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
+        : Math.abs(this.physics.carForwardSpeedMs) * 3.6;
+    const baseOnboardFov = computeOnboardSpeedFov(mode, onboardSpeedKmh);
+    const desiredFov = this.computeResponsiveFov(baseOnboardFov, this.camera.aspect);
     this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, desiredFov, lerpAlpha);
     this.camera.updateProjectionMatrix();
     this.controls.update();
@@ -2051,13 +2086,24 @@ export class BMWSceneController {
     const wallZ = GRID_MAP_SPEC.wallFrontZ;
     const type = this.physics.impactType;
 
-    // Interactive BeamNG Chase Follow Camera (works smoothly in BOTH Idle parked AND Free-Drive!)
-    if (this.physics.phase === 'idle' || this.physics.phase === 'driving') {
+    // Interactive BeamNG Chase Follow Camera:
+    // Active in Idle, Free-Drive, AND open-world Highway/City/Free-Drive impacts so hitting traffic
+    // NEVER yanks the camera away to the Grid Map's wallZ (102.397 m)!
+    const stayInChaseCamera =
+      this.physics.phase === 'idle' ||
+      this.physics.phase === 'driving' ||
+      this.mapMode === 'highway' ||
+      this.mapMode === 'city' ||
+      this.physics.isFreeDriveActive;
+    if (stayInChaseCamera) {
       const p = this.physics.livePose;
       const fwdLen = Math.hypot(p.fx, p.fz) || 1;
       const hx = p.fx / fwdLen;
       const hz = p.fz / fwdLen;
-      const vMag = this.physics.phase === 'driving' ? Math.hypot(this.physics.driveVx, this.physics.driveVz) : 0;
+      const vMag =
+        this.physics.phase === 'driving'
+          ? Math.hypot(this.physics.driveVx, this.physics.driveVz)
+          : Math.abs(this.physics.carForwardSpeedMs);
       const speedKmh = vMag * 3.6;
 
       // Blend car heading with actual velocity direction when moving forward -> frames drifts dynamically like BeamNG!
@@ -2081,16 +2127,22 @@ export class BMWSceneController {
       const cdx = this.chaseDirX / cLen;
       const cdz = this.chaseDirZ / cLen;
 
-      const speedFrac = THREE.MathUtils.clamp(speedKmh / 280, 0, 1);
-      const accelPull =
+      const rig = computeChaseCameraRig(
+        speedKmh,
+        this.physics.driveLongG,
         this.physics.phase === 'driving'
-          ? THREE.MathUtils.clamp(this.physics.driveLongG * 0.42, -0.35, 0.55)
-          : 0;
-      const distBack = THREE.MathUtils.lerp(7.1, 8.2, speedFrac) + accelPull;
-      const camH = THREE.MathUtils.lerp(2.45, 2.75, speedFrac);
+      );
 
-      _targetCamPos.set(cx - cdx * distBack, Math.max(1.9, cy + camH - 0.65), cz - cdz * distBack);
-      _targetLookAt.set(cx + hx * 2.6, Math.max(0.18, cy - 0.40), cz + hz * 2.6);
+      _targetCamPos.set(
+        cx - cdx * rig.distBack,
+        Math.max(1.52, cy + rig.camH - 0.65),
+        cz - cdz * rig.distBack
+      );
+      _targetLookAt.set(
+        cx + hx * rig.lookAheadZ,
+        Math.max(0.32, cy + rig.lookAtYOffset),
+        cz + hz * rig.lookAheadZ
+      );
 
       if (lerpAlpha >= 0.99) {
         this.camera.position.copy(_targetCamPos);
@@ -2099,8 +2151,7 @@ export class BMWSceneController {
         this.camera.position.lerp(_targetCamPos, lerpAlpha);
         this.controls.target.lerp(_targetLookAt, lerpAlpha);
       }
-      const speedFov = THREE.MathUtils.lerp(45, 58, speedFrac);
-      const desiredFov = this.computeResponsiveFov(speedFov, this.camera.aspect);
+      const desiredFov = this.computeResponsiveFov(rig.fov, this.camera.aspect);
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, desiredFov, lerpAlpha);
       this.camera.updateProjectionMatrix();
       this.controls.update();
@@ -2672,13 +2723,21 @@ export class BMWSceneController {
       const hit = this.trafficManager.step(trafficDt, playerObs, this.trafficExtraObstacles);
       if (hit && this.trafficCollisionCooldown <= 0) {
         this.trafficCollisionCooldown = 0.28;
-        // Knock the struck traffic car into a realistic post-crash slide with hazard flashers
+        // Knock the struck traffic car into a realistic post-crash slide with progressive 3D crumpling & hazard flashers
         this.trafficManager.applyCollisionImpact(
           hit.agent,
           -hit.normalX * hit.relSpeedMs * 0.55 + playerObs.vx * 0.35,
           -hit.normalZ * hit.relSpeedMs * 0.55 + playerObs.vz * 0.35,
-          (playerObs.x >= hit.agent.x ? -1 : 1) * Math.min(2.6, hit.relSpeedMs * 0.08)
+          (playerObs.x >= hit.agent.x ? -1 : 1) * Math.min(2.6, hit.relSpeedMs * 0.08),
+          hit.contactX,
+          hit.contactZ,
+          hit.normalX,
+          hit.normalZ,
+          hit.relSpeedMs
         );
+        // Push traffic car gently out of overlap so deformed meshes don't clip through each other
+        hit.agent.x -= hit.normalX * 0.14;
+        hit.agent.z -= hit.normalZ * 0.14;
         // Trigger realistic soft-body JBeam deformation, sparks & crash sound on the player's car!
         this.physics.triggerTrafficCollision(
           hit.normalX,
@@ -3078,8 +3137,8 @@ export class BMWSceneController {
         return;
       }
       const rawFrameMs = this.lastTickMs > 0 ? now - this.lastTickMs : 16.6;
-      // Cap sim dt at 25ms to prevent physics substep "spiral of death" when screen-recording drops a frame
-      const dt = Math.min(0.025, Math.max(0.001, rawFrameMs / 1000));
+      // Preserve true 1:1 real-time driving speed even at 15–35 FPS (prevents silent slow-motion!)
+      const dt = computeRealTimeFrameDt(rawFrameMs, this.physics.phase === 'impact');
       this.lastTickMs = now;
 
       if (!this.isSoftwareGl && rawFrameMs > 2 && rawFrameMs < 120) {

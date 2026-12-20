@@ -756,23 +756,23 @@ export const CAMERA_PRESETS: CameraPreset[] = [
   {
     id: 'chase',
     label: 'Chase Follow',
-    position: [0.0, 2.45, -7.1],
-    target: [0.0, 0.25, 2.6],
-    fov: 45,
+    position: [0.0, 2.02, -5.55],
+    target: [0.0, 0.71, 4.4],
+    fov: 55,
   },
   {
     id: 'cockpit',
     label: 'Cockpit',
     position: [0.34, 1.06, -0.34],
     target: [0.24, 0.86, 2.8],
-    fov: 56,
+    fov: 58,
   },
   {
     id: 'hood',
     label: 'Hood',
     position: [0.0, 1.38, 0.35],
     target: [0.0, 0.72, 6.2],
-    fov: 50,
+    fov: 54,
   },
   {
     id: 'wall-side',

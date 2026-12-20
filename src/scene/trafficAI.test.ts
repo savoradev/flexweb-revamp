@@ -10,6 +10,14 @@ import {
   computeRecycledChunkZ,
   testHighwayBarrierContact,
 } from './highwayLayout';
+import { SoftBodyCarPhysics } from './softBodyPhysics';
+import type { CarModelId } from './carConfig';
+import {
+  computeChaseCameraRig,
+  computeHighSpeedRoadShake,
+  computeOnboardSpeedFov,
+  computeRealTimeFrameDt,
+} from './speedSense';
 
 const FAR_PLAYER: ExternalObstacle = {
   x: -7.25,
@@ -198,3 +206,164 @@ test('Endless highway chunks recycle seamlessly past 25,000 meters with zero gap
   const clearRoad = testHighwayBarrierContact(HIGHWAY_SPEC.spawnX, 0.5, HIGHWAY_SPEC.spawnX);
   assert.equal(clearRoad, null);
 });
+
+test('Traffic cars record progressive local-space 3D impact deformation, lamp breakage, and reset cleanly on recycle', () => {
+  const mgr = new SmartTrafficManager('highway', 0, 77);
+  const victim = mgr.spawnAgent({ corridorIndex: 0, laneIndex: 1, z: 160, speed: 25 });
+  assert.equal(victim.impacts.length, 0);
+  assert.equal(victim.brokenTaillightL, false);
+
+  // Rear-left corner impact from player moving faster in +Z
+  mgr.applyCollisionImpact(
+    victim,
+    0.8,
+    12.0,
+    -1.2,
+    victim.x + 0.65,
+    victim.z - victim.length * 0.48,
+    -0.15,
+    -0.98,
+    24.0
+  );
+
+  assert.equal(victim.crashed, true);
+  assert.equal(victim.hazardsOn, true);
+  assert.equal(victim.impacts.length, 1);
+  assert.ok(victim.impacts[0].localZ < -1.0, 'Impact zone must map to rear of traffic car');
+  assert.ok(victim.impacts[0].progress < 0.5, 'Deformation must start progressively, not snap to 1.0');
+  assert.ok(victim.impacts[0].severity > 0.7, 'Hard rear impact must record strong severity');
+  assert.equal(victim.brokenTaillightL, true, 'Rear-left impact must break rear-left taillight');
+
+  // Step 0.25s -> progressive deformation completes smoothly to 1.0
+  for (let i = 0; i < 15; i++) {
+    mgr.step(1 / 60, { x: -12, z: 120, vx: 0, vz: 0, length: 4.8, width: 1.9 });
+  }
+  assert.equal(victim.impacts[0].progress, 1, 'Progressive deformation must smoothly reach 1.0');
+});
+
+test('Highway traffic collision past z=102.4m preserves full player car body position with zero NaN and visible crumpling', () => {
+  const sim = new SoftBodyCarPhysics();
+  sim.setHighwayMapMode(true);
+  sim.reset();
+  // Drive player far past old Grid Map wallFrontZ (102.397 m)
+  sim.spawnAt(HIGHWAY_SPEC.spawnX, 260, 0);
+  sim.setDrivingControls({ throttle: 1, brake: 0, handbrake: false, steer: 0 });
+  for (let i = 0; i < 60; i++) {
+    sim.step(1 / 60);
+  }
+  const zBeforeHit = sim.cabinCenterZ;
+  assert.ok(zBeforeHit > 260, `Expected player past 260m, got ${zBeforeHit}`);
+
+  // Simulate hitting a traffic car straight ahead
+  sim.triggerTrafficCollision(0, -1, 26, sim.cabinCenterX, zBeforeHit + 2.3);
+  for (let i = 0; i < 30; i++) {
+    sim.step(1 / 60);
+  }
+
+  // Every single body node must remain finite and stay near zBeforeHit (NEVER clamped back to 102.4 m!)
+  let maxDamage = 0;
+  for (const n of sim.nodes) {
+    assert.ok(Number.isFinite(n.x) && Number.isFinite(n.y) && Number.isFinite(n.z), 'All nodes must remain finite');
+    assert.ok(n.z > 240, `Node Z must stay near collision site (>240m), got ${n.z}`);
+    if (n.damage > maxDamage) maxDamage = n.damage;
+  }
+  assert.ok(maxDamage > 0.25, `Expected visible front structural damage, got ${maxDamage}`);
+});
+
+test('All 3 vehicles deliver realistic smooth launch RPM ramp and authentic 0-100 & 0-200 km/h curves', () => {
+  const results: Record<CarModelId, { t100: number; t200: number; firstFrameRpm: number }> = {
+    'bmw-m4-gltf': { t100: -1, t200: -1, firstFrameRpm: 0 },
+    'bmw-m4-f82': { t100: -1, t200: -1, firstFrameRpm: 0 },
+    'bmw-x7-m60i': { t100: -1, t200: -1, firstFrameRpm: 0 },
+  };
+
+  for (const model of ['bmw-m4-gltf', 'bmw-m4-f82', 'bmw-x7-m60i'] as CarModelId[]) {
+    const sim = new SoftBodyCarPhysics();
+    sim.setHighwayMapMode(true);
+    sim.setVehicleModel(model);
+    sim.reset();
+    sim.setDrivingControls({ throttle: 1, brake: 0, handbrake: false, steer: 0 });
+    const dt = 1 / 60;
+    for (let i = 0; i <= 1200; i++) {
+      sim.step(dt);
+      const t = i * dt;
+      const kmh = sim.carForwardSpeedMs * 3.6;
+      if (i === 0) results[model].firstFrameRpm = sim.driveRpm;
+      if (results[model].t100 < 0 && kmh >= 100) results[model].t100 = t;
+      if (results[model].t200 < 0 && kmh >= 200) results[model].t200 = t;
+    }
+  }
+
+  // Smooth clutch RPM spool (never snaps from 820 -> 2700+ RPM on frame 1!)
+  assert.ok(results['bmw-m4-gltf'].firstFrameRpm < 1400, 'Launch RPM must spool smoothly from idle');
+
+  // Authentic real-world 0-100 km/h & 0-200 km/h acceleration bands
+  assert.ok(results['bmw-m4-gltf'].t100 >= 3.1 && results['bmw-m4-gltf'].t100 <= 3.8, `GT Coupe 0-100=${results['bmw-m4-gltf'].t100}`);
+  assert.ok(results['bmw-m4-gltf'].t200 >= 9.5 && results['bmw-m4-gltf'].t200 <= 12.5, `GT Coupe 0-200=${results['bmw-m4-gltf'].t200}`);
+
+  assert.ok(results['bmw-m4-f82'].t100 >= 3.6 && results['bmw-m4-f82'].t100 <= 4.4, `CS Coupe 0-100=${results['bmw-m4-f82'].t100}`);
+  assert.ok(results['bmw-x7-m60i'].t100 >= 4.2 && results['bmw-x7-m60i'].t100 <= 5.0, `V8 SUV 0-100=${results['bmw-x7-m60i'].t100}`);
+  assert.ok(
+    results['bmw-x7-m60i'].t200 > results['bmw-m4-gltf'].t200 + 3.0,
+    'Heavy V8 SUV must be noticeably slower to 200 km/h than GT Coupe'
+  );
+});
+
+test('Real-time driving dt keeps 1:1 physical distance at 20, 30, and 60 FPS with zero silent slow-motion', () => {
+  const distances: number[] = [];
+  for (const fps of [20, 30, 60]) {
+    const sim = new SoftBodyCarPhysics();
+    sim.setHighwayMapMode(true);
+    sim.setVehicleModel('bmw-m4-gltf');
+    sim.reset();
+    sim.setDrivingControls({ throttle: 1, brake: 0, handbrake: false, steer: 0 });
+    const frameMs = 1000 / fps;
+    const totalFrames = fps * 5; // 5 real wall-clock seconds
+    for (let i = 0; i < totalFrames; i++) {
+      const dt = computeRealTimeFrameDt(frameMs, false);
+      sim.step(dt);
+    }
+    distances.push(sim.cabinCenterZ);
+  }
+  // 20 FPS and 60 FPS must travel virtually the exact same real distance in 5 real seconds (within 3%)
+  const ratio20vs60 = distances[0] / distances[2];
+  const ratio30vs60 = distances[1] / distances[2];
+  assert.ok(
+    ratio20vs60 > 0.96 && ratio20vs60 < 1.04,
+    `20 FPS must match 60 FPS real-world distance (20fps=${distances[0].toFixed(1)}m vs 60fps=${distances[2].toFixed(1)}m)`
+  );
+  assert.ok(
+    ratio30vs60 > 0.97 && ratio30vs60 < 1.03,
+    `30 FPS must match 60 FPS real-world distance (30fps=${distances[1].toFixed(1)}m vs 60fps=${distances[2].toFixed(1)}m)`
+  );
+});
+
+test('Dynamic racing chase/onboard FOV, road micro-rumble, and highway traffic speeds deliver authentic sense of speed', () => {
+  const idle = computeChaseCameraRig(0, 0, true);
+  const cruise100 = computeChaseCameraRig(100, 0.25, true);
+  const fast240 = computeChaseCameraRig(240, 0.45, true);
+
+  // Tight, wide racing chase camera opening dramatically with speed
+  assert.ok(idle.fov >= 54 && idle.fov <= 56);
+  assert.ok(cruise100.fov > idle.fov + 9, `100 km/h FOV must noticeably open (${cruise100.fov.toFixed(1)}°)`);
+  assert.ok(fast240.fov > cruise100.fov + 8 && fast240.fov <= 81, `240 km/h FOV must feel blazing (${fast240.fov.toFixed(1)}°)`);
+  assert.ok(fast240.camH < idle.camH, 'Chase camera should drop closer to tarmac at high speed');
+  assert.ok(
+    computeOnboardSpeedFov('cockpit', 220) > computeOnboardSpeedFov('cockpit', 0) + 10,
+    'Cockpit FOV must dynamically expand with speed'
+  );
+
+  // Road micro-shake is dead-still below 65 km/h and rises smoothly at highway speeds
+  const lowShake = computeHighSpeedRoadShake(40, 1.5, 1.0);
+  assert.equal(lowShake.x, 0);
+  assert.equal(lowShake.y, 0);
+  const hiShake = computeHighSpeedRoadShake(220, 1.5, 1.0);
+  assert.ok(Math.hypot(hiShake.x, hiShake.y) > 0.004, 'High-speed driving should have subtle chassis road rumble');
+
+  // Outer 3 highway lanes cruise below 100 km/h (27.78 m/s) so player driving 100 km/h visibly overtakes traffic
+  assert.ok(HIGHWAY_SPEC.northboundSpeedMs[1] * 3.6 < 100, 'Mid-fast lane must cruise below 100 km/h');
+  assert.ok(HIGHWAY_SPEC.northboundSpeedMs[2] * 3.6 < 86, 'Mid-slow lane must cruise around ~82 km/h');
+  assert.ok(HIGHWAY_SPEC.northboundSpeedMs[3] * 3.6 < 74, 'Outer slow lane must cruise around ~70 km/h');
+});
+
+

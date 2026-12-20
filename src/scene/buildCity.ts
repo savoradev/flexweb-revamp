@@ -470,9 +470,9 @@ export function buildCityMap(
 
   // 1. Continuous City Asphalt Ground Plane (760m × 760m covering the expanded 600m downtown)
   const groundSize = 760;
-  atlas.asphaltMap.repeat.set(groundSize / 11, groundSize / 11);
-  atlas.asphaltRoughness.repeat.set(groundSize / 11, groundSize / 11);
-  atlas.asphaltBump.repeat.set(groundSize / 11, groundSize / 11);
+  atlas.asphaltMap.repeat.set(groundSize / 5.2, groundSize / 5.2);
+  atlas.asphaltRoughness.repeat.set(groundSize / 5.2, groundSize / 5.2);
+  atlas.asphaltBump.repeat.set(groundSize / 5.2, groundSize / 5.2);
 
   const asphaltGeo = new THREE.PlaneGeometry(groundSize, groundSize);
   asphaltGeo.rotateX(-Math.PI / 2);

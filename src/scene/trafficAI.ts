@@ -116,6 +116,26 @@ export interface TrafficAgent {
   crashed: boolean;
   crashTimer: number;
   spinRate: number;
+  /** Progressive 3D crash deformation zones in car-local space (+X left, +Y up, +Z front) */
+  impacts: TrafficImpactZone[];
+  damageLevel: number;
+  brokenHeadlightL: boolean;
+  brokenHeadlightR: boolean;
+  brokenTaillightL: boolean;
+  brokenTaillightR: boolean;
+  crashTiltPitch: number;
+  crashTiltRoll: number;
+}
+
+export interface TrafficImpactZone {
+  localX: number;
+  localY: number;
+  localZ: number;
+  dirX: number;
+  dirZ: number;
+  severity: number;
+  /** Progressive crush ramp 0..1 (~0.16s) so deformation folds smoothly instead of snapping in 1 frame */
+  progress: number;
 }
 
 export interface ExternalObstacle {
@@ -361,6 +381,14 @@ export class SmartTrafficManager {
         crashed: false,
         crashTimer: 0,
         spinRate: 0,
+        impacts: [],
+        damageLevel: 0,
+        brokenHeadlightL: false,
+        brokenHeadlightR: false,
+        brokenTaillightL: false,
+        brokenTaillightR: false,
+        crashTiltPitch: 0,
+        crashTiltRoll: 0,
       });
     }
   }
@@ -427,6 +455,14 @@ export class SmartTrafficManager {
       crashed: !!opts.crashed,
       crashTimer: 0,
       spinRate: 0,
+      impacts: [],
+      damageLevel: 0,
+      brokenHeadlightL: false,
+      brokenHeadlightR: false,
+      brokenTaillightL: false,
+      brokenTaillightR: false,
+      crashTiltPitch: 0,
+      crashTiltRoll: 0,
     };
     this.agents.push(agent);
     return agent;
@@ -621,13 +657,19 @@ export class SmartTrafficManager {
   }
 
   /**
-   * Applies a physical collision hit to a traffic agent (e.g. struck by player vehicle).
+   * Applies a physical collision hit to a traffic agent (e.g. struck by player vehicle or another sliding car)
+   * and records an exact car-local progressive 3D crush zone for real mesh crumpling & lamp breakage.
    */
   public applyCollisionImpact(
     agent: TrafficAgent,
     impulseVx: number,
     impulseVz: number,
-    spinImpulse: number
+    spinImpulse: number,
+    contactX?: number,
+    contactZ?: number,
+    normalX?: number,
+    normalZ?: number,
+    relSpeedMs?: number
   ): void {
     agent.crashed = true;
     agent.crashTimer = 0;
@@ -639,8 +681,73 @@ export class SmartTrafficManager {
     agent.brakeIntensity = 1.0;
     agent.vx += impulseVx;
     agent.vz += impulseVz;
-    agent.speed = Math.max(0, agent.vz * agent.dir);
+    agent.speed = Math.hypot(agent.vx, agent.vz);
     agent.spinRate = clamp(agent.spinRate + spinImpulse, -3.5, 3.5);
+
+    // Transform world contact point & inward crush direction into traffic car local space (+X left, +Z front)
+    const fx = Math.sin(agent.yaw);
+    const fz = Math.cos(agent.yaw);
+    const lx = Math.cos(agent.yaw);
+    const lz = -Math.sin(agent.yaw);
+
+    const halfL = agent.length * 0.5;
+    const halfW = agent.width * 0.5;
+    const wx = contactX !== undefined ? contactX - agent.x : -impulseVx * 0.08;
+    const wz = contactZ !== undefined ? contactZ - agent.z : -impulseVz * 0.08;
+    const localX = clamp(wx * lx + wz * lz, -halfW, halfW);
+    const localZ = clamp(wx * fx + wz * fz, -halfL, halfL);
+
+    // Push direction into the traffic car body (opposite player's outward collision normal)
+    let rawDirX = 0;
+    let rawDirZ = 0;
+    if (normalX !== undefined && normalZ !== undefined && (normalX !== 0 || normalZ !== 0)) {
+      rawDirX = (-normalX) * lx + (-normalZ) * lz;
+      rawDirZ = (-normalX) * fx + (-normalZ) * fz;
+    } else {
+      rawDirX = -localX;
+      rawDirZ = -localZ;
+    }
+    const dLen = Math.hypot(rawDirX, rawDirZ);
+    const dirX = dLen > 1e-4 ? rawDirX / dLen : 0;
+    const dirZ = dLen > 1e-4 ? rawDirZ / dLen : (localZ >= 0 ? -1 : 1);
+
+    const impactSpeed = relSpeedMs ?? Math.max(4, Math.hypot(impulseVx, impulseVz) * 1.45);
+    const severity = clamp(impactSpeed / 22, 0.32, 1.5);
+
+    if (agent.impacts.length < 4) {
+      agent.impacts.push({
+        localX,
+        localY: 0.64,
+        localZ,
+        dirX,
+        dirZ,
+        severity,
+        progress: 0.24,
+      });
+    } else {
+      // Deepen existing closest impact zone if struck repeatedly
+      const last = agent.impacts[agent.impacts.length - 1];
+      last.severity = Math.min(1.65, last.severity + severity * 0.45);
+      last.progress = Math.min(last.progress, 0.55);
+    }
+
+    agent.damageLevel = clamp(agent.damageLevel + severity * 0.55, 0, 1);
+
+    // Break corner headlights/taillights on the impacted side
+    if (localZ > halfL * 0.35 && severity > 0.35) {
+      if (localX >= -0.25) agent.brokenHeadlightL = true;
+      if (localX <= 0.25) agent.brokenHeadlightR = true;
+    }
+    if (localZ < -halfL * 0.35 && severity > 0.35) {
+      if (localX >= -0.25) agent.brokenTaillightL = true;
+      if (localX <= 0.25) agent.brokenTaillightR = true;
+    }
+
+    // Subtle permanent suspension sag toward the crushed corner
+    const sagPitch = clamp((localZ / Math.max(0.5, halfL)) * severity * 0.032, -0.055, 0.055);
+    const sagRoll = clamp(-(localX / Math.max(0.4, halfW)) * severity * 0.042, -0.065, 0.065);
+    agent.crashTiltPitch = clamp(agent.crashTiltPitch + sagPitch, -0.065, 0.065);
+    agent.crashTiltRoll = clamp(agent.crashTiltRoll + sagRoll, -0.08, 0.08);
   }
 
   /**
@@ -697,8 +804,15 @@ export class SmartTrafficManager {
         a.hazardsOn = true;
         a.braking = a.speed > 0.4;
         a.brakeIntensity = a.speed > 0.4 ? 1.0 : 0.35;
-        a.pitchRad *= Math.exp(-5 * clampedDt);
-        a.rollRad *= Math.exp(-5 * clampedDt);
+        a.pitchRad += (a.crashTiltPitch - a.pitchRad) * (1 - Math.exp(-5 * clampedDt));
+        a.rollRad += (a.crashTiltRoll - a.rollRad) * (1 - Math.exp(-5 * clampedDt));
+
+        // Progressively advance 3D metal crumpling over ~0.16s so impacts look fluid, never snapped!
+        for (let m = 0; m < a.impacts.length; m++) {
+          if (a.impacts[m].progress < 1) {
+            a.impacts[m].progress = Math.min(1, a.impacts[m].progress + clampedDt * 6.2);
+          }
+        }
 
         // Keep crashed traffic inside highway guardrails
         if (this.mode === 'highway') {
@@ -706,6 +820,45 @@ export class SmartTrafficManager {
             a.x = clamp(a.x, HIGHWAY_SPEC.rightGuardrailX + 1.1, -HIGHWAY_SPEC.medianHalfWidth - 1.1);
           } else {
             a.x = clamp(a.x, HIGHWAY_SPEC.medianHalfWidth + 1.1, HIGHWAY_SPEC.leftGuardrailX - 1.1);
+          }
+        }
+
+        // Chain-reaction traffic-to-traffic collision when a spinning wreck slides into another car
+        if (a.speed > 3.0) {
+          for (let j = 0; j < this.agents.length; j++) {
+            if (j === i) continue;
+            const other = this.agents[j];
+            const tdx = other.x - a.x;
+            const tdz = other.z - a.z;
+            const thW = (a.width + other.width) * 0.45;
+            const thL = (a.length + other.length) * 0.45;
+            if (Math.abs(tdx) < thW && Math.abs(tdz) < thL) {
+              const rvx = a.vx - other.vx;
+              const rvz = a.vz - other.vz;
+              const rSpd = Math.hypot(rvx, rvz);
+              if (rSpd > 3.0) {
+                const dist = Math.hypot(tdx, tdz) || 1;
+                const nx = tdx / dist;
+                const nz = tdz / dist;
+                const cx = (a.x + other.x) * 0.5;
+                const cz = (a.z + other.z) * 0.5;
+                this.applyCollisionImpact(
+                  other,
+                  nx * rSpd * 0.48,
+                  nz * rSpd * 0.48,
+                  (tdx >= 0 ? -1 : 1) * Math.min(2.0, rSpd * 0.06),
+                  cx,
+                  cz,
+                  -nx,
+                  -nz,
+                  rSpd
+                );
+                a.vx *= 0.45;
+                a.vz *= 0.45;
+                a.x -= nx * 0.25;
+                a.z -= nz * 0.25;
+              }
+            }
           }
         }
 
@@ -983,6 +1136,14 @@ export class SmartTrafficManager {
     agent.crashed = false;
     agent.crashTimer = 0;
     agent.spinRate = 0;
+    agent.impacts.length = 0;
+    agent.damageLevel = 0;
+    agent.brokenHeadlightL = false;
+    agent.brokenHeadlightR = false;
+    agent.brokenTaillightL = false;
+    agent.brokenTaillightR = false;
+    agent.crashTiltPitch = 0;
+    agent.crashTiltRoll = 0;
     agent.laneChangeCooldown = 1.5 + this.rand() * 2.0;
 
     this.nudgeIfOccupied(agent, player);

@@ -561,8 +561,10 @@ export class CarMeshDeformer {
 
       // Start detached part at its EXACT live crumpled world position & orientation (ZERO teleport pop!)
       // Keep detached front parts visibly in front of solid barrier wall face so they never vanish inside concrete
+      const isOpenWorld =
+        physics.enableWorldObstacles || physics.cityMapMode || physics.highwayMapMode;
       const spawnCz =
-        !physics.enableWorldObstacles && physics.impactType === 'full'
+        !isOpenWorld && physics.impactType === 'full'
           ? Math.min(cz, GRID_MAP_SPEC.wallFrontZ - Math.min(0.32, maxAbsZ * 0.72))
           : cz;
       const detState: DetachedPartState = {
@@ -597,7 +599,10 @@ export class CarMeshDeformer {
   public stepDetachedParts(dt: number, physics?: SoftBodyCarPhysics): boolean {
     if (this.detachedStates.size === 0) return false;
     const impactType = physics?.impactType ?? 'full';
-    const isFreeDriveWorld = physics?.enableWorldObstacles === true;
+    const isFreeDriveWorld =
+      physics?.enableWorldObstacles === true ||
+      physics?.cityMapMode === true ||
+      physics?.highwayMapMode === true;
     const backstopOff =
       impactType === 'ramp'
         ? OBSTACLE_SPEC.ramp.backstopOffset
@@ -841,8 +846,16 @@ export class CarMeshDeformer {
         ? fireIntensity * 0.95 + Math.max(0, smokeIntensity - 0.45) * 0.35
         : 0;
 
+      // NEVER clamp body vertices to the Grid Map's concrete wallZ (102.397 m) on Highway, City, or open-world traffic impacts!
+      const clampToFrontWall =
+        !physics.cityMapMode &&
+        !physics.highwayMapMode &&
+        physics.impactType === 'full' &&
+        (!physics.isFreeDriveActive ||
+          (Math.abs(physics.cabinCenterX - physics.laneOffsetX) <= GRID_MAP_SPEC.wallWidth * 0.5 + 1.2 &&
+            physics.cabinCenterZ <= GRID_MAP_SPEC.wallFrontZ + 1.5));
       this.gpuSkin.setWallClampZ(
-        physics.impactType === 'full' ? GRID_MAP_SPEC.wallFrontZ + 0.012 : 1e6
+        clampToFrontWall ? GRID_MAP_SPEC.wallFrontZ + 0.012 : 1e6
       );
       const cs = physics.chassisSplit;
       this.gpuSkin.setChassisSplit(
@@ -1506,9 +1519,10 @@ export class RigidAnchorSystem {
                       physics.impactType === 'c2c-tbone'
                     ? 12.0
                     : 0;
-    const wallLimitZ = physics.enableWorldObstacles
-      ? 1e6
-      : GRID_MAP_SPEC.wallFrontZ + backstopOff - 0.14;
+    const wallLimitZ =
+      physics.enableWorldObstacles || physics.cityMapMode || physics.highwayMapMode
+        ? 1e6
+        : GRID_MAP_SPEC.wallFrontZ + backstopOff - 0.14;
     let anyMoving = false;
 
     for (const a of this.anchors) {

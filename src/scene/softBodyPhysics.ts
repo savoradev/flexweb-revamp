@@ -1,5 +1,6 @@
 import {
   BMW_DIMS,
+  CarModelId,
   DEFAULT_SUSPENSION_TUNING,
   GRID_MAP_SPEC,
   ImpactType,
@@ -7,7 +8,7 @@ import {
   SUSPENSION_COURSE_SPEC,
   SuspensionTuning,
 } from './carConfig';
-import { VehicleFundamentalsSim } from './vehicleFundamentals';
+import { getVehicleVFSettings, VehicleFundamentalsSim } from './vehicleFundamentals';
 import { CITY_LAYOUT, CITY_SPEC, sampleCityGroundHeight } from './cityLayout';
 import { HIGHWAY_SPEC, testHighwayBarrierContact } from './highwayLayout';
 
@@ -792,7 +793,8 @@ export class SoftBodyCarPhysics {
   private driveBackfireTimer = 0;
   private driveBackfireRemaining = 0;
   private pendingDriveAudioEvents: DriveAudioEvent[] = [];
-  private readonly vfSim = new VehicleFundamentalsSim();
+  private vfSim = new VehicleFundamentalsSim();
+  private vehicleModelId: CarModelId = 'bmw-m4-gltf';
 
   // Permanent Proving Ground lane offset + Live BeamNG 4-Corner Suspension Tuning!
   public laneOffsetX = 0;
@@ -821,6 +823,23 @@ export class SoftBodyCarPhysics {
   }
   public isSuvFrame = false;
   public suspensionTuning: SuspensionTuning = { ...DEFAULT_SUSPENSION_TUNING };
+
+  /**
+   * Switches both the JBeam chassis structural class AND the VehicleFundamentals powertrain
+   * (mass, engine torque curve, AWD/RWD drivetrain, gear ratios, redline, aero drag).
+   */
+  public setVehicleModel(modelId: CarModelId): void {
+    this.setVehicleClass(modelId === 'bmw-x7-m60i');
+    if (this.vehicleModelId === modelId) return;
+    this.vehicleModelId = modelId;
+    const prevX = this.driveX;
+    const prevZ = this.driveZ;
+    const prevYaw = this.driveYaw;
+    const prevVx = this.driveVx;
+    const prevVz = this.driveVz;
+    this.vfSim = new VehicleFundamentalsSim(getVehicleVFSettings(modelId));
+    this.vfSim.resetPose(prevX, prevZ, prevYaw, prevVx, prevVz);
+  }
 
   /**
    * Adjusts chassis mass, stiffness, damping, and yield/fracture strength for SUV vs coupe/sedan.
@@ -3654,7 +3673,7 @@ export class SoftBodyCarPhysics {
     contactZ: number
   ): void {
     const speedMag = Math.max(2.5, relSpeedMs);
-    const impactSeverity = clamp(speedMag / 26, 0.25, 1.5);
+    const impactSeverity = clamp(speedMag / 24, 0.25, 1.55);
 
     if (this.phase === 'driving' || this.phase === 'idle') {
       this.impactType = 'full';
@@ -3662,26 +3681,43 @@ export class SoftBodyCarPhysics {
       this.phase = 'impact';
       this.impactStartTime = this.simTime;
       this.settledCalmTime = 0;
+      this.prevWorldCabinVx = this.driveVx;
+      this.prevWorldCabinVz = this.driveVz;
+      this.prevCabinVz = this.carForwardSpeedMs;
+      this.prevSettleX = this.cabinCenterX;
+      this.prevSettleY = this.cabinCenterY;
+      this.prevSettleZ = this.cabinCenterZ;
+      this.prevSettleYaw = this.cabinYawRad;
     }
 
-    // Apply physically localized crush impulse to nodes near the contact face so bumpers/fenders/hood deform progressively!
-    const impulseDv = clamp(speedMag * 0.62, 2.2, 24.0);
+    // Apply physically localized progressive crush impulse to nodes near the contact face
+    // so front bumper, grille, fenders, and hood fold progressively over subsequent 1000 Hz substeps!
+    const impulseDv = clamp(speedMag * 0.58, 2.5, 22.0);
+    const crushPush = clamp(speedMag * 0.0055, 0.04, 0.18);
     for (let i = 0; i < this.nodes.length; i++) {
       const n = this.nodes[i];
       const dx = n.x - contactX;
       const dz = n.z - contactZ;
       const dist = Math.hypot(dx, dz);
-      const localWeight = Math.exp(-(dist * dist) / 2.2);
-      const bodyWeight = 0.28 + 0.72 * localWeight;
+      const localWeight = Math.exp(-(dist * dist) / 2.6);
+      const bodyWeight = 0.22 + 0.78 * localWeight;
       n.vx += normalX * impulseDv * bodyWeight;
       n.vz += normalZ * impulseDv * bodyWeight;
-      n.x += normalX * 0.08 * localWeight;
-      n.z += normalZ * 0.08 * localWeight;
-      if (localWeight > 0.25) {
-        n.damage = Math.min(1, n.damage + impactSeverity * localWeight * 0.42);
+      // Subtle upward hood/bumper buckle impulse on strong frontal/corner hits
+      if (localWeight > 0.35 && n.iy >= 1) {
+        n.vy += Math.min(2.2, speedMag * 0.045 * localWeight);
+      }
+      n.prevX = n.x;
+      n.prevZ = n.z;
+      n.x += normalX * crushPush * localWeight;
+      n.z += normalZ * crushPush * localWeight;
+      if (localWeight > 0.22) {
+        n.damage = Math.min(1, n.damage + impactSeverity * localWeight * 0.48);
+        n.abrasion = Math.min(1, n.abrasion + impactSeverity * localWeight * 0.35);
       }
     }
 
+    this.updateCabinReference();
     this.impactShakeIntensity = Math.max(this.impactShakeIntensity, clamp(impactSeverity * 0.95, 0.35, 1.4));
     this.pendingBursts.push({
       x: contactX,
@@ -5029,7 +5065,7 @@ export class SoftBodyCarPhysics {
       }
       return;
     }
-    const clampedDt = Math.min(0.05, Math.max(0.0001, dt));
+    const clampedDt = Math.min(this.phase === 'driving' ? 0.066 : 0.05, Math.max(0.0001, dt));
     const wallZ = GRID_MAP_SPEC.wallFrontZ;
     const targetMs = this.targetSpeedKmh / 3.6;
 

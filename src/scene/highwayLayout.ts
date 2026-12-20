@@ -39,10 +39,10 @@ export const HIGHWAY_SPEC = {
   /** Default player spawn: Northbound Lane 1 (mid-fast lane), facing +Z */
   spawnX: -7.25,
   spawnZ: 0,
-  /** Natural speed targets per northbound lane (m/s): [fast, mid-fast, mid-slow, slow] */
-  northboundSpeedMs: [38.5, 33.5, 29.0, 24.5] as readonly number[],
-  /** Natural speed targets per southbound lane (m/s): [fast, slow] */
-  southboundSpeedMs: [35.0, 27.0] as readonly number[],
+  /** Natural speed targets per northbound lane (m/s): [110, 95, 82, 70 km/h] */
+  northboundSpeedMs: [30.5, 26.5, 22.8, 19.5] as readonly number[],
+  /** Natural speed targets per southbound lane (m/s): [101, 79 km/h] */
+  southboundSpeedMs: [28.0, 22.0] as readonly number[],
 } as const;
 
 export interface HighwayBarrierContact {
