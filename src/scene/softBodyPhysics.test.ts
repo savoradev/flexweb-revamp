@@ -1268,6 +1268,46 @@ test('Direct wall impacts emit zero sparks, high-speed scrapes spark, and 100% w
   assert.ok(scrapeSparks >= 20, `High-speed offset40 edge scrape (140 km/h) must emit sparks (>=20), got ${scrapeSparks}`);
 });
 
+test('Belasco Downtown City Map: clear Grand Boulevard spawn, sidewalk curbs, and real soft-body building collisions', async () => {
+  const { CITY_LAYOUT, CITY_SPEC, sampleCityGroundHeight } = await import('./cityLayout');
+  assert.ok(CITY_LAYOUT.buildings.length >= 48, `Expected >=48 downtown buildings, got ${CITY_LAYOUT.buildings.length}`);
+  assert.equal(CITY_LAYOUT.blocks.length, 16, 'Expected 4x4=16 downtown city blocks');
+  assert.equal(sampleCityGroundHeight(CITY_SPEC.spawnX, CITY_SPEC.spawnZ), 0, 'Grand Boulevard asphalt must be y=0');
+  assert.equal(sampleCityGroundHeight(20, 20), CITY_SPEC.curbHeight, 'Sidewalk/block interior must be raised by curbHeight');
+
+  // 1. Driving straight down Grand Boulevard must hit ZERO invisible walls
+  const cruise = new SoftBodyCarPhysics();
+  cruise.setCityMapMode(true);
+  cruise.startFreeDrive();
+  cruise.setDrivingControls({ throttle: 1, brake: 0, steer: 0, handbrake: false });
+  for (let f = 0; f < 180; f++) {
+    cruise.step(1 / 60);
+  }
+  const cruiseTel = cruise.getTelemetry();
+  assert.equal(cruiseTel.phase, 'driving', `Straight Grand Boulevard drive must hit zero invisible walls, got phase=${cruiseTel.phase}`);
+  assert.ok(cruise.cabinCenterZ > CITY_SPEC.spawnZ + 25, `BMW must travel >25m down Grand Boulevard in 3s, got z=${cruise.cabinCenterZ.toFixed(1)}m`);
+
+  // 2. Steering off Grand Boulevard into a downtown building facade must trigger real soft-body crash without tunneling
+  const crash = new SoftBodyCarPhysics();
+  crash.setCityMapMode(true);
+  crash.startFreeDrive();
+  crash.setDrivingControls({ throttle: 1, brake: 0, steer: 0, handbrake: false });
+  for (let f = 0; f < 95; f++) crash.step(1 / 60);
+  // Steer hard right toward the east-side downtown buildings (x > 8m)
+  crash.setDrivingControls({ throttle: 1, brake: 0, steer: -0.75, handbrake: false });
+  let impacted = false;
+  for (let f = 0; f < 220; f++) {
+    crash.step(1 / 60);
+    if (crash.phase === 'impact' || crash.phase === 'settled') impacted = true;
+  }
+  const crashTel = crash.getTelemetry();
+  assert.equal(impacted, true, 'Steering at speed into downtown buildings must trigger soft-body crash');
+  assert.ok(crashTel.peakG >= 12, `Building crash must register real impact deceleration (>=12G), got ${crashTel.peakG.toFixed(1)}G`);
+  for (const n of crash.nodes) {
+    assert.ok(Number.isFinite(n.x) && Number.isFinite(n.y) && Number.isFinite(n.z), 'City crash nodes must stay finite');
+  }
+});
+
 
 
 

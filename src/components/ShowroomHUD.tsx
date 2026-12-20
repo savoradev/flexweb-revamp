@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   Camera,
   Car,
   ChevronDown,
@@ -62,6 +63,7 @@ type DockTab = 'crash' | 'exterior' | 'camera' | 'actions';
 
 interface ShowroomHUDProps {
   state: ShowroomState;
+  activeMap: 'grid' | 'city';
   dockOpen: boolean;
   guiHidden: boolean;
   isFullscreen: boolean;
@@ -105,11 +107,12 @@ interface ShowroomHUDProps {
   onToggleAutoSlowMo: () => void;
   onToggleAudioMuted: () => void;
   onToggleJBeam: () => void;
-  onSwitchToAirport: () => void;
+  onSwitchMap: (map: 'grid' | 'city' | 'airport') => void;
 }
 
 export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   state,
+  activeMap,
   dockOpen,
   guiHidden,
   isFullscreen,
@@ -153,7 +156,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onToggleAutoSlowMo,
   onToggleAudioMuted,
   onToggleJBeam,
-  onSwitchToAirport,
+  onSwitchMap,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>('crash');
   const [spawnMenuOpen, setSpawnMenuOpen] = useState(false);
@@ -237,7 +240,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
       {/* Top Row: Clean Top-Right Vehicle Selector, Multi-Car Spawner & Control Switcher */}
       <header className="pointer-events-none flex flex-col items-end gap-2">
         <div className="pointer-events-none flex flex-wrap items-start justify-end gap-2">
-          {/* Map Switcher (Grid Map | Airport) */}
+          {/* Map Switcher (Grid Map | City | Airport) */}
           <div
             className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
             role="group"
@@ -246,17 +249,34 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             <button
               type="button"
               data-testid="map-grid-btn"
-              aria-pressed="true"
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer ${activeTabBtn}`}
+              aria-pressed={activeMap === 'grid'}
+              onClick={() => onSwitchMap('grid')}
+              title="Switch to Grid Map Proving Ground"
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeMap === 'grid' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
             >
               <Grid className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Grid Map</span>
             </button>
             <button
               type="button"
+              data-testid="map-city-btn"
+              aria-pressed={activeMap === 'city'}
+              onClick={() => onSwitchMap('city')}
+              title="Switch to Belasco Downtown City Map"
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeMap === 'city' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
+            >
+              <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>City</span>
+            </button>
+            <button
+              type="button"
               data-testid="map-airport-btn"
               aria-pressed="false"
-              onClick={onSwitchToAirport}
+              onClick={() => onSwitchMap('airport')}
               title="Switch to Airport Map & Airbus A320 Flight Simulator"
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${inactiveTabBtn}`}
             >

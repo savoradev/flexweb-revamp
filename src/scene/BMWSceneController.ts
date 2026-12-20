@@ -28,6 +28,8 @@ import {
   buildAutomotiveStudio,
   createAutomotiveStudioEnvironment,
 } from './buildStudio';
+import { buildCityMap } from './buildCity';
+import { CITY_SPEC } from './cityLayout';
 import {
   BreakGroupEvent,
   CrashTelemetry,
@@ -254,6 +256,8 @@ export class BMWSceneController {
   private onContextLostHandler: (e: Event) => void;
   private onContextRestoredHandler: () => void;
 
+  private readonly mapMode: 'grid' | 'city';
+
   constructor(
     container: HTMLElement,
     initialState: ShowroomState,
@@ -261,8 +265,10 @@ export class BMWSceneController {
     onTelemetry?: (telemetry: CrashTelemetry) => void,
     onModelLoading?: (loading: boolean) => void,
     onVehiclesChange?: (vehicles: SpawnedVehicleInfo[]) => void,
-    onSuspensionChange?: (tuning: SuspensionTuning) => void
+    onSuspensionChange?: (tuning: SuspensionTuning) => void,
+    mapMode: 'grid' | 'city' = 'grid'
   ) {
+    this.mapMode = mapMode;
     this.container = container;
     this.state = { ...initialState };
     this.activeModelId = initialState.carModel;
@@ -352,17 +358,35 @@ export class BMWSceneController {
     this.textures = createProceduralTextures(this.maxAniso);
     this.materials = createCarMaterials(this.textures);
     this.opponentMaterials = createCarMaterials(this.textures);
-    this.studio = buildAutomotiveStudio(
-      this.scene,
-      this.textures,
-      this.isSoftwareGl,
-      this.maxAniso,
-      this.cloudRenderTarget.texture
-    );
+    this.studio =
+      this.mapMode === 'city'
+        ? buildCityMap(
+            this.scene,
+            this.textures,
+            this.isSoftwareGl,
+            this.maxAniso,
+            this.cloudRenderTarget.texture
+          )
+        : buildAutomotiveStudio(
+            this.scene,
+            this.textures,
+            this.isSoftwareGl,
+            this.maxAniso,
+            this.cloudRenderTarget.texture
+          );
 
     // Build Soft-Body Physics (primary vehicle + 2nd vehicle for Car-to-Car crashes!)
     this.physics = new SoftBodyCarPhysics();
-    this.physics.enableWorldObstacles = true;
+    if (this.mapMode === 'city') {
+      this.physics.setCityMapMode(true);
+      this.physics.startFreeDrive();
+      this.state.camera = 'chase';
+      this.camera.position.set(CITY_SPEC.spawnX, 2.25, CITY_SPEC.spawnZ - 6.4);
+      this.controls.target.set(CITY_SPEC.spawnX, 0.95, CITY_SPEC.spawnZ + 3.5);
+      this.controls.update();
+    } else {
+      this.physics.enableWorldObstacles = true;
+    }
     this.gpuSkin = new JBeamGpuSkinningState(
       this.physics.nodes.length,
       this.physics.getNodeRestPositions()
@@ -676,7 +700,11 @@ export class BMWSceneController {
       mats.applyLightMode(this.state.lightMode);
 
       const phys = new SoftBodyCarPhysics();
-      phys.enableWorldObstacles = true;
+      if (this.mapMode === 'city') {
+        phys.setCityMapMode(true);
+      } else {
+        phys.enableWorldObstacles = true;
+      }
       phys.setVehicleClass(modelId === 'bmw-x7-m60i');
       const skin = new JBeamGpuSkinningState(phys.nodes.length, phys.getNodeRestPositions());
 
@@ -1351,7 +1379,11 @@ export class BMWSceneController {
   }
 
   public resetCrash(): void {
-    this.physics.reset();
+    if (this.mapMode === 'city') {
+      this.physics.startFreeDrive();
+    } else {
+      this.physics.reset();
+    }
     this.shadowDirty = true;
     this.gpuSkin.setActive(false);
     this.hideOpponentCar();
@@ -1376,7 +1408,9 @@ export class BMWSceneController {
     this.crashAudio.updateEngineSound(820, 0, false);
     this.clearCameraShakeOffset();
     this.studio.setImpactType(this.impactType);
-    this.studio.updateCarShadow(0, 0, 1, 0, 0);
+    const sx = this.mapMode === 'city' ? CITY_SPEC.spawnX : 0;
+    const sz = this.mapMode === 'city' ? CITY_SPEC.spawnZ : 0;
+    this.studio.updateCarShadow(sx, sz, 1, 0, 0);
     if (this.showJBeam) {
       this.jbeamVisualizer.update(this.physics);
     }

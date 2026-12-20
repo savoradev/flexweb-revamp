@@ -20,7 +20,7 @@ import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
 import { ShowroomHUD } from './components/ShowroomHUD';
 import { AirportHUD } from './components/AirportHUD';
 
-type ActiveMapId = 'grid' | 'airport';
+type ActiveMapId = 'grid' | 'city' | 'airport';
 
 const INITIAL_FLIGHT_TELEMETRY: FlightTelemetry = {
   airspeedKt: 0,
@@ -308,7 +308,9 @@ export default function App() {
                   }
             );
           }
-        }
+        },
+        undefined,
+        activeMap === 'city' ? 'city' : 'grid'
       );
       controllerRef.current = controller;
       if (saved.impactType && saved.impactType !== 'full') {
@@ -541,7 +543,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (activeMap !== 'grid') return;
+    if (activeMap === 'airport') return;
     const syncDrivingInputs = () => syncMergedDrivingControls();
 
     const driveKeys = new Set([
@@ -757,7 +759,7 @@ export default function App() {
         aria-label="Interactive 3D Soft-Body Vehicle Crash Simulator"
       />
 
-      {webglError && activeMap === 'grid' && (
+      {webglError && activeMap !== 'airport' && (
         <div
           role="alert"
           className="fixed inset-0 z-20 flex items-center justify-center bg-[#0b0d12] p-6 text-center text-slate-200"
@@ -781,6 +783,7 @@ export default function App() {
           isFullscreen={isFullscreen}
           cameraMode={airportCamMode}
           onSwitchToGridMap={() => setActiveMap('grid')}
+          onSwitchToCityMap={() => setActiveMap('city')}
           onChangeStudio={handleStudio}
           onToggleMuted={handleToggleAudioMuted}
           onToggleGuiHidden={handleToggleGuiHidden}
@@ -802,6 +805,7 @@ export default function App() {
       ) : (
         <ShowroomHUD
           state={state}
+          activeMap={activeMap}
           dockOpen={dockOpen}
           guiHidden={guiHidden}
           isFullscreen={isFullscreen}
@@ -845,7 +849,7 @@ export default function App() {
           onToggleAutoSlowMo={handleToggleAutoSlowMo}
           onToggleAudioMuted={handleToggleAudioMuted}
           onToggleJBeam={handleToggleJBeam}
-          onSwitchToAirport={() => setActiveMap('airport')}
+          onSwitchMap={(map) => setActiveMap(map)}
         />
       )}
     </main>

@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
 import {
+  Building2,
   Camera,
   ChevronDown,
   ChevronLeft,
@@ -30,6 +31,7 @@ interface AirportHUDProps {
   isFullscreen: boolean;
   cameraMode: AirportCameraMode;
   onSwitchToGridMap: () => void;
+  onSwitchToCityMap: () => void;
   onChangeStudio: (studio: StudioId) => void;
   onToggleMuted: () => void;
   onToggleGuiHidden: () => void;
@@ -64,6 +66,7 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
   isFullscreen,
   cameraMode,
   onSwitchToGridMap,
+  onSwitchToCityMap,
   onChangeStudio,
   onToggleMuted,
   onToggleGuiHidden,
@@ -252,6 +255,15 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
               className="rounded-md px-2.5 py-1 text-xs font-medium opacity-70 hover:opacity-100 cursor-pointer"
             >
               Grid Map
+            </button>
+            <button
+              type="button"
+              data-testid="map-city-btn"
+              onClick={onSwitchToCityMap}
+              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <Building2 className="h-3.5 w-3.5" />
+              <span>City</span>
             </button>
             <button
               type="button"

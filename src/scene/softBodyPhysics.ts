@@ -8,6 +8,7 @@ import {
   SuspensionTuning,
 } from './carConfig';
 import { VehicleFundamentalsSim } from './vehicleFundamentals';
+import { CITY_LAYOUT, CITY_SPEC, sampleCityGroundHeight } from './cityLayout';
 
 export type NodeZone =
   | 'bumper'
@@ -795,6 +796,16 @@ export class SoftBodyCarPhysics {
   // Permanent Proving Ground lane offset + Live BeamNG 4-Corner Suspension Tuning!
   public laneOffsetX = 0;
   public enableWorldObstacles = false;
+  /** When true, switches world collision & ground elevation to Belasco Downtown City Map */
+  public cityMapMode = false;
+
+  public setCityMapMode(enabled: boolean): void {
+    this.cityMapMode = enabled;
+    if (enabled) {
+      this.enableWorldObstacles = false;
+      this.laneOffsetX = 0;
+    }
+  }
   public isSuvFrame = false;
   public suspensionTuning: SuspensionTuning = { ...DEFAULT_SUSPENSION_TUNING };
 
@@ -2516,12 +2527,14 @@ export class SoftBodyCarPhysics {
   }
 
   public reset(): void {
+    const sx = this.cityMapMode ? CITY_SPEC.spawnX : 0;
+    const sz = this.cityMapMode ? CITY_SPEC.spawnZ : 0;
     for (const n of this.nodes) {
-      n.x = n.rx;
+      n.x = n.rx + sx;
       n.y = n.ry;
-      n.z = n.rz;
-      n.prevX = n.rx;
-      n.prevZ = n.rz;
+      n.z = n.rz + sz;
+      n.prevX = n.x;
+      n.prevZ = n.z;
       n.vx = 0;
       n.vy = 0;
       n.vz = 0;
@@ -2635,8 +2648,8 @@ export class SoftBodyCarPhysics {
     this.driveLongG = 0;
     this.driveAbsActive = false;
     this.driveTcsActive = false;
-    this.driveX = 0;
-    this.driveZ = 0;
+    this.driveX = sx;
+    this.driveZ = sz;
     this.driveYaw = 0;
     this.driveVx = 0;
     this.driveVz = 0;
@@ -3342,7 +3355,37 @@ export class SoftBodyCarPhysics {
     return false;
   }
 
+  private detectCityColliderHit(n: PhysicsNode): ImpactType | null {
+    const boxes = CITY_LAYOUT.boxColliders;
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      if (
+        n.x >= b.minX - 0.02 &&
+        n.x <= b.maxX + 0.02 &&
+        n.z >= b.minZ - 0.02 &&
+        n.z <= b.maxZ + 0.02 &&
+        n.y < b.height
+      ) {
+        return 'full';
+      }
+    }
+    const poles = CITY_LAYOUT.poleColliders;
+    for (let i = 0; i < poles.length; i++) {
+      const p = poles[i];
+      const dx = n.x - p.x;
+      const dz = n.z - p.z;
+      const r = p.r + 0.04;
+      if (dx * dx + dz * dz <= r * r && n.y < p.height) {
+        return 'pole';
+      }
+    }
+    return null;
+  }
+
   private detectWorldObstacleHit(n: PhysicsNode, wallZ: number, speedMs: number): ImpactType | null {
+    if (this.cityMapMode) {
+      return this.detectCityColliderHit(n);
+    }
     if (!this.enableWorldObstacles) {
       return this.wouldNodeHitTypeInLane(n, wallZ, this.impactType, this.laneOffsetX)
         ? this.impactType
@@ -3382,12 +3425,17 @@ export class SoftBodyCarPhysics {
 
   private stepFreeDrive(dt: number, wallZ: number): boolean {
     const ctrl = this.drivingControls;
-    const sampleGround = this.enableWorldObstacles
-      ? (wx: number, wz: number) => sampleWorldGroundHeight(wx, wz)
-      : () => 0;
+    const sampleGround = this.cityMapMode
+      ? (wx: number, wz: number) => sampleCityGroundHeight(wx, wz)
+      : this.enableWorldObstacles
+        ? (wx: number, wz: number) => sampleWorldGroundHeight(wx, wz)
+        : () => 0;
 
     // Step the complete Vehicle Fundamentals 4-wheel physics engine
-    const vf = this.vfSim.step(dt, ctrl, this.suspensionTuning, sampleGround, 210, -160, 240);
+    const maxBoundX = this.cityMapMode ? CITY_SPEC.halfExtent - 0.8 : 210;
+    const minBoundZ = this.cityMapMode ? -(CITY_SPEC.halfExtent - 0.8) : -160;
+    const maxBoundZ = this.cityMapMode ? CITY_SPEC.halfExtent - 0.8 : 240;
+    const vf = this.vfSim.step(dt, ctrl, this.suspensionTuning, sampleGround, maxBoundX, minBoundZ, maxBoundZ);
 
     // Sync planar + suspension body state from Vehicle Fundamentals
     this.driveX = vf.x;
@@ -3894,7 +3942,100 @@ export class SoftBodyCarPhysics {
     this.pendingSparkEvents.push({ x, y, z, vx, vy, vz, intensity });
   }
 
+  private collideNodeWithCity(n: PhysicsNode): boolean {
+    let hit = false;
+    const boxes = CITY_LAYOUT.boxColliders;
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      if (n.x >= b.minX && n.x <= b.maxX && n.z >= b.minZ && n.z <= b.maxZ && n.y < b.height) {
+        const penL = n.x - b.minX;
+        const penR = b.maxX - n.x;
+        const penF = n.z - b.minZ;
+        const penB = b.maxZ - n.z;
+        let nx = 0;
+        let nz = 0;
+        if (penL <= penR && penL <= penF && penL <= penB) {
+          n.x = b.minX;
+          nx = -1;
+        } else if (penR <= penF && penR <= penB) {
+          n.x = b.maxX;
+          nx = 1;
+        } else if (penF <= penB) {
+          n.z = b.minZ;
+          nz = -1;
+        } else {
+          n.z = b.maxZ;
+          nz = 1;
+        }
+        const vn = n.vx * nx + n.vz * nz;
+        if (vn < 0) {
+          const carTang = Math.abs(-this.prevWorldCabinVx * nz + this.prevWorldCabinVz * nx);
+          n.abrasion = Math.min(1, n.abrasion + Math.min(0.40, Math.abs(vn) * 0.016 + carTang * 0.01));
+          if (carTang > 10.0) {
+            this.emitScrapeSpark(
+              n.x + nx * 0.04,
+              n.y,
+              n.z + nz * 0.04,
+              this.prevWorldCabinVx * 0.45 + nx * 2.4,
+              Math.max(1.2, Math.abs(n.vy) + 1.4),
+              this.prevWorldCabinVz * 0.45 + nz * 2.4,
+              clamp(carTang / 24, 0.4, 1.5)
+            );
+          }
+          // Inelastic brick/concrete wall arrest
+          n.vx -= 1.04 * vn * nx;
+          n.vz -= 1.04 * vn * nz;
+          // Tangential friction along building facade
+          const tx = -nz;
+          const tz = nx;
+          const vt = n.vx * tx + n.vz * tz;
+          n.vx -= vt * 0.24 * tx;
+          n.vz -= vt * 0.24 * tz;
+          n.vy *= 0.76;
+          hit = true;
+        }
+      }
+    }
+
+    const poles = CITY_LAYOUT.poleColliders;
+    for (let i = 0; i < poles.length; i++) {
+      const p = poles[i];
+      const dx = n.x - p.x;
+      const dz = n.z - p.z;
+      const r = p.r + 0.03;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < r * r && n.y < p.height) {
+        const d = Math.sqrt(dSq);
+        const unx = d > 1e-4 ? dx / d : 0;
+        const unz = d > 1e-4 ? dz / d : -1;
+        n.x = p.x + unx * r;
+        n.z = p.z + unz * r;
+        const vn = n.vx * unx + n.vz * unz;
+        if (vn < 0) {
+          const carTang = Math.abs(-this.prevWorldCabinVx * unz + this.prevWorldCabinVz * unx);
+          n.abrasion = Math.min(1, n.abrasion + Math.min(0.45, Math.abs(vn) * 0.022));
+          if (carTang > 10.0) {
+            this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.0, 2.2, unz * 4.0, clamp(carTang / 22, 0.4, 1.5));
+          }
+          n.vx -= 1.03 * vn * unx;
+          n.vz -= 1.03 * vn * unz;
+          const tx = -unz;
+          const tz = unx;
+          const vt = n.vx * tx + n.vz * tz;
+          n.vx -= vt * 0.42 * tx;
+          n.vz -= vt * 0.42 * tz;
+          n.vy *= 0.80;
+          hit = true;
+        }
+      }
+    }
+    return hit;
+  }
+
   private collideNodeWithBarrier(n: PhysicsNode, wallZ: number): boolean {
+    if (this.cityMapMode) {
+      return this.collideNodeWithCity(n);
+    }
     if (
       this.impactType === 'side-mdb' ||
       this.impactType === 'c2c-headon' ||
@@ -5742,14 +5883,16 @@ export class SoftBodyCarPhysics {
         (cornerIdx >= 0
           ? (wheelMask & (1 << cornerIdx)) !== 0
           : n.iy === 0 && this.isNodeMissingWheelByCode(nSupCode[i], wheelMask));
+      const groundY = this.cityMapMode ? sampleCityGroundHeight(n.x, n.z) : 0;
       const minY =
-        cornerIdx >= 0
+        groundY +
+        (cornerIdx >= 0
           ? missingWheelHere ? 0.06 : nwRad[i] * 0.72
           : n.iy === 0 && missingWheelHere
             ? 0.055
             : n.iy === 0 && uprightWeight > 0.6
               ? Math.max(0.08, n.ry - 0.08)
-              : 0.075;
+              : 0.075);
       if (n.y < minY) {
         const slamDown = -n.vy;
         n.y = minY;
@@ -6346,15 +6489,17 @@ export class SoftBodyCarPhysics {
 
     this.simTime += h;
     const isBarrierScenario =
-      impactType === 'full' ||
-      impactType === 'offset40' ||
-      impactType === 'small25' ||
-      impactType === 'pole' ||
-      impactType === 'side-pole';
+      !this.cityMapMode &&
+      (impactType === 'full' ||
+        impactType === 'offset40' ||
+        impactType === 'small25' ||
+        impactType === 'pole' ||
+        impactType === 'side-pole');
     const isLateralMode =
-      impactType === 'side-mdb' ||
-      impactType === 'side-pole' ||
-      impactType === 'c2c-tbone';
+      !this.cityMapMode &&
+      (impactType === 'side-mdb' ||
+        impactType === 'side-pole' ||
+        impactType === 'c2c-tbone');
     const uprightWeight = clamp((this.livePose.uy - 0.35) / 0.45, 0, 1);
     const brokenGroups = this.brokenGroups;
     const wheelMask = brokenGroups.size > 0
@@ -6364,19 +6509,19 @@ export class SoftBodyCarPhysics {
         (brokenGroups.has('wheel_RR') ? 8 : 0)
       : 0;
     const impactAgePre = this.simTime - this.impactStartTime;
-    const onRampLaunchGlobal = impactType === 'ramp' && !this.hasGroundSlamAfterRoll;
+    const onRampLaunchGlobal = !this.cityMapMode && impactType === 'ramp' && !this.hasGroundSlamAfterRoll;
 
     this.stepNodeForces(h, impactType, isBarrierScenario, isLateralMode, uprightWeight, wheelMask, impactAgePre, onRampLaunchGlobal);
     this.stepBeams(!onRampLaunchGlobal, clamp(this.targetSpeedKmh / 100, 0.5, 1.8));
-    this.stepBendingJoints(impactType === 'pole');
+    this.stepBendingJoints(!this.cityMapMode && impactType === 'pole');
     this.stepHoodAndPitchGuards(impactType, isBarrierScenario, uprightWeight, impactAgePre);
     this.stepIntegrateAndDamp(h, impactType, isBarrierScenario, uprightWeight, impactAgePre);
     this.stepGroundAndBarrier(h, wallZ, impactType, uprightWeight, wheelMask);
 
-    if (impactType === 'side-mdb' && this.mdb.active) {
+    if (!this.cityMapMode && impactType === 'side-mdb' && this.mdb.active) {
       this.stepMdbImpact(h);
     }
-    if (impactType === 'pole' || impactType === 'side-pole') {
+    if (!this.cityMapMode && (impactType === 'pole' || impactType === 'side-pole')) {
       this.stepPoleConstraints(wallZ, impactType);
     }
 
