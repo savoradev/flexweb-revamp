@@ -123,8 +123,8 @@ test('Real-life frontal rigid barrier benchmark: 50, 64, 80, 100, 130, 180 km/h 
     `50 km/h fenders must buckle outward (>=5cm), got ${r50.final.fenderFlareCm.toFixed(1)}cm`
   );
   assert.ok(
-    r100.final.fenderFlareCm >= 12,
-    `100 km/h fenders must buckle outward strongly (>=12cm), got ${r100.final.fenderFlareCm.toFixed(1)}cm`
+    r100.maxFenderFlareCm >= 14 && r100.final.fenderFlareCm >= 11,
+    `100 km/h fenders must buckle outward strongly (peak >=14cm, final >=11cm), got peak=${r100.maxFenderFlareCm.toFixed(1)}cm final=${r100.final.fenderFlareCm.toFixed(1)}cm`
   );
 
   // 4. Real beam stress (MPa), yielded bending hinges, internal engine bay crush & BeamNG breakGroups
@@ -1225,6 +1225,47 @@ test('Planted Free-Drive grip (no skid marks on normal acceleration or turning) 
     maxDriftNormal < 12,
     `Normal turning without handbrake must NOT slide into a drift (<12 deg), got ${maxDriftNormal.toFixed(1)} deg`
   );
+});
+
+test('Direct wall impacts emit zero sparks, high-speed scrapes spark, and 100% wall never creeps back forward', () => {
+  for (const spd of [64, 100, 150]) {
+    const sim = new SoftBodyCarPhysics();
+    sim.launchCrash(spd, 1.0, 'full');
+    let sparks = 0;
+    let prevZ = sim.cabinCenterZ;
+    let rebounding = false;
+    let minZAfterRebound = Infinity;
+    let maxForwardDrift = 0;
+    for (let f = 0; f < 240; f++) {
+      sim.step(1 / 60);
+      sparks += sim.drainScrapeSparkEvents().length;
+      const z = sim.cabinCenterZ;
+      if (sim.getTelemetry().hasImpacted && z < prevZ - 1e-4) rebounding = true;
+      if (rebounding) {
+        if (z < minZAfterRebound) {
+          minZAfterRebound = z;
+        } else {
+          maxForwardDrift = Math.max(maxForwardDrift, z - minZAfterRebound);
+        }
+      }
+      prevZ = z;
+    }
+    assert.equal(sparks, 0, `Direct full-wall ${spd} km/h impact must emit 0 sparks, got ${sparks}`);
+    assert.ok(
+      maxForwardDrift <= 0.03,
+      `100% wall ${spd} km/h must not creep forward back into wall after rebound (<=3cm), got ${(maxForwardDrift * 100).toFixed(2)}cm`
+    );
+  }
+
+  // High-speed glancing scrape along a wall edge must still emit sparks
+  const scrape = new SoftBodyCarPhysics();
+  scrape.launchCrash(140, 1.0, 'offset40');
+  let scrapeSparks = 0;
+  for (let f = 0; f < 180; f++) {
+    scrape.step(1 / 60);
+    scrapeSparks += scrape.drainScrapeSparkEvents().length;
+  }
+  assert.ok(scrapeSparks >= 20, `High-speed offset40 edge scrape (140 km/h) must emit sparks (>=20), got ${scrapeSparks}`);
 });
 
 

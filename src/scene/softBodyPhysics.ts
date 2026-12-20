@@ -3926,8 +3926,9 @@ export class SoftBodyCarPhysics {
         if (n.vz > 0) {
           const vTang = Math.sqrt(n.vx * n.vx + n.vy * n.vy);
           n.abrasion = Math.min(1, n.abrasion + Math.min(0.38, n.vz * 0.016 + vTang * 0.012));
-          if (n.vz > 6 || vTang > 3.5) {
-            this.emitScrapeSpark(n.x, n.y, wallZ - 0.04, n.vx * 0.6, Math.max(1.2, Math.abs(n.vy) + 1.5), -n.vz * 0.35, clamp(n.vz / 22, 0.35, 1.5));
+          const carTangX = Math.abs(this.prevWorldCabinVx);
+          if (carTangX > 10.0) {
+            this.emitScrapeSpark(n.x, n.y, wallZ - 0.04, this.prevWorldCabinVx * 0.6, Math.max(1.2, Math.abs(n.vy) + 1.5), -n.vz * 0.35, clamp(carTangX / 24, 0.4, 1.5));
           }
           // Heavily inelastic automotive steel-on-concrete impact (minimal rubber bounce!)
           n.vz = -n.vz * 0.02;
@@ -3953,9 +3954,10 @@ export class SoftBodyCarPhysics {
         if (n.z >= wallZ && n.z <= wallZ + maxDepth) {
           n.z = wallZ;
           if (n.vz > 0) {
+            const carTangX = Math.abs(this.prevWorldCabinVx);
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.42, n.vz * 0.018));
-            if (n.vz > 5.5) {
-              this.emitScrapeSpark(n.x, n.y, wallZ - 0.04, -Math.abs(n.vx) - 2.4, 2.2, -n.vz * 0.32, clamp(n.vz / 22, 0.4, 1.5));
+            if (carTangX > 10.0) {
+              this.emitScrapeSpark(n.x, n.y, wallZ - 0.04, -Math.abs(this.prevWorldCabinVx) - 2.4, 2.2, -n.vz * 0.32, clamp(carTangX / 24, 0.4, 1.5));
             }
             n.vz = -n.vz * 0.06;
             n.vx *= 0.72;
@@ -3982,9 +3984,10 @@ export class SoftBodyCarPhysics {
             n.z = cz + nz * r;
             const vn = n.vx * nx + n.vz * nz;
             if (vn < 0) {
+              const carTang = Math.abs(-this.prevWorldCabinVx * nz + this.prevWorldCabinVz * nx);
               n.abrasion = Math.min(1, n.abrasion + Math.min(0.45, Math.abs(vn) * 0.024));
-              if (Math.abs(vn) > 4.5) {
-                this.emitScrapeSpark(n.x, n.y, n.z, nx * 4.5, 2.4, nz * 4.5, clamp(Math.abs(vn) / 20, 0.4, 1.5));
+              if (carTang > 10.0) {
+                this.emitScrapeSpark(n.x, n.y, n.z, nx * 4.5, 2.4, nz * 4.5, clamp(carTang / 22, 0.4, 1.5));
               }
               n.vx -= 1.07 * vn * nx;
               n.vz -= 1.07 * vn * nz;
@@ -3995,10 +3998,11 @@ export class SoftBodyCarPhysics {
         } else if (n.x > edgeX) {
           // Side face of rigid offset/small-overlap block (x = edgeX) -> deflects car cleanly to -X!
           n.x = edgeX;
+          const carTangZ = Math.abs(this.prevWorldCabinVz);
           if (n.vx > 0 || Math.abs(n.vz) > 4) {
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.32, Math.abs(n.vz) * 0.012));
-            if (Math.abs(n.vz) > 5.0) {
-              this.emitScrapeSpark(edgeX - 0.03, n.y, n.z, -3.2, 1.6, n.vz * 0.3, clamp(Math.abs(n.vz) / 22, 0.35, 1.3));
+            if (carTangZ > 10.0) {
+              this.emitScrapeSpark(edgeX - 0.03, n.y, n.z, -3.2, 1.6, this.prevWorldCabinVz * 0.3, clamp(carTangZ / 24, 0.35, 1.4));
             }
           }
           if (n.vx > 0) {
@@ -4089,8 +4093,9 @@ export class SoftBodyCarPhysics {
         const vn = n.vx * unx + n.vz * unz;
         if (vn < 0) {
           n.abrasion = Math.min(1, n.abrasion + Math.min(0.45, Math.abs(vn) * 0.022));
-          if (Math.abs(vn) > 4.5) {
-            this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.0, 2.2, unz * 4.0, clamp(Math.abs(vn) / 20, 0.4, 1.5));
+          const carTangPole = Math.abs(-this.prevWorldCabinVx * unz + this.prevWorldCabinVz * unx);
+          if (carTangPole > 10.0) {
+            this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.0, 2.2, unz * 4.0, clamp(carTangPole / 22, 0.4, 1.5));
           }
           // Inelastic steel pole arrest + strong tangential metal bite so chassis pockets & wraps tightly around the pole!
           n.vx -= 1.02 * vn * unx;
@@ -4288,8 +4293,9 @@ export class SoftBodyCarPhysics {
           const vn = n.vx * unx + n.vz * unz;
           if (vn < 0) {
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.6, Math.abs(vn) * 0.03));
-            if (Math.abs(vn) > 3.5) {
-              this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.2, 2.2, unz * 4.2, clamp(Math.abs(vn) / 18, 0.4, 1.5));
+            const vtAbs = Math.abs(-n.vx * unz + n.vz * unx);
+            if (vtAbs > 10.0) {
+              this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.2, 2.2, unz * 4.2, clamp(vtAbs / 20, 0.4, 1.5));
             }
             n.vx -= 1.12 * vn * unx;
             n.vz -= 1.12 * vn * unz;
@@ -4332,8 +4338,9 @@ export class SoftBodyCarPhysics {
           const vn = n.vx * unx + n.vz * unz;
           if (vn < 0) {
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.65, Math.abs(vn) * 0.032));
-            if (Math.abs(vn) > 3.5) {
-              this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.5, 2.2, unz * 4.5, clamp(Math.abs(vn) / 18, 0.45, 1.6));
+            const vtAbs = Math.abs(-n.vx * unz + n.vz * unx);
+            if (vtAbs > 10.0) {
+              this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.5, 2.2, unz * 4.5, clamp(vtAbs / 20, 0.45, 1.6));
             }
             n.vx -= 1.08 * vn * unx;
             n.vz -= 1.08 * vn * unz;
@@ -4443,8 +4450,11 @@ export class SoftBodyCarPhysics {
         if (distFront < distSide && n.prevZ < zStart + 0.08) {
           n.z = zStart;
           if (n.vz > 0) {
+            const vTang = Math.sqrt(n.vx * n.vx + n.vy * n.vy);
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.6, n.vz * 0.03));
-            this.emitScrapeSpark(n.x, n.y, n.z, sideSign * 2.0, 2.2, -3.5, clamp(n.vz / 18, 0.4, 1.5));
+            if (vTang > 10.0) {
+              this.emitScrapeSpark(n.x, n.y, n.z, sideSign * 2.0, 2.2, -3.5, clamp(vTang / 22, 0.4, 1.5));
+            }
             n.vz = -n.vz * 0.16;
             hit = true;
           }
@@ -4453,7 +4463,9 @@ export class SoftBodyCarPhysics {
           const vn = n.vx * -sideSign;
           if (vn < 0) {
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.55, Math.abs(vn) * 0.03));
-            this.emitScrapeSpark(n.x, n.y, n.z, -sideSign * 3.8, 1.8, -n.vz * 0.2, clamp(Math.abs(vn) / 14, 0.35, 1.4));
+            if (Math.abs(n.vz) > 10.0) {
+              this.emitScrapeSpark(n.x, n.y, n.z, -sideSign * 3.8, 1.8, -n.vz * 0.2, clamp(Math.abs(n.vz) / 22, 0.35, 1.4));
+            }
             n.vx = -sideSign * Math.abs(vn) * 0.25;
             n.vz *= 0.88;
             hit = true;
@@ -4488,9 +4500,12 @@ export class SoftBodyCarPhysics {
             if (n.prevZ < z0 + 0.08 && n.y < st.height - 0.10) {
               n.z = z0;
               if (n.vz > 0) {
+                const vTang = Math.sqrt(n.vx * n.vx + n.vy * n.vy);
                 n.vz = -n.vz * 0.18;
                 n.abrasion = Math.min(1, n.abrasion + 0.25);
-                this.emitScrapeSpark(n.x, n.y, n.z, 0, 2.0, -3.0, clamp(n.vz / 16, 0.35, 1.3));
+                if (vTang > 10.0) {
+                  this.emitScrapeSpark(n.x, n.y, n.z, 0, 2.0, -3.0, clamp(vTang / 22, 0.35, 1.3));
+                }
                 hit = true;
               }
             } else {
@@ -4540,8 +4555,9 @@ export class SoftBodyCarPhysics {
           const vn = n.vx * unx + n.vz * unz;
           if (vn < 0) {
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.55, Math.abs(vn) * 0.026));
-            if (Math.abs(vn) > 4.0) {
-              this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.5, 2.5, unz * 4.5, clamp(Math.abs(vn) / 18, 0.45, 1.6));
+            const vtAbs = Math.abs(-n.vx * unz + n.vz * unx);
+            if (vtAbs > 10.0) {
+              this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.5, 2.5, unz * 4.5, clamp(vtAbs / 20, 0.45, 1.6));
             }
             n.vx -= 1.09 * vn * unx;
             n.vz -= 1.09 * vn * unz;
@@ -4598,7 +4614,8 @@ export class SoftBodyCarPhysics {
               n.damage = Math.min(1, n.damage + 0.34);
             }
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.55, Math.abs(vn) * 0.026));
-            if (Math.abs(vn) > 3.2) {
+            const vtAbs = Math.abs(-n.vx * nz + n.vz * nx);
+            if (vtAbs > 10.0) {
               this.emitScrapeSpark(
                 n.x,
                 Math.max(0.14, n.y),
@@ -4606,7 +4623,7 @@ export class SoftBodyCarPhysics {
                 nx * 5.2,
                 2.2,
                 nz * 3.8,
-                clamp(Math.abs(vn) / 16, 0.45, 1.7)
+                clamp(vtAbs / 20, 0.45, 1.7)
               );
             }
             hit = true;
@@ -4657,7 +4674,8 @@ export class SoftBodyCarPhysics {
                 n.vy += Math.min(5.4, Math.abs(vn) * 0.28);
               }
               n.abrasion = Math.min(1, n.abrasion + Math.min(0.35, Math.abs(vn) * 0.02));
-              if (Math.abs(vn) > 4.0) {
+              const slideSpd = Math.sqrt(n.vx * n.vx + n.vz * n.vz);
+              if (slideSpd > 10.0 && n.zone !== 'wheelHub') {
                 this.emitScrapeSpark(
                   n.x,
                   surfY + 0.04,
@@ -4665,7 +4683,7 @@ export class SoftBodyCarPhysics {
                   (n.rx >= 0 ? 1 : -1) * 2.0,
                   2.6,
                   -3.2,
-                  clamp(Math.abs(vn) / 18, 0.4, 1.5)
+                  clamp(slideSpd / 24, 0.4, 1.5)
                 );
               }
               hit = true;
@@ -4723,8 +4741,8 @@ export class SoftBodyCarPhysics {
                 n.vz -= Math.min(6.5, Math.abs(vn) * 0.30);
               }
               n.abrasion = Math.min(1, n.abrasion + Math.min(0.45, Math.abs(vn) * 0.022));
-              if (Math.abs(vn) > 4.0) {
-                this.emitScrapeSpark(n.x, Math.max(0.12, n.y - 0.1), n.z, (n.rx >= 0 ? 1 : -1) * 2.5, 3.2, -4.0, clamp(Math.abs(vn) / 18, 0.45, 1.6));
+              if (Math.abs(n.vx) > 10.0) {
+                this.emitScrapeSpark(n.x, Math.max(0.12, n.y - 0.1), n.z, (n.rx >= 0 ? 1 : -1) * 2.5, 3.2, -4.0, clamp(Math.abs(n.vx) / 20, 0.45, 1.6));
               }
               hit = true;
             }
@@ -4736,7 +4754,7 @@ export class SoftBodyCarPhysics {
             n.vy = -n.vy * 0.18;
           }
           const slideSpd = Math.sqrt(n.vx * n.vx + n.vz * n.vz);
-          if (slideSpd > 4.5 && n.zone !== 'wheelHub') {
+          if (slideSpd > 10.0 && n.zone !== 'wheelHub') {
             n.abrasion = Math.min(1, n.abrasion + 0.018);
             this.emitScrapeSpark(n.x, topY + 0.03, n.z, (n.rx >= 0 ? 1 : -1) * 1.8, 1.5, -n.vz * 0.25, clamp(slideSpd / 24, 0.35, 1.3));
           }
@@ -5548,7 +5566,6 @@ export class SoftBodyCarPhysics {
       ? Math.exp(-(this.targetSpeedKmh >= 120 ? 11.5 : 7.8) * h)
       : 1;
     const slideBrake = doBarrierReboundBrake && isNotFullBarrier ? Math.exp(-3.8 * h) : 1;
-    const slideBrakeZ = doBarrierReboundBrake && isNotFullBarrier ? Math.exp(-3.4 * h) : 1;
     const stictionDecel = (isBarrierScenario ? 5.2 : 4.0) * h;
 
     for (let i = 0; i < nLen; i++) {
@@ -5558,10 +5575,10 @@ export class SoftBodyCarPhysics {
       n.vz = (n.vz + n.fz * n.invMass * h) * drag;
 
       if (doBarrierReboundBrake) {
-        if (n.vz < 0) n.vz *= reboundBrake;
+        // Symmetric longitudinal braking prevents asymmetric node-vibration ratcheting back into the wall
+        n.vz *= reboundBrake;
         if (isNotFullBarrier) {
           n.vx *= slideBrake;
-          if (n.vz > 0) n.vz *= slideBrakeZ;
         }
       }
 
@@ -5747,7 +5764,10 @@ export class SoftBodyCarPhysics {
             n.abrasion = Math.min(1, n.abrasion + impactDmg * 1.4);
             if (n.iy === 2 && slamDown > 4.2) {
               this.impactShakeIntensity = Math.max(this.impactShakeIntensity, clamp(slamDown / 14, 0.35, 1.4));
-              this.emitScrapeSpark(n.x, 0.09, n.z, n.vx * 0.4, 2.6, n.vz * 0.4, clamp(slamDown / 12, 0.4, 1.5));
+              const hSpdSq = n.vx * n.vx + n.vz * n.vz;
+              if (hSpdSq > 100) {
+                this.emitScrapeSpark(n.x, 0.09, n.z, n.vx * 0.4, 2.6, n.vz * 0.4, clamp(Math.sqrt(hSpdSq) / 22, 0.4, 1.5));
+              }
             }
           }
         }
@@ -5813,11 +5833,11 @@ export class SoftBodyCarPhysics {
           const dmgAdd = Math.min(0.14, Math.abs(vRel) * 0.011);
           n.damage = Math.min(1, n.damage + dmgAdd);
           n.abrasion = Math.min(1, n.abrasion + dmgAdd * 0.95);
-          if (Math.abs(vRel) > 4.2) {
+          if (Math.abs(n.vz) > 10.0) {
             this.emitScrapeSpark(
               honeyFaceX - 0.03, n.y, n.z,
               -Math.abs(vRel) * 0.32, 1.8, (n.z - this.mdb.z) * 1.4,
-              clamp(Math.abs(vRel) / 18, 0.4, 1.5)
+              clamp(Math.abs(n.vz) / 22, 0.4, 1.5)
             );
           }
           this.substepWallHit = true;
@@ -6825,8 +6845,12 @@ export class SoftBodyCarPhysics {
           sn.abrasion = Math.min(1, sn.abrasion + dmgAdd * 0.85);
           dn0.abrasion = Math.min(1, dn0.abrasion + dmgAdd * 0.75);
 
-          if (Math.abs(vn) > 5.0 && Math.random() < 0.25) {
-            const sparkI = clamp(Math.abs(vn) / 22, 0.35, 1.45);
+          const txS = rvx - vn * wnx;
+          const tyS = rvy - vn * wny;
+          const tzS = rvz - vn * wnz;
+          const tSpdSq = txS * txS + tyS * tyS + tzS * tzS;
+          if (tSpdSq > 100 && Math.random() < 0.25) {
+            const sparkI = clamp(Math.sqrt(tSpdSq) / 24, 0.35, 1.45);
             carA.emitScrapeSpark(sn.x, sn.y, sn.z, wnx * 2.8, 2.1, wnz * 2.8, sparkI);
           }
         }

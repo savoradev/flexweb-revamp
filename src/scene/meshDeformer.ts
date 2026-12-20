@@ -2593,7 +2593,6 @@ export class CrashEffectsSystem {
     const trimTarget = Math.min(44, Math.round(22 + scale * 18));
     this.debrisMesh.visible = true;
     this.trimMesh.visible = true;
-    this.sparkMesh.visible = true;
 
     const spreadX = event.impactType === 'pole' ? 0.65 : event.impactType === 'small25' ? 0.75 : 1.55;
 
@@ -2654,24 +2653,7 @@ export class CrashEffectsSystem {
       t.life = 6.5 + this.rand() * 3.0;
     }
 
-    // 2. High-energy incandescent golden-white metallic sparks (bursting radially & skipping off concrete!)
-    let sSpawned = 0;
-    const sTarget = Math.min(130, Math.round(64 + scale * 58));
-    for (let i = 0; i < this.sparkCount && sSpawned < sTarget; i++) {
-      const s = this.sparks[i];
-      if (s.active) continue;
-      sSpawned++;
-      s.active = true;
-      s.settled = false;
-      s.x = event.x + (this.rand() - 0.5) * 1.45;
-      s.y = Math.max(0.14, event.y - 0.08 + (this.rand() - 0.45) * 0.56);
-      s.z = event.z - 0.08;
-      s.vx = (this.rand() - 0.5) * 23 * scale;
-      s.vy = 2.2 + this.rand() * 10.5 * scale;
-      s.vz = -(2.8 + this.rand() * 12.5 * scale);
-      s.age = 0;
-      s.life = 0.55 + this.rand() * 0.65;
-    }
+    // Sparks are intentionally NOT burst on direct impacts — they are emitted strictly during high-speed scraping.
 
     // 3. Warm sunlit volumetric concrete impact dust & coolant vapor plume billowing low along ground
     let dSpawned = 0;
