@@ -2350,7 +2350,7 @@ export class BMWSceneController {
 
     // 1. Shadow quality & PBR environment intensity per Graphics Quality tier
     const theme = getStudioTheme(this.state.studio);
-    const desiredShadowType = q === 'ultra' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    const desiredShadowType = THREE.PCFShadowMap;
     if (this.renderer.shadowMap.type !== desiredShadowType) {
       this.renderer.shadowMap.type = desiredShadowType;
     }
@@ -2391,7 +2391,7 @@ export class BMWSceneController {
             : q === 'high'
               ? Math.min(dpr, 1.0)
               : q === 'ultra'
-                ? Math.min(dpr, 2.0)
+                ? Math.min(dpr, 1.5)
                 : Math.min(dpr, 1.0);
       this.maxPixelRatio = this.isSoftwareGl ? 1 : targetCap;
       this.currentPixelRatio = this.maxPixelRatio;

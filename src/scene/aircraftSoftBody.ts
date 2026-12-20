@@ -93,6 +93,15 @@ export class A320SoftBodyLattice {
   private readonly detachedSet = new Set<SoftBodyRegion>();
   private readonly force: Float32Array;
   private wingFlexFiltered = 0;
+  private readonly hitScratch: SoftBodyCollisionResult = {
+    hit: false,
+    pen: 0,
+    nx: 0,
+    ny: 1,
+    nz: 0,
+    kind: 'ground',
+    id: 'ground',
+  };
 
   constructor() {
     const tmpNodes: Array<{ x: number; y: number; z: number; m: number; maxD: number; reg: SoftBodyRegion }> = [];
@@ -324,7 +333,7 @@ export class A320SoftBodyLattice {
   }
 
   /** Subtle realistic Airbus wing dihedral flex under flight G-load (pure elastic, zero damage). */
-  public updateAeroFlex(gLoad: number, onGround: boolean, dt: number): void {
+  public updateAeroFlex(gLoad: number, onGround: boolean, dt: number, skipSync = false): void {
     const target = onGround ? 0 : clamp((gLoad - 1.0) * 0.28, -0.32, 0.72);
     this.wingFlexFiltered += (target - this.wingFlexFiltered) * Math.min(1, dt * 6);
     for (let i = 0; i < this.nodeCount; i++) {
@@ -336,7 +345,7 @@ export class A320SoftBodyLattice {
         this.flexOffset[i * 3 + 1] = 0;
       }
     }
-    this.syncDispBuffer();
+    if (!skipSync) this.syncDispBuffer();
   }
 
   /** Inject localized impact dent impulse into nodes closest to a body-frame hit point. */
@@ -391,7 +400,7 @@ export class A320SoftBodyLattice {
 
     const steps = 4;
     const h = clamp(dt, 0.0005, 0.033) / steps;
-    const hit: SoftBodyCollisionResult = { hit: false, pen: 0, nx: 0, ny: 1, nz: 0, kind: 'ground', id: 'ground' };
+    const hit = this.hitScratch;
 
     for (let s = 0; s < steps; s++) {
       this.force.fill(0);
@@ -406,7 +415,7 @@ export class A320SoftBodyLattice {
         const dx = this.pos[b3] - this.pos[a3];
         const dy = this.pos[b3 + 1] - this.pos[a3 + 1];
         const dz = this.pos[b3 + 2] - this.pos[a3 + 2];
-        const len = Math.hypot(dx, dy, dz);
+        const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (len < 1e-4) continue;
 
         const invLen = 1 / len;
@@ -463,9 +472,12 @@ export class A320SoftBodyLattice {
         this.vel[i3 + 2] = (this.vel[i3 + 2] + this.force[i3 + 2] * im * h) * dampExp;
 
         // Clamp node speeds for numerical stability during violent explosions
-        const spd = Math.hypot(this.vel[i3], this.vel[i3 + 1], this.vel[i3 + 2]);
-        if (spd > 42) {
-          const sc = 42 / spd;
+        const vx = this.vel[i3];
+        const vy = this.vel[i3 + 1];
+        const vz = this.vel[i3 + 2];
+        const spdSq = vx * vx + vy * vy + vz * vz;
+        if (spdSq > 1764) {
+          const sc = 42 / Math.sqrt(spdSq);
           this.vel[i3] *= sc;
           this.vel[i3 + 1] *= sc;
           this.vel[i3 + 2] *= sc;
@@ -543,10 +555,10 @@ export class A320SoftBodyLattice {
         const dxR = this.pos[i3] - this.restPos[i3];
         const dyR = this.pos[i3 + 1] - this.restPos[i3 + 1];
         const dzR = this.pos[i3 + 2] - this.restPos[i3 + 2];
-        const dR = Math.hypot(dxR, dyR, dzR);
+        const dRSq = dxR * dxR + dyR * dyR + dzR * dzR;
         const maxD = this.maxDisp[i];
-        if (dR > maxD) {
-          const sc = maxD / dR;
+        if (dRSq > maxD * maxD) {
+          const sc = maxD / Math.sqrt(dRSq);
           this.pos[i3] = this.restPos[i3] + dxR * sc;
           this.pos[i3 + 1] = this.restPos[i3 + 1] + dyR * sc;
           this.pos[i3 + 2] = this.restPos[i3 + 2] + dzR * sc;
@@ -563,13 +575,13 @@ export class A320SoftBodyLattice {
     let crushed = 0;
     for (let i = 0; i < this.nodeCount; i++) {
       const i3 = i * 3;
-      const dx = this.pos[i3] - this.restPos[i3] + this.flexOffset[i3];
-      const dy = this.pos[i3 + 1] - this.restPos[i3 + 1] + this.flexOffset[i3 + 1];
-      const dz = this.pos[i3 + 2] - this.restPos[i3 + 2] + this.flexOffset[i3 + 2];
-      this.disp[i3] = dx;
-      this.disp[i3 + 1] = dy;
-      this.disp[i3 + 2] = dz;
-      const dm = Math.hypot(this.pos[i3] - this.restPos[i3], this.pos[i3 + 1] - this.restPos[i3 + 1], this.pos[i3 + 2] - this.restPos[i3 + 2]);
+      const dxR = this.pos[i3] - this.restPos[i3];
+      const dyR = this.pos[i3 + 1] - this.restPos[i3 + 1];
+      const dzR = this.pos[i3 + 2] - this.restPos[i3 + 2];
+      this.disp[i3] = dxR + this.flexOffset[i3];
+      this.disp[i3 + 1] = dyR + this.flexOffset[i3 + 1];
+      this.disp[i3 + 2] = dzR + this.flexOffset[i3 + 2];
+      const dm = Math.sqrt(dxR * dxR + dyR * dyR + dzR * dzR);
       if (dm > maxD) maxD = dm;
       if (dm > 0.25) crushed++;
       sumDmg += this.dmg[i];

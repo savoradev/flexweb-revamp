@@ -389,7 +389,7 @@ const FIRE_VERT = /* glsl */ `
     vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mvPos;
     float dist = max(1.0, -mvPos.z);
-    gl_PointSize = clamp(aSize * uScale / dist, 2.0, 280.0);
+    gl_PointSize = clamp(aSize * uScale / dist, 2.0, 180.0);
   }
 `;
 
@@ -445,7 +445,7 @@ const SMOKE_VERT = /* glsl */ `
     vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mvPos;
     float dist = max(1.0, -mvPos.z);
-    gl_PointSize = clamp(aSize * uScale / dist, 2.0, 300.0);
+    gl_PointSize = clamp(aSize * uScale / dist, 2.0, 210.0);
   }
 `;
 
@@ -516,6 +516,12 @@ class CrashFxPool {
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpBufSize = new THREE.Vector2();
   private readonly tmpColor = new THREE.Color();
+  private readonly cSparkHi = new THREE.Color('#fff6b8');
+  private readonly cSparkLo = new THREE.Color('#ff9c1f');
+  private readonly cEmber = new THREE.Color('#ffbd55');
+  private readonly cDebrisLt = new THREE.Color('#f1f5f9');
+  private readonly cDebrisMd = new THREE.Color('#94a3b8');
+  private readonly cDebrisDk = new THREE.Color('#334155');
   private readonly disposables: Array<{ dispose: () => void }> = [];
 
   constructor(scene: THREE.Scene) {
@@ -745,7 +751,7 @@ class CrashFxPool {
           maxLife: 0.45 + Math.random() * 0.55,
           size: 0.75 + Math.random() * 0.75,
           rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0,
-          color: new THREE.Color(i % 2 === 0 ? '#fff5b0' : '#ff981f'),
+          color: i % 2 === 0 ? this.cSparkHi : this.cSparkLo,
         });
       }
       // Spinning metallic shards
@@ -762,7 +768,7 @@ class CrashFxPool {
           size: 0.9 + Math.random() * 1.35,
           rx: Math.random() * 6, ry: Math.random() * 6, rz: Math.random() * 6,
           wrx: (Math.random() - 0.5) * 14, wry: (Math.random() - 0.5) * 14,
-          color: new THREE.Color(i % 3 === 0 ? '#f1f5f9' : i % 2 === 0 ? '#94a3b8' : '#334155'),
+          color: i % 3 === 0 ? this.cDebrisLt : i % 2 === 0 ? this.cDebrisMd : this.cDebrisDk,
         });
       }
       return;
@@ -783,7 +789,7 @@ class CrashFxPool {
           size: 1.0 + Math.random() * 1.3,
           rx: Math.random() * 6, ry: Math.random() * 6, rz: Math.random() * 6,
           wrx: (Math.random() - 0.5) * 12, wry: (Math.random() - 0.5) * 12,
-          color: new THREE.Color(i % 2 === 0 ? '#cbd5e1' : '#475569'),
+          color: i % 2 === 0 ? this.cDebrisLt : this.cDebrisDk,
         });
       }
       return;
@@ -803,7 +809,7 @@ class CrashFxPool {
         maxLife: 0.28 + Math.random() * 0.34,
         size: 0.55 + Math.random() * 0.75,
         rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0,
-        color: new THREE.Color(i % 2 === 0 ? '#fff6b8' : '#ffaa28'),
+        color: i % 2 === 0 ? this.cSparkHi : this.cSparkLo,
       });
     }
   }
@@ -865,7 +871,7 @@ class CrashFxPool {
         maxLife: 0.7 + Math.random() * 0.6,
         size: 0.42,
         rx: 0, ry: 0, rz: 0, wrx: 0, wry: 0,
-        color: new THREE.Color('#ffbd55'),
+        color: this.cEmber,
       });
     }
   }
@@ -925,10 +931,14 @@ class CrashFxPool {
     this.fireList.length = wf;
     this.fireGeo.setDrawRange(0, wf);
     if (wf > 0) {
-      (this.fireGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-      (this.fireGeo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
-      (this.fireGeo.getAttribute('aAngle') as THREE.BufferAttribute).needsUpdate = true;
-      (this.fireGeo.getAttribute('aLife') as THREE.BufferAttribute).needsUpdate = true;
+      const pAttr = this.fireGeo.getAttribute('position') as THREE.BufferAttribute;
+      const sAttr = this.fireGeo.getAttribute('aSize') as THREE.BufferAttribute;
+      const aAttr = this.fireGeo.getAttribute('aAngle') as THREE.BufferAttribute;
+      const lAttr = this.fireGeo.getAttribute('aLife') as THREE.BufferAttribute;
+      pAttr.clearUpdateRanges(); pAttr.addUpdateRange(0, wf * 3); pAttr.needsUpdate = true;
+      sAttr.clearUpdateRanges(); sAttr.addUpdateRange(0, wf); sAttr.needsUpdate = true;
+      aAttr.clearUpdateRanges(); aAttr.addUpdateRange(0, wf); aAttr.needsUpdate = true;
+      lAttr.clearUpdateRanges(); lAttr.addUpdateRange(0, wf); lAttr.needsUpdate = true;
     }
 
     // Update billowing smoke & dust billboards
@@ -962,11 +972,16 @@ class CrashFxPool {
     this.smokeList.length = ws;
     this.smokeGeo.setDrawRange(0, ws);
     if (ws > 0) {
-      (this.smokeGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-      (this.smokeGeo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
-      (this.smokeGeo.getAttribute('aAngle') as THREE.BufferAttribute).needsUpdate = true;
-      (this.smokeGeo.getAttribute('aLife') as THREE.BufferAttribute).needsUpdate = true;
-      (this.smokeGeo.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
+      const pAttr = this.smokeGeo.getAttribute('position') as THREE.BufferAttribute;
+      const sAttr = this.smokeGeo.getAttribute('aSize') as THREE.BufferAttribute;
+      const aAttr = this.smokeGeo.getAttribute('aAngle') as THREE.BufferAttribute;
+      const lAttr = this.smokeGeo.getAttribute('aLife') as THREE.BufferAttribute;
+      const cAttr = this.smokeGeo.getAttribute('aColor') as THREE.BufferAttribute;
+      pAttr.clearUpdateRanges(); pAttr.addUpdateRange(0, ws * 3); pAttr.needsUpdate = true;
+      sAttr.clearUpdateRanges(); sAttr.addUpdateRange(0, ws); sAttr.needsUpdate = true;
+      aAttr.clearUpdateRanges(); aAttr.addUpdateRange(0, ws); aAttr.needsUpdate = true;
+      lAttr.clearUpdateRanges(); lAttr.addUpdateRange(0, ws); lAttr.needsUpdate = true;
+      cAttr.clearUpdateRanges(); cAttr.addUpdateRange(0, ws * 3); cAttr.needsUpdate = true;
     }
 
     // Update velocity-aligned spark streaks
@@ -1103,8 +1118,14 @@ export class AirportSceneController {
   private lastPrevY = 0;
   private lastPrevZ = 0;
   private isSoftwareGl = false;
+  private shadowDirty = true;
   private shakeIntensity = 0;
   private fxEmitTimer = 0;
+  private readonly glowSources: Array<{ x: number; z: number; intensity: number }> = Array.from(
+    { length: 6 },
+    () => ({ x: 0, z: 0, intensity: 0 })
+  );
+  private readonly glowView: Array<{ x: number; z: number; intensity: number }> = [];
 
   // Live merged keyboard + touch control state
   private readonly keys = new Set<string>();
@@ -1151,6 +1172,8 @@ export class AirportSceneController {
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.domElement.style.touchAction = 'none';
     this.container.appendChild(this.renderer.domElement);
 
@@ -1197,6 +1220,7 @@ export class AirportSceneController {
         this.aircraft = rig;
         this.scene.add(rig.root);
         this.scene.add(rig.detachedRoot);
+        this.shadowDirty = true;
         this.syncAircraftTransform();
         this.onLoading(false, 100);
       })
@@ -1239,6 +1263,7 @@ export class AirportSceneController {
 
   public setStudio(studio: StudioId): void {
     this.airport.applyTheme(studio);
+    this.shadowDirty = true;
   }
 
   public setMuted(muted: boolean): void {
@@ -1282,6 +1307,7 @@ export class AirportSceneController {
               ? Math.min(dpr, 1.5)
               : Math.min(dpr, 1.0);
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : targetDpr);
+    this.shadowDirty = true;
   }
 
   public setTouchPatch(patch: Partial<FlightControls>): void {
@@ -1355,6 +1381,7 @@ export class AirportSceneController {
     this.fxPool.clear();
     this.shakeIntensity = 0;
     this.fxEmitTimer = 0;
+    this.shadowDirty = true;
     this.throttleCmd = 0;
     this.touchPatch = {};
     this.userOrbitedOffset = false;
@@ -1372,6 +1399,7 @@ export class AirportSceneController {
     this.fxPool.clear();
     this.shakeIntensity = 0;
     this.fxEmitTimer = 0;
+    this.shadowDirty = true;
     this.throttleCmd = this.physics.controls.throttle;
     this.touchPatch = {};
     this.userOrbitedOffset = false;
@@ -1550,11 +1578,13 @@ export class AirportSceneController {
     }
 
     if (this.physics.engineFire) {
-      const glows: Array<{ x: number; z: number; intensity: number }> = [
-        { x: this.physics.x, z: this.physics.z, intensity: Math.max(0.85, this.physics.fireIntensity * 1.15) },
-      ];
+      let gi = 0;
+      const g0 = this.glowSources[gi++];
+      g0.x = this.physics.x;
+      g0.z = this.physics.z;
+      g0.intensity = Math.max(0.85, this.physics.fireIntensity * 1.15);
       this.fxEmitTimer += dt;
-      const shouldEmit = this.fxEmitTimer >= 0.068;
+      const shouldEmit = this.fxEmitTimer >= 0.072;
       if (shouldEmit) {
         this.fxEmitTimer = 0;
         this.fxPool.emitPlume(
@@ -1564,20 +1594,29 @@ export class AirportSceneController {
           Math.max(0.95, this.physics.fireIntensity * 1.2)
         );
       }
-      for (const dp of this.physics.detachedParts) {
+      for (let i = 0; i < this.physics.detachedParts.length; i++) {
+        const dp = this.physics.detachedParts[i];
         if (!dp.active) continue;
         const isFuel = dp.id === 'wingL' || dp.id === 'wingR';
         const isEng = dp.id === 'engineL' || dp.id === 'engineR';
         if (!isFuel && !isEng) continue;
         const inten = isFuel ? 0.96 : 0.78;
-        glows.push({ x: dp.x, z: dp.z, intensity: inten * 0.85 });
+        if (gi < this.glowSources.length) {
+          const slot = this.glowSources[gi++];
+          slot.x = dp.x;
+          slot.z = dp.z;
+          slot.intensity = inten * 0.85;
+        }
         if (shouldEmit) {
           this.fxPool.emitPlume(dp.x, Math.max(0.75, dp.y + 0.35), dp.z, inten, 1.0);
         }
       }
-      this.fxPool.syncFireGlows(glows, this.simTime);
+      this.glowView.length = gi;
+      for (let i = 0; i < gi; i++) this.glowView[i] = this.glowSources[i];
+      this.fxPool.syncFireGlows(this.glowView, this.simTime);
     } else {
-      this.fxPool.syncFireGlows([], this.simTime);
+      this.glowView.length = 0;
+      this.fxPool.syncFireGlows(this.glowView, this.simTime);
     }
 
     this.fxPool.update(dt, this.camera, this.renderer);
@@ -1586,6 +1625,27 @@ export class AirportSceneController {
     this.syncAircraftTransform();
     this.airport.update(this.simTime, this.physics.x, this.physics.y, this.physics.z);
     this.updateCamera();
+
+    // Update 2048x2048 shadow map every frame while moving/crashing (zero lag/flicker!), skip when parked/settled
+    if (this.renderer.shadowMap.enabled) {
+      let movingDebris = false;
+      for (let i = 0; i < this.physics.detachedParts.length; i++) {
+        const dp = this.physics.detachedParts[i];
+        if (dp.active && !dp.settled) {
+          movingDebris = true;
+          break;
+        }
+      }
+      const moving =
+        this.physics.airspeedMs > 0.08 ||
+        Math.abs(this.physics.pitchRate) + Math.abs(this.physics.rollRate) + Math.abs(this.physics.yawRate) > 0.005 ||
+        movingDebris ||
+        (this.physics.crashed && this.physics.crashAge < 3.5);
+      if (this.shadowDirty || moving) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.shadowDirty = false;
+      }
+    }
 
     // Non-drifting camera shake around render() so OrbitControls target never shifts permanently
     if (this.shakeIntensity > 0.01) {

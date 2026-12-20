@@ -63,12 +63,15 @@ export class AircraftGpuSkinningState {
     }
   }
 
+  private prevActive = -1;
+
   public upload(lattice: A320SoftBodyLattice): void {
     const n = Math.min(SB_TEX_WIDTH, lattice.nodeCount);
     const data = this.texData;
     const disp = lattice.disp;
     const dmg = lattice.dmg;
     let hasAny = false;
+    let dirty = false;
     for (let i = 0; i < n; i++) {
       const i3 = i * 3;
       const i4 = i * 4;
@@ -76,16 +79,31 @@ export class AircraftGpuSkinningState {
       const dy = disp[i3 + 1];
       const dz = disp[i3 + 2];
       const dm = dmg[i];
-      data[i4] = dx;
-      data[i4 + 1] = dy;
-      data[i4 + 2] = dz;
-      data[i4 + 3] = dm;
+      if (
+        Math.abs(data[i4] - dx) > 0.0005 ||
+        Math.abs(data[i4 + 1] - dy) > 0.0005 ||
+        Math.abs(data[i4 + 2] - dz) > 0.0005 ||
+        Math.abs(data[i4 + 3] - dm) > 0.002
+      ) {
+        data[i4] = dx;
+        data[i4 + 1] = dy;
+        data[i4 + 2] = dz;
+        data[i4 + 3] = dm;
+        dirty = true;
+      }
       if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 0.002 || dm > 0.005) {
         hasAny = true;
       }
     }
-    this.uniforms.uSbActive.value = hasAny ? 1 : 0;
-    this.dataTexture.needsUpdate = true;
+    const nextActive = hasAny ? 1 : 0;
+    if (nextActive !== this.prevActive) {
+      this.prevActive = nextActive;
+      this.uniforms.uSbActive.value = nextActive;
+      dirty = true;
+    }
+    if (dirty) {
+      this.dataTexture.needsUpdate = true;
+    }
   }
 
   public patchMaterial(mat: THREE.Material): void {

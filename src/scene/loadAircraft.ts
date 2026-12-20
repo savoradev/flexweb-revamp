@@ -636,10 +636,10 @@ export async function loadAirbusA320(
       grp.quaternion.setFromEuler(tmpEuler);
     }
 
-    // 2. Progressive fuselage soot scorching during fire
-    if (Math.abs(fireIntensity - lastFireLevel) > 0.025) {
-      lastFireLevel = fireIntensity;
-      const darkT = Math.min(0.62, fireIntensity * 0.58);
+    // 2. Monotonic progressive fuselage soot scorching during fire (zero flickering / wasted material mutations!)
+    const darkT = Math.min(0.62, fireIntensity * 0.58);
+    if (darkT > lastFireLevel + 0.04) {
+      lastFireLevel = darkT;
       for (const [mat, origColor] of scorchMats.entries()) {
         mat.color.copy(origColor).lerp(tmpSoot, darkT);
       }

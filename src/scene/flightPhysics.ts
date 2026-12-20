@@ -198,6 +198,54 @@ export const PART_PROBES: Record<BreakupPartId, readonly { bx: number; by: numbe
   gearMainR: [{ bx: 0, by: 0, bz: 0, r: 0.78 }],
 };
 
+const WRECKAGE_PROBES: readonly { bx: number; by: number; bz: number; r: number; nose?: boolean; skip?: BreakupPartId }[] = [
+  { bx: 0, by: -0.2, bz: 15.6, r: 0.9, nose: true, skip: 'fuseNose' },
+  { bx: 0, by: 1.85, bz: 10.5, r: 1.0, skip: 'fuseNose' },
+  { bx: 0, by: -1.65, bz: 10.5, r: 0.9, skip: 'fuseNose' },
+  { bx: 2.05, by: 0.1, bz: 6.0, r: 0.7 },
+  { bx: -2.05, by: 0.1, bz: 6.0, r: 0.7 },
+  { bx: 0, by: 2.25, bz: 0.0, r: 1.0 },
+  { bx: 0, by: -1.95, bz: 0.0, r: 0.95 },
+  { bx: 2.1, by: 0.1, bz: -1.5, r: 0.7 },
+  { bx: -2.1, by: 0.1, bz: -1.5, r: 0.7 },
+  { bx: 0, by: 2.15, bz: -7.5, r: 0.9 },
+  { bx: 0, by: -1.8, bz: -7.5, r: 0.9 },
+  { bx: 0, by: 0.7, bz: -18.5, r: 0.95, skip: 'fuseTail' },
+  { bx: 6.1, by: 1.35, bz: -20.0, r: 0.5, skip: 'tailL' },
+  { bx: -6.1, by: 1.35, bz: -20.0, r: 0.5, skip: 'tailR' },
+  { bx: 0, by: 8.0, bz: -20.0, r: 0.55, skip: 'fin' },
+  { bx: 9.8, by: 0.0, bz: -2.0, r: 0.75, skip: 'wingL' },
+  { bx: -9.8, by: 0.0, bz: -2.0, r: 0.75, skip: 'wingR' },
+  { bx: 17.5, by: 0.3, bz: -4.2, r: 0.55, skip: 'wingL' },
+  { bx: -17.5, by: 0.3, bz: -4.2, r: 0.55, skip: 'wingR' },
+  { bx: 5.64, by: -2.05, bz: 2.0, r: 1.1, skip: 'engineL' },
+  { bx: -5.64, by: -2.05, bz: 2.0, r: 1.1, skip: 'engineR' },
+];
+
+const AIRFRAME_PROBES: readonly { name: string; bx: number; by: number; bz: number; r: number; part: BreakupPartId | null }[] = [
+  { name: 'nose', bx: 0, by: -0.35, bz: 15.8, r: 0.75, part: null },
+  { name: 'crown', bx: 0, by: 2.0, bz: 10.2, r: 0.85, part: null },
+  { name: 'crown', bx: 0, by: 2.25, bz: 0.0, r: 0.9, part: null },
+  { name: 'crown', bx: 0, by: 2.15, bz: -7.5, r: 0.85, part: null },
+  { name: 'flank', bx: 2.05, by: 0.1, bz: 5.5, r: 0.6, part: null },
+  { name: 'flank', bx: -2.05, by: 0.1, bz: 5.5, r: 0.6, part: null },
+  { name: 'flank', bx: 2.1, by: 0.1, bz: -2.0, r: 0.6, part: null },
+  { name: 'flank', bx: -2.1, by: 0.1, bz: -2.0, r: 0.6, part: null },
+  { name: 'belly', bx: 0, by: -2.05, bz: 0.0, r: 0.8, part: null },
+  { name: 'belly', bx: 0, by: -1.85, bz: 7.2, r: 0.75, part: null },
+  { name: 'belly', bx: 0, by: -1.8, bz: -7.5, r: 0.75, part: null },
+  { name: 'tail', bx: 0, by: 0.9, bz: -19.0, r: 0.45, part: null },
+  { name: 'tailTipL', bx: 6.1, by: 1.35, bz: -20.2, r: 0.45, part: 'tailL' },
+  { name: 'tailTipR', bx: -6.1, by: 1.35, bz: -20.2, r: 0.45, part: 'tailR' },
+  { name: 'finTop', bx: 0, by: 8.2, bz: -20.5, r: 0.5, part: 'fin' },
+  { name: 'wingMidL', bx: 9.8, by: 0.0, bz: -2.0, r: 0.65, part: 'wingL' },
+  { name: 'wingMidR', bx: -9.8, by: 0.0, bz: -2.0, r: 0.65, part: 'wingR' },
+  { name: 'wingTipL', bx: 17.8, by: 0.3, bz: -4.3, r: 0.45, part: 'wingL' },
+  { name: 'wingTipR', bx: -17.8, by: 0.3, bz: -4.3, r: 0.45, part: 'wingR' },
+  { name: 'engineL', bx: 5.64, by: -2.05, bz: 2.0, r: 0.82, part: 'engineL' },
+  { name: 'engineR', bx: -5.64, by: -2.05, bz: 2.0, r: 0.82, part: 'engineR' },
+];
+
 export interface DetachedPartState {
   id: BreakupPartId;
   active: boolean;
@@ -447,13 +495,15 @@ export function resolvePointAirportCollision(
       const rAtY = c.rBot + (c.rTop - c.rBot) * t;
       const dx = px - c.x;
       const dz = pz - c.z;
-      const dist = Math.hypot(dx, dz);
+      const distSq = dx * dx + dz * dz;
+      const dist = Math.sqrt(distSq);
       const dyTop = py - c.yMax;
       if (dyTop > 0) {
         // Above cap: sphere vs top circular disk
         const radExcess = Math.max(0, dist - rAtY);
-        const capDist = Math.hypot(radExcess, dyTop);
-        if (capDist >= sphereR) continue;
+        const capDistSq = radExcess * radExcess + dyTop * dyTop;
+        if (capDistSq >= sphereR * sphereR) continue;
+        const capDist = Math.sqrt(capDistSq);
         const pen = sphereR - capDist;
         if (!out.hit || pen > out.pen) {
           out.hit = true;
@@ -499,7 +549,9 @@ export function resolvePointAirportCollision(
   }
 
   // 4. 32 elliptical cone horizon mountains (true perpendicular penetration against smooth 16-seg ConeGeometry!)
-  if (Math.hypot(px, pz - 1050) > 1750 - sphereR) {
+  const hillOriginDz = pz - 1050;
+  const hillMinR = 1750 - sphereR;
+  if (px * px + hillOriginDz * hillOriginDz > hillMinR * hillMinR) {
     for (let i = 0; i < AIRPORT_HILLS.length; i++) {
       const h = AIRPORT_HILLS[i];
       const wx = px - h.cx;
@@ -510,13 +562,13 @@ export function resolvePointAirportCollision(
       const lz = wx * h.sinR + wz * h.cosR;
       const rxN = lx / h.radius;
       const rzN = lz / h.radiusZ;
-      const rf = Math.hypot(rxN, rzN);
+      const rf = Math.sqrt(rxN * rxN + rzN * rzN);
       const padFrac = sphereR / Math.max(10, Math.min(h.radius, h.radiusZ));
       if (rf >= 1.0 + padFrac) continue;
       const surfY = h.baseY + h.height * Math.max(0, 1 - rf);
       const slopeX = rf > 1e-3 ? (rxN / rf) * (h.height / h.radius) : 0;
       const slopeZ = rf > 1e-3 ? (rzN / rf) * (h.height / h.radiusZ) : 0;
-      const invLen = 1 / Math.hypot(slopeX, 1, slopeZ);
+      const invLen = 1 / Math.sqrt(slopeX * slopeX + 1 + slopeZ * slopeZ);
       const uny = invLen;
       const perpDist = (py - surfY) * uny;
       if (perpDist < sphereR) {
@@ -550,8 +602,10 @@ export function resolveSegmentAirportCollision(
   out: AirportCollisionHit,
   sphereR = 0
 ): boolean {
-  const dist = Math.hypot(bx - ax, by - ay, bz - az);
-  if (dist > 1.2) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  if (dx * dx + dy * dy + dz * dz > 1.44) {
     const mx = 0.5 * (ax + bx);
     const my = 0.5 * (ay + by);
     const mz = 0.5 * (az + bz);
@@ -711,6 +765,14 @@ export class AircraftFlightPhysics {
     kind: 'ground',
     id: 'ground',
   };
+  private readonly fusePoseScratch = {
+    x: 0, y: 0, z: 0,
+    rx: 1, ry: 0, rz: 0,
+    ux: 0, uy: 1, uz: 0,
+    fx: 0, fy: 0, fz: 1,
+  };
+  private readonly detachedPosesScratch: Partial<Record<SoftBodyRegion, DetachedPoseQuery>> = {};
+  private readonly detachedPosePool: Record<string, DetachedPoseQuery> = Object.create(null);
 
   public controls: FlightControls = {
     pitch: 0,
@@ -1304,24 +1366,34 @@ export class AircraftFlightPhysics {
     this.stepDetachedParts(clampedDt);
 
     // Step real 52-node elasto-plastic A320 soft-body lattice (plus subtle flight wing aero-flex!)
-    this.softBody.updateAeroFlex(this.gLoad, this.onGround || this.crashed, clampedDt);
+    this.softBody.updateAeroFlex(this.gLoad, this.onGround || this.crashed, clampedDt, this.softBody.active);
     if (this.softBody.active) {
-      const detachedPoses: Partial<Record<SoftBodyRegion, DetachedPoseQuery>> = {};
-      const makePose = (dp: DetachedPartState, px: number, py: number, pz: number): DetachedPoseQuery => {
+      const detachedPoses = this.detachedPosesScratch;
+      for (const k in detachedPoses) {
+        delete detachedPoses[k as SoftBodyRegion];
+      }
+      const fillPose = (key: string, dp: DetachedPartState, px: number, py: number, pz: number): DetachedPoseQuery => {
+        let q = this.detachedPosePool[key];
+        if (!q) {
+          q = {
+            active: true, px: 0, py: 0, pz: 0, x: 0, y: 0, z: 0,
+            rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0, fx: 0, fy: 0, fz: 1,
+          };
+          this.detachedPosePool[key] = q;
+        }
         const cy = Math.cos(dp.yaw);
         const sy = Math.sin(dp.yaw);
         const cp = Math.cos(-dp.pitch);
         const sp = Math.sin(-dp.pitch);
         const cr = Math.cos(dp.roll);
         const sr = Math.sin(dp.roll);
-        return {
-          active: true,
-          px, py, pz,
-          x: dp.x, y: dp.y, z: dp.z,
-          rx: cy * cr + sy * sp * sr, ry: cp * sr, rz: -sy * cr + cy * sp * sr,
-          ux: -cy * sr + sy * sp * cr, uy: cp * cr, uz: sy * sr + cy * sp * cr,
-          fx: sy * cp, fy: -sp, fz: cy * cp,
-        };
+        q.active = true;
+        q.px = px; q.py = py; q.pz = pz;
+        q.x = dp.x; q.y = dp.y; q.z = dp.z;
+        q.rx = cy * cr + sy * sp * sr; q.ry = cp * sr; q.rz = -sy * cr + cy * sp * sr;
+        q.ux = -cy * sr + sy * sp * cr; q.uy = cp * cr; q.uz = sy * sr + cy * sp * cr;
+        q.fx = sy * cp; q.fy = -sp; q.fz = cy * cp;
+        return q;
       };
       let fuseTailDp: DetachedPartState | undefined;
       for (let i = 0; i < this.detachedParts.length; i++) {
@@ -1330,25 +1402,25 @@ export class AircraftFlightPhysics {
         if (dp.id === 'gearNose' || dp.id === 'gearMainL' || dp.id === 'gearMainR') continue;
         if (dp.id === 'fuseTail') fuseTailDp = dp;
         const spec = PART_SPECS[dp.id];
-        detachedPoses[dp.id as SoftBodyRegion] = makePose(dp, spec.px, spec.py, spec.pz);
+        detachedPoses[dp.id as SoftBodyRegion] = fillPose(dp.id, dp, spec.px, spec.py, spec.pz);
       }
       // If fuseTail snapped off while tail surfaces are still attached to it, carry their soft-body poses along!
       if (fuseTailDp) {
         const ftSpec = PART_SPECS.fuseTail;
         for (const sub of ['tailL', 'tailR', 'fin'] as const) {
           if (!detachedPoses[sub]) {
-            detachedPoses[sub] = makePose(fuseTailDp, ftSpec.px, ftSpec.py, ftSpec.pz);
+            detachedPoses[sub] = fillPose(sub, fuseTailDp, ftSpec.px, ftSpec.py, ftSpec.pz);
           }
         }
       }
+      const fp = this.fusePoseScratch;
+      fp.x = this.x; fp.y = this.y; fp.z = this.z;
+      fp.rx = this.rx; fp.ry = this.ry; fp.rz = this.rz;
+      fp.ux = this.ux; fp.uy = this.uy; fp.uz = this.uz;
+      fp.fx = this.fx; fp.fy = this.fy; fp.fz = this.fz;
       this.softBody.step(
         clampedDt,
-        {
-          x: this.x, y: this.y, z: this.z,
-          rx: this.rx, ry: this.ry, rz: this.rz,
-          ux: this.ux, uy: this.uy, uz: this.uz,
-          fx: this.fx, fy: this.fy, fz: this.fz,
-        },
+        fp,
         this.vx,
         this.vy,
         this.vz,
@@ -1605,30 +1677,7 @@ export class AircraftFlightPhysics {
     this.yaw += this.yawRate * h;
     this.updateBasis();
 
-    // 20 full-volume sphere-padded hull + still-attached extremity probes (no hollow crown/flank clipping!)
-    const probes: Array<{ bx: number; by: number; bz: number; r: number; nose?: boolean; skip?: BreakupPartId }> = [
-      { bx: 0, by: -0.2, bz: 15.6, r: 0.9, nose: true, skip: 'fuseNose' },
-      { bx: 0, by: 1.85, bz: 10.5, r: 1.0, skip: 'fuseNose' },
-      { bx: 0, by: -1.65, bz: 10.5, r: 0.9, skip: 'fuseNose' },
-      { bx: 2.05, by: 0.1, bz: 6.0, r: 0.7 },
-      { bx: -2.05, by: 0.1, bz: 6.0, r: 0.7 },
-      { bx: 0, by: 2.25, bz: 0.0, r: 1.0 },
-      { bx: 0, by: -1.95, bz: 0.0, r: 0.95 },
-      { bx: 2.1, by: 0.1, bz: -1.5, r: 0.7 },
-      { bx: -2.1, by: 0.1, bz: -1.5, r: 0.7 },
-      { bx: 0, by: 2.15, bz: -7.5, r: 0.9 },
-      { bx: 0, by: -1.8, bz: -7.5, r: 0.9 },
-      { bx: 0, by: 0.7, bz: -18.5, r: 0.95, skip: 'fuseTail' },
-      { bx: 6.1, by: 1.35, bz: -20.0, r: 0.5, skip: 'tailL' },
-      { bx: -6.1, by: 1.35, bz: -20.0, r: 0.5, skip: 'tailR' },
-      { bx: 0, by: 8.0, bz: -20.0, r: 0.55, skip: 'fin' },
-      { bx: 9.8, by: 0.0, bz: -2.0, r: 0.75, skip: 'wingL' },
-      { bx: -9.8, by: 0.0, bz: -2.0, r: 0.75, skip: 'wingR' },
-      { bx: 17.5, by: 0.3, bz: -4.2, r: 0.55, skip: 'wingL' },
-      { bx: -17.5, by: 0.3, bz: -4.2, r: 0.55, skip: 'wingR' },
-      { bx: 5.64, by: -2.05, bz: 2.0, r: 1.1, skip: 'engineL' },
-      { bx: -5.64, by: -2.05, bz: 2.0, r: 1.1, skip: 'engineR' },
-    ];
+    const probes = WRECKAGE_PROBES;
 
     const hit = this.hitScratch;
     let touching = false;
@@ -2182,38 +2231,8 @@ export class AircraftFlightPhysics {
       this.pitchRate = Math.max(0, this.pitchRate);
     }
 
-    // 8. 20-Point Swept Sphere-Padded Airframe Collision Probes against Buildings, Tower, Hangars, Poles, Hills & Ground!
     this.updateBasis();
-    const airframeProbes: Array<{
-      name: string;
-      bx: number;
-      by: number;
-      bz: number;
-      r: number;
-      part: BreakupPartId | null;
-    }> = [
-      { name: 'nose', bx: 0, by: -0.35, bz: 15.8, r: 0.75, part: null },
-      { name: 'crown', bx: 0, by: 2.0, bz: 10.2, r: 0.85, part: null },
-      { name: 'crown', bx: 0, by: 2.25, bz: 0.0, r: 0.9, part: null },
-      { name: 'crown', bx: 0, by: 2.15, bz: -7.5, r: 0.85, part: null },
-      { name: 'flank', bx: 2.05, by: 0.1, bz: 5.5, r: 0.6, part: null },
-      { name: 'flank', bx: -2.05, by: 0.1, bz: 5.5, r: 0.6, part: null },
-      { name: 'flank', bx: 2.1, by: 0.1, bz: -2.0, r: 0.6, part: null },
-      { name: 'flank', bx: -2.1, by: 0.1, bz: -2.0, r: 0.6, part: null },
-      { name: 'belly', bx: 0, by: -2.05, bz: 0.0, r: 0.8, part: null },
-      { name: 'belly', bx: 0, by: -1.85, bz: 7.2, r: 0.75, part: null },
-      { name: 'belly', bx: 0, by: -1.8, bz: -7.5, r: 0.75, part: null },
-      { name: 'tail', bx: 0, by: 0.9, bz: -19.0, r: 0.45, part: null },
-      { name: 'tailTipL', bx: 6.1, by: 1.35, bz: -20.2, r: 0.45, part: 'tailL' },
-      { name: 'tailTipR', bx: -6.1, by: 1.35, bz: -20.2, r: 0.45, part: 'tailR' },
-      { name: 'finTop', bx: 0, by: 8.2, bz: -20.5, r: 0.5, part: 'fin' },
-      { name: 'wingMidL', bx: 9.8, by: 0.0, bz: -2.0, r: 0.65, part: 'wingL' },
-      { name: 'wingMidR', bx: -9.8, by: 0.0, bz: -2.0, r: 0.65, part: 'wingR' },
-      { name: 'wingTipL', bx: 17.8, by: 0.3, bz: -4.3, r: 0.45, part: 'wingL' },
-      { name: 'wingTipR', bx: -17.8, by: 0.3, bz: -4.3, r: 0.45, part: 'wingR' },
-      { name: 'engineL', bx: 5.64, by: -2.05, bz: 2.0, r: 0.82, part: 'engineL' },
-      { name: 'engineR', bx: -5.64, by: -2.05, bz: 2.0, r: 0.82, part: 'engineR' },
-    ];
+    const airframeProbes = AIRFRAME_PROBES;
 
     const hit = this.hitScratch;
     const speed = Math.hypot(this.vx, this.vy, this.vz);
