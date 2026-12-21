@@ -41,7 +41,7 @@ class JetAudioEngine {
   public unlock(): void {
     if (this.ctx) {
       if (this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+        void this.ctx.resume().catch(() => {});
       }
       return;
     }
@@ -199,7 +199,7 @@ class JetAudioEngine {
   public dispose(): void {
     try {
       this.rumbleOsc?.stop();
-      void this.ctx?.close();
+      void this.ctx?.close().catch(() => {});
     } catch {
       // Ignore cleanup errors
     }

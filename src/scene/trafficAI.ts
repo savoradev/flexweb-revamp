@@ -27,10 +27,16 @@
  */
 
 import { CarModelId } from './carConfig';
-import { CITY_SPEC } from './cityLayout';
 import { HIGHWAY_SPEC } from './highwayLayout';
+import {
+  LAGO_SPEC,
+  LAGO_TRACK,
+  lagoRoadToWorld,
+  queryLagoRoad,
+  testLagoBarrierContact,
+} from './lagoLayout';
 
-export type TrafficMapMode = 'highway' | 'city';
+export type TrafficMapMode = 'highway' | 'lago';
 
 export type LaneChangePhase = 'none' | 'signaling' | 'changing';
 
@@ -68,7 +74,11 @@ export interface TrafficAgent {
   wheelRadius: number;
   /** World position (m) */
   x: number;
+  y: number;
   z: number;
+  /** Curved-road spline state (used in 'lago' mode) */
+  splineS: number;
+  splineLateral: number;
   /** Heading yaw (rad, 0 = +Z, PI = -Z) */
   yaw: number;
   /** World velocity (m/s) */
@@ -166,16 +176,11 @@ interface LaneCorridor {
   dir: 1 | -1;
 }
 
-const CITY_CORRIDORS: readonly LaneCorridor[] = [
-  // Grand Boulevard (x = 0): right-hand drive -> +Z uses negative X, -Z uses positive X
-  { laneXs: [-2.15, -5.45], laneSpeeds: [16.5, 13.5], dir: 1 },
-  { laneXs: [2.15, 5.45], laneSpeeds: [16.5, 13.5], dir: -1 },
-  // East Avenue (x = -80): 1 lane per direction
-  { laneXs: [-82.8], laneSpeeds: [13.5], dir: 1 },
-  { laneXs: [-77.2], laneSpeeds: [13.5], dir: -1 },
-  // West Avenue (x = +80): 1 lane per direction
-  { laneXs: [77.2], laneSpeeds: [13.5], dir: 1 },
-  { laneXs: [82.8], laneSpeeds: [13.5], dir: -1 },
+const LAGO_CORRIDORS: readonly LaneCorridor[] = [
+  // Right-hand forward lane (+s around Lago di Sera & Bosco Verde)
+  { laneXs: [LAGO_SPEC.forwardLaneLateral], laneSpeeds: [19.5], dir: 1 },
+  // Oncoming left-hand lane (-s around Lago di Sera & Bosco Verde)
+  { laneXs: [LAGO_SPEC.oncomingLaneLateral], laneSpeeds: [21.0], dir: -1 },
 ];
 
 const HIGHWAY_CORRIDORS: readonly LaneCorridor[] = [
@@ -248,10 +253,10 @@ export class SmartTrafficManager {
 
   constructor(mode: TrafficMapMode, initialCount?: number, seed = 20261221) {
     this.mode = mode;
-    this.corridors = mode === 'highway' ? HIGHWAY_CORRIDORS : CITY_CORRIDORS;
+    this.corridors = mode === 'highway' ? HIGHWAY_CORRIDORS : LAGO_CORRIDORS;
     this.initialSeed = seed;
     this.rand = mulberry32(seed);
-    this.initialCount = initialCount ?? (mode === 'highway' ? 12 : 8);
+    this.initialCount = initialCount ?? (mode === 'highway' ? 12 : 10);
     this.populateInitial(this.initialCount);
   }
 
@@ -278,46 +283,109 @@ export class SmartTrafficManager {
 
   private populateInitial(count: number): void {
     this.agents.length = 0;
-    const playerStartX = this.mode === 'highway' ? HIGHWAY_SPEC.spawnX : CITY_SPEC.spawnX;
-    const playerStartZ = this.mode === 'highway' ? HIGHWAY_SPEC.spawnZ : CITY_SPEC.spawnZ;
+
+    if (this.mode === 'lago') {
+      const L = LAGO_TRACK.totalLength;
+      const baseS = LAGO_SPEC.spawnS;
+      for (let i = 0; i < count; i++) {
+        const corridorIndex = i % 2 === 0 ? 1 : 0; // Balanced oncoming & forward traffic
+        const corridor = this.corridors[corridorIndex];
+        const lat = corridor.laneXs[0];
+
+        // Put an iconic emerald-green oncoming sports car & forward car right in view down Bosco Verde!
+        let sPos: number;
+        let customPaint: string | null = null;
+        if (i === 0) {
+          sPos = (baseS + 56) % L;
+          customPaint = '#1f5a3e'; // Iconic British/Alpine Racing Green oncoming coupe!
+        } else if (i === 1) {
+          sPos = (baseS + 108) % L;
+        } else {
+          const frac = (i - 1) / Math.max(1, count - 1);
+          sPos = (baseS + 160 + frac * (L - 220)) % L;
+        }
+
+        const spec = this.pickVehicleSpec();
+        const desiredSpeed = corridor.laneSpeeds[0] * (0.9 + this.rand() * 0.2);
+        const pose = lagoRoadToWorld(sPos, lat);
+        const yaw = corridor.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
+        const vx = Math.sin(yaw) * desiredSpeed;
+        const vz = Math.cos(yaw) * desiredSpeed;
+
+        this.agents.push({
+          id: this.nextId++,
+          modelId: spec.modelId,
+          paintHex: customPaint ?? this.pickPaintHex(),
+          length: spec.length,
+          width: spec.width,
+          wheelRadius: spec.wheelRadius,
+          x: pose.x,
+          y: pose.y,
+          z: pose.z,
+          splineS: sPos,
+          splineLateral: lat,
+          yaw,
+          vx,
+          vz,
+          speed: desiredSpeed,
+          accel: 0,
+          dir: corridor.dir,
+          corridorIndex,
+          laneIndex: 0,
+          targetLaneIndex: 0,
+          desiredSpeed,
+          timeHeadway: 1.35 + this.rand() * 0.4,
+          comfortDecel: 2.5 + this.rand() * 0.6,
+          maxAccel: 2.3 + this.rand() * 0.7,
+          aggressiveness: 0.4 + this.rand() * 0.4,
+          laneChangePhase: 'none',
+          signalTimer: 0,
+          signalDuration: 0.6,
+          laneChangeElapsed: 0,
+          laneChangeDuration: 2.6,
+          laneChangeStartX: lat,
+          laneChangeTargetX: lat,
+          laneChangeCooldown: 2.0,
+          braking: false,
+          brakeIntensity: 0,
+          signalLeft: false,
+          signalRight: false,
+          hazardsOn: false,
+          pitchRad: 0,
+          rollRad: 0,
+          wheelSpinRad: 0,
+          steerAngleRad: 0,
+          crashed: false,
+          crashTimer: 0,
+          spinRate: 0,
+          impacts: [],
+          damageLevel: 0,
+          brokenHeadlightL: false,
+          brokenHeadlightR: false,
+          brokenTaillightL: false,
+          brokenTaillightR: false,
+          crashTiltPitch: 0,
+          crashTiltRoll: 0,
+        });
+      }
+      return;
+    }
 
     for (let i = 0; i < count; i++) {
       // On Highway: ~75% northbound (player side for exciting overtaking/flow), ~25% oncoming southbound
-      // On City: ~65% Grand Boulevard (visible right away!), ~35% side avenues
-      let corridorIndex = 0;
-      if (this.mode === 'highway') {
-        corridorIndex = i % 4 === 3 ? 1 : 0;
-      } else {
-        if (i < Math.ceil(count * 0.65)) {
-          corridorIndex = i % 2 === 0 ? 0 : 1;
-        } else {
-          corridorIndex = 2 + ((i - Math.ceil(count * 0.65)) % 4);
-        }
-      }
-
+      const corridorIndex = i % 4 === 3 ? 1 : 0;
       const corridor = this.corridors[corridorIndex];
       const laneIndex = i % corridor.laneXs.length;
       const laneX = corridor.laneXs[laneIndex];
 
       // Space traffic cleanly ahead and behind player without ever overlapping spawn
       let z = 0;
-      if (this.mode === 'highway') {
-        if (corridor.dir === 1) {
-          // Distribute from +34 m ahead up to +310 m ahead, plus a couple behind at -50..-110 m
-          const nbSlot = Math.floor((i * 3) / 4);
-          z = nbSlot === 0 ? 42 : nbSlot === 1 ? 82 : 40 + nbSlot * 34 + (this.rand() - 0.5) * 10;
-        } else {
-          // Oncoming cars approaching from ahead (+70..+320 m)
-          const sbSlot = Math.floor(i / 4);
-          z = 75 + sbSlot * 78 + (this.rand() - 0.5) * 18;
-        }
+      if (corridor.dir === 1) {
+        const nbSlot = Math.floor((i * 3) / 4);
+        z = nbSlot === 0 ? 42 : nbSlot === 1 ? 82 : 40 + nbSlot * 34 + (this.rand() - 0.5) * 10;
       } else {
-        const range = CITY_SPEC.halfExtent - 34;
-        z = -range + ((i + 0.5) / count) * (range * 2) + (this.rand() - 0.5) * 14;
-        // Keep spawn corridor clear of player start
-        if (Math.abs(laneX - playerStartX) < 3.6 && Math.abs(z - playerStartZ) < 28) {
-          z = playerStartZ + (corridor.dir === 1 ? 44 : 58);
-        }
+        const sbSlot = Math.floor(i / 4);
+        z = 75 + sbSlot * 78 + (this.rand() - 0.5) * 18;
       }
 
       // Ensure minimum longitudinal spacing from existing agents in same lane
@@ -346,7 +414,10 @@ export class SmartTrafficManager {
         width: spec.width,
         wheelRadius: spec.wheelRadius,
         x: laneX,
+        y: 0,
         z,
+        splineS: 0,
+        splineLateral: laneX,
         yaw,
         vx: 0,
         vz: desiredSpeed * corridor.dir,
@@ -420,7 +491,10 @@ export class SmartTrafficManager {
       width: spec.width,
       wheelRadius: spec.wheelRadius,
       x: laneX,
+      y: 0,
       z: opts.z,
+      splineS: opts.z,
+      splineLateral: laneX,
       yaw,
       vx: 0,
       vz: speed * corridor.dir,
@@ -814,12 +888,25 @@ export class SmartTrafficManager {
           }
         }
 
-        // Keep crashed traffic inside highway guardrails
+        // Keep crashed traffic inside road guardrails & matching terrain height
         if (this.mode === 'highway') {
           if (a.dir === 1) {
             a.x = clamp(a.x, HIGHWAY_SPEC.rightGuardrailX + 1.1, -HIGHWAY_SPEC.medianHalfWidth - 1.1);
           } else {
             a.x = clamp(a.x, HIGHWAY_SPEC.medianHalfWidth + 1.1, HIGHWAY_SPEC.leftGuardrailX - 1.1);
+          }
+        } else if (this.mode === 'lago') {
+          const q = queryLagoRoad(a.x, a.z);
+          a.y = q.roadY;
+          const bar = testLagoBarrierContact(a.x, a.y + 0.5, a.z);
+          if (bar) {
+            a.x = bar.hitX + bar.normalX * 0.8;
+            a.z = bar.hitZ + bar.normalZ * 0.8;
+            const vn = a.vx * bar.normalX + a.vz * bar.normalZ;
+            if (vn < 0) {
+              a.vx -= vn * 1.25 * bar.normalX;
+              a.vz -= vn * 1.25 * bar.normalZ;
+            }
           }
         }
 
@@ -830,14 +917,13 @@ export class SmartTrafficManager {
             const other = this.agents[j];
             const tdx = other.x - a.x;
             const tdz = other.z - a.z;
-            const thW = (a.width + other.width) * 0.45;
-            const thL = (a.length + other.length) * 0.45;
-            if (Math.abs(tdx) < thW && Math.abs(tdz) < thL) {
+            const distSq = tdx * tdx + tdz * tdz;
+            if (distSq < 11.5) {
               const rvx = a.vx - other.vx;
               const rvz = a.vz - other.vz;
               const rSpd = Math.hypot(rvx, rvz);
               if (rSpd > 3.0) {
-                const dist = Math.hypot(tdx, tdz) || 1;
+                const dist = Math.sqrt(distSq) || 1;
                 const nx = tdx / dist;
                 const nz = tdz / dist;
                 const cx = (a.x + other.x) * 0.5;
@@ -863,8 +949,118 @@ export class SmartTrafficManager {
         }
 
         // Recycle distant crashed car once player drives well past it
-        if (a.crashTimer > 12 && Math.abs(a.z - player.z) > 220) {
+        if (a.crashTimer > 12 && Math.hypot(a.x - player.x, a.z - player.z) > 220) {
           this.recycleAgent(a, player);
+        }
+        continue;
+      }
+
+      // Dedicated curved-spline bidirectional AI loop for Lago di Sera
+      if (this.mode === 'lago') {
+        const L = LAGO_TRACK.totalLength;
+        const playerQ = queryLagoRoad(player.x, player.z);
+        let frontExists = false;
+        let frontDist = Infinity;
+        let frontSpeed = a.desiredSpeed;
+
+        // Check player ahead in same lane on spline
+        if (Math.abs(playerQ.lateral - a.splineLateral) < 1.9) {
+          const dsP = a.dir === 1 ? ((playerQ.s - a.splineS + L) % L) : ((a.splineS - playerQ.s + L) % L);
+          const gap = dsP - (a.length + player.length) * 0.5;
+          if (gap > -0.5 && gap < 85 && gap < frontDist) {
+            frontExists = true;
+            frontDist = Math.max(0.2, gap);
+            const pSpdAlong = (player.vx * playerQ.tx + player.vz * playerQ.tz) * a.dir;
+            frontSpeed = Math.max(0, pSpdAlong);
+          }
+        }
+        // Check other AI agents ahead in same lane on spline
+        for (let j = 0; j < this.agents.length; j++) {
+          if (j === i) continue;
+          const o = this.agents[j];
+          const oLat = o.crashed ? queryLagoRoad(o.x, o.z).lateral : o.splineLateral;
+          if (Math.abs(oLat - a.splineLateral) > 2.0) continue;
+          const oS = o.crashed ? queryLagoRoad(o.x, o.z).s : o.splineS;
+          const ds = a.dir === 1 ? ((oS - a.splineS + L) % L) : ((a.splineS - oS + L) % L);
+          const gap = ds - (a.length + o.length) * 0.5;
+          if (gap > -0.5 && gap < 85 && gap < frontDist) {
+            frontExists = true;
+            frontDist = Math.max(0.2, gap);
+            frontSpeed = o.crashed ? 0 : o.dir === a.dir ? o.speed : 0;
+          }
+        }
+
+        // Slow gently into tight alpine curves for authentic cornering speed
+        const curSample = lagoRoadToWorld(a.splineS, a.splineLateral).sample;
+        const curveMaxSpd = Math.min(a.desiredSpeed, 14 + 0.16 / (Math.abs(curSample.curvature) + 0.004));
+        const accel = this.computeIdmAccel(a, frontExists, frontDist, frontSpeed, curveMaxSpd);
+        a.accel = accel;
+        const nextSpeed = Math.max(0, a.speed + accel * clampedDt);
+        a.speed = nextSpeed;
+        a.splineS = ((a.splineS + nextSpeed * a.dir * clampedDt) % L + L) % L;
+
+        const pose = lagoRoadToWorld(a.splineS, a.splineLateral);
+        a.x = pose.x;
+        a.y = pose.y;
+        a.z = pose.z;
+        const targetYaw = a.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
+        a.yaw = targetYaw;
+        a.vx = Math.sin(targetYaw) * nextSpeed;
+        a.vz = Math.cos(targetYaw) * nextSpeed;
+
+        const isDecel = accel < -0.65 || (nextSpeed < 0.8 && frontExists && frontDist < 16);
+        a.braking = isDecel;
+        const targetBrake = isDecel ? clamp(-accel / 4.2, 0.45, 1.0) : 0;
+        a.brakeIntensity += (targetBrake - a.brakeIntensity) * (1 - Math.exp(-12 * clampedDt));
+
+        const latAccel = pose.sample.curvature * a.dir * nextSpeed * nextSpeed;
+        a.steerAngleRad = clamp(pose.sample.curvature * a.dir * 3.2, -0.35, 0.35);
+        a.pitchRad += (clamp(-accel * 0.0055, -0.04, 0.03) - a.pitchRad) * (1 - Math.exp(-7 * clampedDt));
+        a.rollRad += (clamp(-latAccel * 0.0085, -0.055, 0.055) - a.rollRad) * (1 - Math.exp(-7 * clampedDt));
+        a.wheelSpinRad += (nextSpeed / a.wheelRadius) * clampedDt;
+
+        // Exact rotated OBB player collision check at ANY heading angle around the 360° loop!
+        if (!playerCollision) {
+          const dx = player.x - a.x;
+          const dz = player.z - a.z;
+          if (dx * dx + dz * dz < 28) {
+            const fx = Math.sin(a.yaw);
+            const fz = Math.cos(a.yaw);
+            const lx = Math.cos(a.yaw);
+            const lz = -Math.sin(a.yaw);
+            const localX = dx * lx + dz * lz;
+            const localZ = dx * fx + dz * fz;
+            const halfW = (player.width + a.width) * 0.45;
+            const halfL = (player.length + a.length) * 0.45;
+            if (Math.abs(localX) < halfW && Math.abs(localZ) < halfL) {
+              const penX = halfW - Math.abs(localX);
+              const penZ = halfL - Math.abs(localZ);
+              let nx = 0;
+              let nz = 0;
+              if (penX < penZ) {
+                const sgn = localX >= 0 ? 1 : -1;
+                nx = lx * sgn;
+                nz = lz * sgn;
+              } else {
+                const sgn = localZ >= 0 ? 1 : -1;
+                nx = fx * sgn;
+                nz = fz * sgn;
+              }
+              const relVx = player.vx - a.vx;
+              const relVz = player.vz - a.vz;
+              const closing = -(relVx * nx + relVz * nz);
+              if (closing > 0.5 || penX > 0.14 || penZ > 0.14) {
+                playerCollision = {
+                  agent: a,
+                  normalX: nx,
+                  normalZ: nz,
+                  relSpeedMs: Math.max(closing, Math.hypot(relVx, relVz)),
+                  contactX: (player.x + a.x) * 0.5,
+                  contactZ: (player.z + a.z) * 0.5,
+                };
+              }
+            }
+          }
         }
         continue;
       }
@@ -1037,20 +1233,11 @@ export class SmartTrafficManager {
       a.rollRad += (targetRoll - a.rollRad) * (1 - Math.exp(-7 * clampedDt));
       a.wheelSpinRad += (nextSpeed / a.wheelRadius) * clampedDt;
 
-      // 5. Endless Highway / City Boundary Recycling
+      // 5. Endless Highway Boundary Recycling
       if (this.mode === 'highway') {
         const relZ = a.z - player.z;
         if (relZ < -185 || relZ > 365) {
           this.recycleAgent(a, player);
-        }
-      } else {
-        const limit = CITY_SPEC.halfExtent - 16;
-        if (a.dir === 1 && a.z > limit) {
-          a.z = -limit;
-          this.nudgeIfOccupied(a, player);
-        } else if (a.dir === -1 && a.z < -limit) {
-          a.z = limit;
-          this.nudgeIfOccupied(a, player);
         }
       }
 
@@ -1111,22 +1298,41 @@ export class SmartTrafficManager {
 
   private recycleAgent(agent: TrafficAgent, player: ExternalObstacle): void {
     const corridor = this.corridors[agent.corridorIndex];
-    const laneIdx = Math.floor(this.rand() * corridor.laneXs.length);
-    const laneX = corridor.laneXs[laneIdx];
-    const spawnAhead =
-      agent.dir === -1 || player.vz >= -2
-        ? player.z + 210 + this.rand() * 135
-        : player.z - 165 - this.rand() * 90;
+    if (this.mode === 'lago') {
+      const L = LAGO_TRACK.totalLength;
+      const pq = queryLagoRoad(player.x, player.z);
+      const nextS = ((pq.s + 260 + this.rand() * 340) % L + L) % L;
+      const lat = corridor.laneXs[0];
+      const pose = lagoRoadToWorld(nextS, lat);
+      agent.splineS = nextS;
+      agent.splineLateral = lat;
+      agent.x = pose.x;
+      agent.y = pose.y;
+      agent.z = pose.z;
+      agent.yaw = agent.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
+      agent.desiredSpeed = corridor.laneSpeeds[0] * (0.9 + this.rand() * 0.2);
+      agent.speed = agent.desiredSpeed;
+      agent.vx = Math.sin(agent.yaw) * agent.speed;
+      agent.vz = Math.cos(agent.yaw) * agent.speed;
+    } else {
+      const laneIdx = Math.floor(this.rand() * corridor.laneXs.length);
+      const laneX = corridor.laneXs[laneIdx];
+      const spawnAhead =
+        agent.dir === -1 || player.vz >= -2
+          ? player.z + 210 + this.rand() * 135
+          : player.z - 165 - this.rand() * 90;
 
-    agent.laneIndex = laneIdx;
-    agent.targetLaneIndex = laneIdx;
-    agent.x = laneX;
-    agent.z = spawnAhead;
-    agent.yaw = agent.dir === 1 ? 0 : Math.PI;
-    agent.desiredSpeed = corridor.laneSpeeds[laneIdx] * (0.92 + this.rand() * 0.16);
-    agent.speed = agent.desiredSpeed;
-    agent.vx = 0;
-    agent.vz = agent.speed * agent.dir;
+      agent.laneIndex = laneIdx;
+      agent.targetLaneIndex = laneIdx;
+      agent.x = laneX;
+      agent.y = 0;
+      agent.z = spawnAhead;
+      agent.yaw = agent.dir === 1 ? 0 : Math.PI;
+      agent.desiredSpeed = corridor.laneSpeeds[laneIdx] * (0.92 + this.rand() * 0.16);
+      agent.speed = agent.desiredSpeed;
+      agent.vx = 0;
+      agent.vz = agent.speed * agent.dir;
+    }
     agent.laneChangePhase = 'none';
     agent.signalLeft = false;
     agent.signalRight = false;
@@ -1146,6 +1352,8 @@ export class SmartTrafficManager {
     agent.crashTiltRoll = 0;
     agent.laneChangeCooldown = 1.5 + this.rand() * 2.0;
 
-    this.nudgeIfOccupied(agent, player);
+    if (this.mode === 'highway') {
+      this.nudgeIfOccupied(agent, player);
+    }
   }
 }

@@ -40,6 +40,11 @@ export interface StudioRig {
     liftRatio: number,
     yawRad?: number
   ) => void;
+  updateCarWheelShadows?: (
+    wheels: ReadonlyArray<{ x: number; z: number; yaw: number; radius: number; grounded: boolean }>,
+    footprintScaleX?: number,
+    footprintScaleZ?: number
+  ) => void;
   updateSecondCarShadow: (
     visible: boolean,
     x: number,
@@ -1780,27 +1785,58 @@ export function buildAutomotiveStudio(
     group.add(stepDropGroup);
   }
 
-  // 4. Soft Grounded Radial Contact Shadow beneath chassis (tracks car cleanly, no per-tire shadows)
+  // 4. Multi-Layer Grounded Car-Footprint + Per-Tire Contact AO Shadows (anchors car firmly day & night)
   const carShadowGroup = new THREE.Group();
   carShadowGroup.name = 'BMW_Contact_Shadow_Group';
   group.add(carShadowGroup);
 
   const mainShadowMat = new THREE.MeshBasicMaterial({
     map: textures.contactShadow,
+    color: new THREE.Color('#000000'),
     transparent: true,
-    opacity: 0.62,
+    opacity: 0.90,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  const mainShadowGeo = new THREE.PlaneGeometry(2.55, 5.25);
+  const mainShadowGeo = new THREE.PlaneGeometry(2.58, 5.26);
   mainShadowGeo.rotateX(-Math.PI / 2);
   const mainShadow = new THREE.Mesh(mainShadowGeo, mainShadowMat);
   mainShadow.position.set(0, 0.008, 0.0);
   mainShadow.renderOrder = 2;
   carShadowGroup.add(mainShadow);
   disposables.push(mainShadowGeo, mainShadowMat);
+
+  // 4 lightweight grounded per-tire contact AO patches (track each car's exact wheelbase, track & steer!)
+  const wheelShadowMat = new THREE.MeshBasicMaterial({
+    map: textures.wheelShadow,
+    color: new THREE.Color('#000000'),
+    transparent: true,
+    opacity: 0.94,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const wheelShadowGeo = new THREE.PlaneGeometry(0.64, 1.02);
+  wheelShadowGeo.rotateX(-Math.PI / 2);
+  const wheelShadowMeshes: THREE.Mesh[] = [];
+  const defaultWheelCoords: Array<[number, number]> = [
+    [BMW_DIMS.frontTrackHalf, BMW_DIMS.frontAxleZ],
+    [-BMW_DIMS.frontTrackHalf, BMW_DIMS.frontAxleZ],
+    [BMW_DIMS.rearTrackHalf, BMW_DIMS.rearAxleZ],
+    [-BMW_DIMS.rearTrackHalf, BMW_DIMS.rearAxleZ],
+  ];
+  for (let i = 0; i < 4; i++) {
+    const wm = new THREE.Mesh(wheelShadowGeo, wheelShadowMat);
+    wm.name = `Car_Tire_Contact_AO_${i}`;
+    wm.position.set(defaultWheelCoords[i][0], 0.011, defaultWheelCoords[i][1]);
+    wm.renderOrder = 3;
+    carShadowGroup.add(wm);
+    wheelShadowMeshes.push(wm);
+  }
+  disposables.push(wheelShadowGeo, wheelShadowMat);
 
   // Second Contact Shadow (for Dual-Vehicle Car-to-Car crashes!)
   const secondCarShadowGroup = new THREE.Group();
@@ -1832,7 +1868,10 @@ export function buildAutomotiveStudio(
     extraCarShadowMats.push(smat);
   }
 
-  let baseMainShadowOpacity = 0.76;
+  let baseMainShadowOpacity = 0.90;
+  let baseWheelShadowOpacity = 0.94;
+  let footprintScaleX = 1.0;
+  let footprintScaleZ = 1.0;
 
   // 5. Ultra-Fast High-Resolution UE5 Volumetric Cloud Skybox (pre-baked 1024×1024 seamless atlas -> ZERO lag!)
   const skyGeo = new THREE.SphereGeometry(480, 32, 24);
@@ -2091,14 +2130,16 @@ export function buildAutomotiveStudio(
         item.mat.envMapIntensity = theme.id === 'daylight' ? 0.2 : 0.02;
       }
 
-      baseMainShadowOpacity = theme.isLightUI ? 0.76 : theme.id === 'dark' ? 0.84 : 0.45;
-      const shadowTint = theme.id === 'midnight' ? '#000000' : '#ffffff';
-      mainShadowMat.color.set(shadowTint);
-      secondMainShadowMat.color.set(shadowTint);
+      baseMainShadowOpacity = theme.isLightUI ? 0.90 : theme.id === 'dark' ? 0.90 : 0.72;
+      baseWheelShadowOpacity = theme.isLightUI ? 0.94 : theme.id === 'dark' ? 0.94 : 0.78;
+      mainShadowMat.color.set('#000000');
+      wheelShadowMat.color.set('#000000');
+      secondMainShadowMat.color.set('#000000');
       for (const smat of extraCarShadowMats) {
-        smat.color.set(shadowTint);
+        smat.color.set('#000000');
       }
       mainShadowMat.opacity = baseMainShadowOpacity;
+      wheelShadowMat.opacity = baseWheelShadowOpacity;
 
       keyLight.color.set(theme.keyColor);
       keyLight.intensity = theme.keyIntensity;
@@ -2154,9 +2195,15 @@ export function buildAutomotiveStudio(
       carShadowGroup.position.set(x, 0, z);
       carShadowGroup.rotation.y = yawRad;
       const spread = 1 + Math.min(0.45, liftRatio * 0.22);
-      carShadowGroup.scale.set(spread, 1, Math.max(0.64, Math.min(1.25, crushScaleZ * spread)));
+      mainShadow.scale.set(
+        footprintScaleX * spread,
+        1,
+        footprintScaleZ * Math.max(0.64, Math.min(1.25, crushScaleZ * spread))
+      );
       const fade = Math.max(0.12, 1 - liftRatio * 0.78);
       mainShadowMat.opacity = baseMainShadowOpacity * fade;
+      const wheelFade = Math.max(0, 1 - liftRatio * 1.35);
+      wheelShadowMat.opacity = baseWheelShadowOpacity * wheelFade;
 
       // Texel-snapped shadow frustum eliminates sub-texel shadow edge shimmer/flicker while driving!
       const shadowTexelWorld = 14.8 / Math.max(512, keyLight.shadow.mapSize.width);
@@ -2170,6 +2217,23 @@ export function buildAutomotiveStudio(
         keyLight.target.updateMatrixWorld();
       }
       skyDome.position.set(x, 0, z);
+    },
+    updateCarWheelShadows(wheels, scaleX = 1.0, scaleZ = 1.0) {
+      footprintScaleX = scaleX;
+      footprintScaleZ = scaleZ;
+      for (let i = 0; i < wheelShadowMeshes.length; i++) {
+        const wm = wheelShadowMeshes[i];
+        const w = wheels[i];
+        if (!w || !w.grounded) {
+          wm.visible = false;
+          continue;
+        }
+        wm.visible = true;
+        wm.position.set(w.x, 0.011, w.z);
+        wm.rotation.y = w.yaw;
+        const rScale = Math.max(0.85, Math.min(1.38, w.radius / 0.34));
+        wm.scale.set(rScale, 1, rScale);
+      }
     },
     updateSecondCarShadow(
       visible: boolean,

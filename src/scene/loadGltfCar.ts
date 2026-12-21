@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BMW_DIMS } from './carConfig';
-import { CarMaterials } from './materials';
+import { applyAutomotiveGlassFresnel, CarMaterials } from './materials';
+import {
+  createAirbagTextileTextures,
+  createLiveDashboardCluster,
+  LiveDashboardCluster,
+} from './dashboardCluster';
 
 export type GltfCarVariant = 'g82' | 'f82' | 'x7';
 
@@ -97,6 +102,7 @@ export interface AdaptedCarRig {
   steeringWheel: THREE.Object3D | null;
   airbags: AirbagRig;
   hazardLights: HazardLightRig;
+  dashboard: LiveDashboardCluster;
   ownedMaterials: THREE.Material[];
   ownedGeometries: THREE.BufferGeometry[];
   ownedTextures: THREE.Texture[];
@@ -104,17 +110,21 @@ export interface AdaptedCarRig {
 }
 
 /**
- * Sculpts a realistic flattened, radially creased/pleated SRS nylon airbag pillow (zero smooth glowing spheres!).
+ * Sculpts a believable automotive SRS airbag cushion (driver steering-hub pillow, rounded-rectangular
+ * passenger bolster, or 4-chamber baffled side curtain) with stitched perimeter seams and fabric pleats.
  */
 function buildSculptedAirbagGeo(
+  shape: 'driver' | 'passenger' | 'curtain',
   radius: number,
   sx: number,
   sy: number,
-  sz: number,
-  pleats = 7
+  sz: number
 ): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(radius, 24, 16);
+  const segU = shape === 'curtain' ? 32 : 28;
+  const segV = shape === 'curtain' ? 16 : 20;
+  const geo = new THREE.SphereGeometry(radius, segU, segV);
   const pos = geo.getAttribute('position');
+
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
     let y = pos.getY(i);
@@ -125,13 +135,45 @@ function buildSculptedAirbagGeo(
     const nz = z / len;
     const theta = Math.atan2(ny, nx);
     const radial = Math.hypot(nx, ny);
-    // Center stitching dimple on the driver-facing surface + subtle radial fabric tension folds
-    const centerDimple = nz < 0 ? -0.14 * Math.exp(-radial * radial * 5.2) : 0;
-    const pleat = Math.sin(theta * pleats) * 0.045 * radial * (1 - radial * 0.35);
-    const rMod = 1.0 + centerDimple + pleat;
-    x *= sx * rMod;
-    y *= sy * rMod;
-    z *= sz * (1.0 + centerDimple * 1.4);
+
+    if (shape === 'driver') {
+      // Slightly octagonal-rounded pillow face + center stitched tether dimple + equatorial welt seam + rear hub collar
+      const oct = 1.0 + 0.032 * Math.cos(theta * 4);
+      const centerDimple = nz < 0 ? -0.18 * Math.exp(-radial * radial * 5.8) : 0;
+      const pleat = Math.sin(theta * 9) * 0.032 * radial * (1 - radial * 0.4);
+      // Equatorial perimeter seam pinch around nz ≈ 0
+      const weltSeam = -0.045 * Math.exp(-(nz * nz) * 28.0);
+      // Taper back half (+Z) slightly into steering-wheel hub collar
+      const rearTaper = nz > 0.15 ? 1.0 - 0.34 * ((nz - 0.15) / 0.85) : 1.0;
+      const rMod = (oct + centerDimple + pleat + weltSeam) * rearTaper;
+      x *= sx * rMod;
+      y *= sy * rMod;
+      // Flatten front impact face like a real inflated steering-wheel cushion
+      const zFlat = nz < 0 ? Math.sign(z) * Math.pow(Math.abs(nz), 0.78) * radius : z;
+      z = zFlat * sz * (1.0 + centerDimple * 1.45);
+    } else if (shape === 'passenger') {
+      // Rounded-rectangular squircle upper-dash bolster with center fold & perimeter stitched seam
+      const sq = Math.pow(Math.abs(nx), 4) + Math.pow(Math.abs(ny), 4);
+      const squircleBoost = 1.0 + 0.12 * Math.min(1, sq * 1.4);
+      const centerFold = nz < 0 ? -0.075 * Math.exp(-nx * nx * 18.0) * (1 - ny * ny * 0.4) : 0;
+      const weltSeam = -0.04 * Math.exp(-(nz * nz) * 24.0);
+      const rearTaper = nz > 0.2 ? 1.0 - 0.28 * ((nz - 0.2) / 0.8) : 1.0;
+      const pleat = Math.sin(theta * 8) * 0.024 * radial;
+      const rMod = (squircleBoost + centerFold + weltSeam + pleat) * rearTaper;
+      x *= sx * rMod;
+      y *= sy * (squircleBoost + weltSeam) * rearTaper;
+      const zFlat = nz < 0 ? Math.sign(z) * Math.pow(Math.abs(nz), 0.82) * radius : z;
+      z = zFlat * sz * (1.0 + centerFold * 1.2);
+    } else {
+      // 4-chamber vertically baffled side-curtain airbag (pinched vertical chamber dividers along Z!)
+      const chamberWave = Math.abs(Math.sin(nz * Math.PI * 2.5));
+      const bafflePinch = 0.62 + 0.38 * Math.pow(chamberWave, 0.55);
+      const topPinch = ny > 0.3 ? 1.0 - 0.28 * ((ny - 0.3) / 0.7) : 1.0;
+      x *= sx * bafflePinch * topPinch;
+      y *= sy * (0.94 + 0.06 * chamberWave);
+      z *= sz;
+    }
+
     pos.setXYZ(i, x, y, z);
   }
   geo.computeVertexNormals();
@@ -139,20 +181,30 @@ function buildSculptedAirbagGeo(
 }
 
 /**
- * Builds crisp matte pleated cream-white nylon SRS airbags (driver steering-wheel hub, passenger upper dash,
- * and dual left + right upper window-rail side curtains) aligned snugly inside the car's cockpit!
+ * Builds matte woven-nylon sculpted SRS airbags (driver steering-wheel cushion, passenger dash bolster,
+ * and dual 4-chamber baffled side-curtain airbags) aligned snugly inside the car's cockpit.
  */
 export function buildAirbagRig(
   cabinParent: THREE.Group,
   ownedGeos: THREE.BufferGeometry[],
   ownedMats: THREE.Material[],
-  anchors?: AirbagAnchors
+  anchors?: AirbagAnchors,
+  ownedTextures?: THREE.Texture[]
 ): AirbagRig {
+  const textile = createAirbagTextileTextures();
+  if (ownedTextures) {
+    if (textile.map) ownedTextures.push(textile.map);
+    if (textile.bumpMap) ownedTextures.push(textile.bumpMap);
+  }
+
   const bagMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#e4e0d6'),
-    roughness: 0.92,
+    color: new THREE.Color('#dedad0'),
+    map: textile.map,
+    bumpMap: textile.bumpMap,
+    bumpScale: 0.0085,
+    roughness: 0.96,
     metalness: 0.0,
-    envMapIntensity: 0.32,
+    envMapIntensity: 0.22,
   });
   ownedMats.push(bagMat);
 
@@ -165,25 +217,25 @@ export function buildAirbagRig(
   const steerZ = anchors?.steerPos ? anchors.steerPos.z : 0.26;
   const dashZ = anchors?.dashPos ? anchors.dashPos.z : steerZ + 0.16;
 
-  // Driver steering-wheel SRS cushion: flat pleated nylon pillow seated cleanly on the steering wheel hub
-  const driverGeo = buildSculptedAirbagGeo(0.142, 1.04, 0.96, 0.44, 8);
+  // Driver steering-wheel SRS cushion: contoured woven nylon pillow seated cleanly on the steering hub
+  const driverGeo = buildSculptedAirbagGeo('driver', 0.148, 1.04, 0.98, 0.46);
   const driverBag = new THREE.Mesh(driverGeo, bagMat);
-  driverBag.position.set(steerX - xOff, steerY + 0.005 - yOff, steerZ - 0.075 - zOff);
+  driverBag.position.set(steerX - xOff, steerY + 0.005 - yOff, steerZ - 0.078 - zOff);
   driverBag.visible = false;
   driverBag.frustumCulled = false;
   cabinParent.add(driverBag);
 
-  // Passenger upper-dashboard SRS cushion: deploys snugly from the passenger upper dash
-  const passGeo = buildSculptedAirbagGeo(0.168, 1.14, 0.88, 0.56, 7);
+  // Passenger upper-dashboard SRS cushion: rounded-rectangular dual-bolster pillow from passenger dash
+  const passGeo = buildSculptedAirbagGeo('passenger', 0.174, 1.18, 0.90, 0.58);
   const passengerBag = new THREE.Mesh(passGeo, bagMat);
   const passZ = Math.max(steerZ + 0.06, Math.min(dashZ - 0.03, steerZ + 0.15));
-  passengerBag.position.set(-steerX - xOff, steerY + 0.04 - yOff, passZ - zOff);
+  passengerBag.position.set(-steerX - xOff, steerY + 0.042 - yOff, passZ - zOff);
   passengerBag.visible = false;
   passengerBag.frustumCulled = false;
   cabinParent.add(passengerBag);
 
-  // Dual slim pleated upper side-curtain airbags tucked neatly inside the left & right roof window rails
-  const curtainGeo = buildSculptedAirbagGeo(0.118, 0.12, 0.42, 1.92, 6);
+  // Dual 4-chamber baffled upper side-curtain airbags tucked neatly inside the left & right roof window rails
+  const curtainGeo = buildSculptedAirbagGeo('curtain', 0.122, 0.15, 0.48, 1.92);
   const curtainZ = steerZ - 0.24;
   const curtainY = Math.max(1.07, steerY + 0.29);
 
@@ -419,9 +471,6 @@ const SKIP_PATTERNS_G82: RegExp[] = [
 ];
 
 const SKIP_PATTERNS_F82: RegExp[] = [
-  /^ARm4_F_logo_M$/,
-  /^ARm4_R_logo_M$/,
-  /^ARm4_m4_badge_black$/,
   /^ARm4_interior_mirror$/,
   /^ARm4_interior_mirror_forged$/,
   /^ARm4_interior_console_trim$/,
@@ -435,9 +484,7 @@ const SKIP_PATTERNS_F82: RegExp[] = [
   /^ARm4_gts_pad$/,
 ];
 
-const SKIP_PATTERNS_X7: RegExp[] = [
-  /^inmx7m60i_lettering$/,
-];
+const SKIP_PATTERNS_X7: RegExp[] = [];
 
 function shouldSkipNode(name: string, variant: GltfCarVariant): boolean {
   const list =
@@ -471,10 +518,10 @@ function isBodyMeasureNode(name: string, variant: GltfCarVariant): boolean {
 
 function classifyPanel(nodeName: string, variant: GltfCarVariant, centerX = 0): PanelKind {
   if (variant === 'f82') {
-    if (/^ARm4_hood$/.test(nodeName)) return 'hood';
+    if (/^ARm4_(hood|F_logo_M)$/.test(nodeName)) return 'hood';
     if (/^ARm4_(fender_L|dender_trim_L|mudflaps_F_L)/.test(nodeName)) return 'fenderL';
     if (/^ARm4_(fender_R|fender_trim_R|mudflaps_F_R)/.test(nodeName)) return 'fenderR';
-    if (/^ARm4_(bumper_F|splitter_street_carbon|canards_carbon|lip_carbon)/.test(nodeName)) return 'bumperF';
+    if (/^ARm4_(bumper_F|splitter_street_carbon|canards_carbon)/.test(nodeName)) return 'bumperF';
     if (/^ARm4_grille_carbon/.test(nodeName)) return 'grilleF';
     if (/^ARm4_bumper_Support/.test(nodeName)) return 'radSupport';
     if (
@@ -495,7 +542,7 @@ function classifyPanel(nodeName: string, variant: GltfCarVariant, centerX = 0): 
     if (/^ARm4_windshield$/.test(nodeName)) return 'windshield';
     if (/^ARm4_(sideglass_|backlight_)/.test(nodeName)) return 'rearGlass';
     if (/^ARm4_roof$/.test(nodeName)) return 'roof';
-    if (/^ARm4_(trunk$|trunklight_)/.test(nodeName)) return 'trunk';
+    if (/^ARm4_(trunk$|trunklight_|lip_carbon|R_logo_M|m4_badge_black)/.test(nodeName)) return 'trunk';
     if (/^ARm4_(bumper_R|rear_diffuser)/.test(nodeName)) return 'bumperR';
     if (/^ARm4_(body$|underbody|skirt_race|ariel|mudflaps_R)/.test(nodeName)) return 'body';
     if (
@@ -530,9 +577,9 @@ function classifyPanel(nodeName: string, variant: GltfCarVariant, centerX = 0): 
     if (/^inmx7m60i_doorrl$/.test(nodeName)) return 'doorRL';
     if (/^inmx7m60i_doorrr$/.test(nodeName)) return 'doorRR';
     if (/^inmx7m60i_windscreen$/.test(nodeName)) return 'windshield';
-    if (/^inmx7m60i_(window_lm|window_rm)$/.test(nodeName)) return 'rearGlass';
+    if (/^inmx7m60i_(window_lm|window_rm|gateglass)$/.test(nodeName)) return 'rearGlass';
     if (/^inmx7m60i_misc_a$/.test(nodeName)) return 'roof';
-    if (/^inmx7m60i_(tailgate|tailgatelights|gateglass)$/.test(nodeName)) return 'trunk';
+    if (/^inmx7m60i_(tailgate|tailgatelights|lettering)$/.test(nodeName)) return 'trunk';
     if (/^inmx7m60i_r_bump1$/.test(nodeName)) return 'bumperR';
     if (/^inmx7m60i_(bodyshell|chassis|body2|tubs)/.test(nodeName)) return 'body';
     // Note: inmx7m60i_engineblock(.001) in this GLB are rear exhaust tips at z ~ -2.15m!
@@ -577,7 +624,7 @@ function classifyPanel(nodeName: string, variant: GltfCarVariant, centerX = 0): 
   if (/^M4_2024_(door_FL|doorpanel_FL)/.test(nodeName)) return 'doorL';
   if (/^M4_2024_(door_FR|doorpanel_FR)/.test(nodeName)) return 'doorR';
   if (/^M4_2024_windshield$/.test(nodeName)) return 'windshield';
-  if (/^M4_2024_(backlight|rearwindow|glass_R|quarterglass)/.test(nodeName)) return 'rearGlass';
+  if (/^M4_2024_(backlight|rearwindow|glass_R|quarterglass|sideglass_)/.test(nodeName)) return 'rearGlass';
   if (/^M4_2024_roof_carbon$/.test(nodeName)) return 'roof';
   if (/^M4_2024_trunk/.test(nodeName)) return 'trunk';
   if (/^M4_2024_bumper_R/.test(nodeName)) return 'bumperR';
@@ -635,32 +682,151 @@ function applyPlanarWindshieldUVs(mesh: THREE.Mesh): void {
   mesh.geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
 }
 
-function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.48): THREE.MeshPhysicalMaterial {
+/**
+ * Projects clean driver-facing [0..1] UVs onto a baked car-space dashboard display mesh
+ * (+X is driver-left => u=0, -X is driver-right => u=1, +Y is screen-top => v=1).
+ */
+function applyDriverFacingDashboardUVs(mesh: THREE.Mesh): void {
+  const pos = mesh.geometry.getAttribute('position');
+  if (!pos) return;
+  mesh.geometry.computeBoundingBox();
+  const bb = mesh.geometry.boundingBox;
+  if (!bb) return;
+  const dx = Math.max(1e-4, bb.max.x - bb.min.x);
+  const dy = Math.max(1e-4, bb.max.y - bb.min.y);
+  const uvs = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const u = (bb.max.x - pos.getX(i)) / dx;
+    const v = (pos.getY(i) - bb.min.y) / dy;
+    uvs[i * 2] = Math.max(0, Math.min(1, u));
+    uvs[i * 2 + 1] = Math.max(0, Math.min(1, v));
+  }
+  mesh.geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+}
+
+function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.30): THREE.MeshPhysicalMaterial {
   const sideGlass = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#0c141c'),
-    metalness: 0.10,
-    roughness: 0.014,
+    color: new THREE.Color('#16242e'),
+    metalness: 0.06,
+    roughness: 0.016,
+    ior: 1.52,
     reflectivity: 1.0,
     specularIntensity: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.012,
+    clearcoatRoughness: 0.014,
     transparent: true,
-    opacity: Math.min(0.52, opacity),
+    opacity: Math.min(0.32, opacity),
     depthWrite: false,
-    envMapIntensity: 2.35,
+    envMapIntensity: 1.90,
     side: THREE.DoubleSide,
   });
+  applyAutomotiveGlassFresnel(sideGlass, 0.24, 0.66);
   ownedMaterials.push(sideGlass);
   return sideGlass;
 }
 
-function createPerformanceTireMaterial(ownedMaterials: THREE.Material[]): THREE.MeshStandardMaterial {
+/**
+ * Shared procedural BeamNG-grade performance tire material evaluated in wheel-local coordinates
+ * (all 3 models share local X = wheel axle, YZ = wheel radius): sculpted Michelin-style tread channels,
+ * diagonal shoulder blocks, molded concentric sidewall ribs, perimeter shoulder lugs, and satin sidewall markings.
+ */
+function createPerformanceTireMaterial(
+  ownedMaterials: THREE.Material[],
+  tireRadius = 0.35,
+  tireHalfW = 0.14
+): THREE.MeshStandardMaterial {
+  const rStr = Math.max(0.25, tireRadius).toFixed(4);
+  const wStr = Math.max(0.09, tireHalfW).toFixed(4);
   const tireMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#121418'),
-    roughness: 0.80,
-    metalness: 0.04,
-    envMapIntensity: 0.42,
+    color: new THREE.Color('#252a33'),
+    roughness: 0.78,
+    metalness: 0.05,
+    envMapIntensity: 0.68,
   });
+  tireMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vTireLocalPos;
+        varying vec3 vTireLocalNorm;`
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+        vTireLocalPos = position;
+        vTireLocalNorm = normalize(objectNormal);`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vTireLocalPos;
+        varying vec3 vTireLocalNorm;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec3 tN = normalize(vTireLocalNorm);
+        float tRad = length(vTireLocalPos.yz) / ${rStr};
+        float tU = clamp(vTireLocalPos.x / ${wStr}, -1.0, 1.0);
+        float tAng = atan(vTireLocalPos.y, vTireLocalPos.z);
+        float isSidewall = smoothstep(0.46, 0.68, abs(tN.x));
+
+        // 1. Sculpted asymmetric performance tread (4 deep rain channels + angled shoulder/center sipes)
+        float g1 = smoothstep(0.068, 0.022, abs(abs(tU) - 0.22));
+        float g2 = smoothstep(0.072, 0.024, abs(abs(tU) - 0.56));
+        float longGroove = max(g1, g2);
+        float sipePhase = tAng * 44.0 + sign(tU) * abs(tU) * 6.8;
+        float sipeGroove = smoothstep(0.84, 0.96, sin(sipePhase)) * smoothstep(0.10, 0.28, abs(tU));
+        float centerSipe = smoothstep(0.88, 0.98, sin(tAng * 44.0 - tU * 9.0)) * (1.0 - smoothstep(0.12, 0.22, abs(tU)));
+        float treadCut = clamp(max(longGroove, max(sipeGroove * 0.78, centerSipe * 0.65)), 0.0, 1.0);
+        vec3 treadRubber = mix(vec3(0.072, 0.080, 0.095), vec3(0.015, 0.017, 0.021), treadCut);
+
+        // 2. Molded tire sidewall: rim-protector bead, concentric satin ribs, shoulder lugs & embossed markings
+        float beadRing = smoothstep(0.018, 0.005, abs(tRad - 0.73)) + smoothstep(0.016, 0.004, abs(tRad - 0.78));
+        float shoulderRib = smoothstep(0.018, 0.005, abs(tRad - 0.93));
+        float shoulderLug = smoothstep(0.91, 0.985, tRad) * smoothstep(0.15, 0.75, sin(tAng * 56.0));
+        float velvetBand = smoothstep(0.78, 0.81, tRad) * (1.0 - smoothstep(0.89, 0.92, tRad));
+        // Subtle radial embossed sidewall markings in 4 quadrants around the velvet band
+        float quadArc = smoothstep(0.12, 0.45, abs(sin(tAng * 2.0)));
+        float letterTicks = smoothstep(0.55, 0.92, sin(tAng * 124.0)) * smoothstep(0.825, 0.842, tRad) * (1.0 - smoothstep(0.865, 0.882, tRad)) * quadArc;
+        vec3 sideRubber = vec3(0.048, 0.055, 0.066);
+        sideRubber = mix(sideRubber, vec3(0.028, 0.032, 0.040), velvetBand * 0.65);
+        sideRubber += vec3(0.034, 0.038, 0.046) * clamp(beadRing * 0.75 + shoulderRib * 0.75 + shoulderLug * 0.55, 0.0, 1.0);
+        sideRubber += vec3(0.060, 0.066, 0.076) * letterTicks;
+
+        diffuseColor.rgb = mix(treadRubber, sideRubber, isSidewall);`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          vec3 tn2 = normalize(vTireLocalNorm);
+          float tr2 = length(vTireLocalPos.yz) / ${rStr};
+          float tu2 = clamp(vTireLocalPos.x / ${wStr}, -1.0, 1.0);
+          float ta2 = atan(vTireLocalPos.y, vTireLocalPos.z);
+          float isSw2 = smoothstep(0.46, 0.68, abs(tn2.x));
+          float bumpA = isSw2 > 0.5
+            ? (cos(ta2 * 56.0) * smoothstep(0.90, 0.98, tr2) * 0.22 + sin((tr2 - 0.75) * 95.0) * 0.08)
+            : (cos(ta2 * 44.0 + sign(tu2) * abs(tu2) * 6.8) * 0.26);
+          float bumpB = isSw2 > 0.5
+            ? (sin((tr2 - 0.85) * 140.0) * 0.10)
+            : (sin(tu2 * 22.0) * 0.20);
+          vec3 refUp = abs(normal.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+          vec3 tTan1 = normalize(cross(refUp, normal));
+          vec3 tTan2 = cross(normal, tTan1);
+          normal = normalize(normal + tTan1 * bumpA + tTan2 * bumpB);
+        }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float isSwR = smoothstep(0.46, 0.68, abs(normalize(vTireLocalNorm).x));
+        roughnessFactor = mix(0.86, 0.72, isSwR);`
+      );
+  };
+  tireMat.customProgramCacheKey = () => `perf-tire-sculpted-${rStr}-${wStr}`;
   ownedMaterials.push(tireMat);
   return tireMat;
 }
@@ -673,16 +839,34 @@ function upgradeGltfMaterial(
   materials: CarMaterials,
   ownedMaterials: THREE.Material[],
   ownedTextures: THREE.Texture[],
-  maxAniso: number
+  maxAniso: number,
+  dashboardMat: THREE.MeshStandardMaterial,
+  dashboardMeshes: Set<THREE.Mesh>,
+  sharedTireMat: THREE.MeshStandardMaterial,
+  sharedSideGlassMat: THREE.MeshPhysicalMaterial,
+  sharedAlumMat: THREE.MeshStandardMaterial,
+  sharedAlcantaraMat: THREE.MeshStandardMaterial,
+  sharedStitchMat: THREE.MeshStandardMaterial,
+  sharedLaserBlueMat: THREE.MeshPhysicalMaterial
 ): void {
   const srcMat = mesh.material as THREE.MeshStandardMaterial | undefined;
   const matName = srcMat?.name ?? '';
 
   if (variant === 'f82') {
-    // 1. Forged wheels & tires (NEVER bind wheel ARm4_main to body paint!)
+    // 0. Reflective side & interior mirrors + live center infotainment display
+    if (matName === 'mirror' || /_mirror_0$/i.test(mesh.name)) {
+      mesh.material = materials.mirrorGlass;
+      return;
+    }
+    if (matName === 'etkc_screen' || /etkc_screen/i.test(mesh.name)) {
+      mesh.material = dashboardMat;
+      dashboardMeshes.add(mesh);
+      return;
+    }
+    // 1. Forged bi-color wheels & sculpted Michelin tires (NEVER bind wheel ARm4_main to body paint!)
     if (role === 'wheelSpin') {
       if (/^Object_4/.test(nodeName) || matName === 'Scene_-_Root.002' || /michelin/i.test(matName)) {
-        mesh.material = createPerformanceTireMaterial(ownedMaterials);
+        mesh.material = sharedTireMat;
       } else {
         mesh.material = materials.alloyForgedDark;
       }
@@ -693,6 +877,8 @@ function upgradeGltfMaterial(
         mesh.material = materials.brakeRotor;
       } else if (matName === 'amdb11_caliper.002') {
         mesh.material = materials.brakeCaliper;
+      } else if (matName === 'amdb11_misc_chrome.002') {
+        mesh.material = sharedAlumMat;
       } else {
         mesh.material = materials.alloyForgedDark;
       }
@@ -754,44 +940,76 @@ function upgradeGltfMaterial(
       mesh.material = /headlight/i.test(nodeName) ? materials.headlightLens : materials.taillightLens;
       return;
     }
-    // 7. Side & rear tinted glass
+    // 7. Side & rear optical Fresnel glass
     if (matName === 'ARm4_glass' || matName === 'ARm4_glass_tinted' || /doorglass|sideglass|backlight/i.test(nodeName)) {
-      mesh.material = createSideTintedGlass(ownedMaterials, 0.62);
+      mesh.material = sharedSideGlassMat;
       return;
     }
-    // 8. Gloss black Shadowline & matte interior trims
-    if (/^ARm4_common_black/.test(matName)) {
-      const isExt = /grille|bumper|diffuser|skirt|fender|door_|mirror|body|exhaust|headlight/i.test(nodeName);
-      mesh.material = isExt ? materials.glossBlackTrim : materials.interiorTrim;
+    // 8. Recessed honeycomb grilles & interior leather/Alcantara/stitching hierarchy
+    if (matName === 'ARm4_grill_2') {
+      mesh.material = materials.radiatorDepth;
       return;
     }
-    if (matName === 'ARm4_common_chrome' || matName === 'ARm4_common_alum' || matName === 'ARm4_common_metal') {
-      const m = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(matName === 'ARm4_common_chrome' ? '#c8d0da' : '#858f9c'),
-        metalness: 0.85,
-        roughness: 0.28,
-        envMapIntensity: 1.05,
-      });
-      ownedMaterials.push(m);
-      mesh.material = m;
+    if (matName === 'ARm4_color_interior' || matName === 'ARm4_INTER_tcz') {
+      mesh.material = materials.interiorDark;
+      return;
+    }
+    if (matName === 'ARm4_alcnt') {
+      mesh.material = sharedAlcantaraMat;
+      return;
+    }
+    if (matName === 'ARm4_int_seams') {
+      mesh.material = sharedStitchMat;
+      return;
+    }
+    // 9. Gloss black Shadowline, wheel-well arches & matte interior trims
+    if (/^ARm4_common_black/.test(matName) || matName === 'ARm4_interior_black') {
+      if (/underbody|mudflap/i.test(nodeName)) {
+        mesh.material = materials.panelGapDark;
+      } else {
+        const isExt = /grille|bumper|diffuser|skirt|fender|door_|mirror|body|exhaust|headlight/i.test(nodeName);
+        mesh.material = isExt ? materials.glossBlackTrim : materials.interiorTrim;
+      }
+      return;
+    }
+    if (matName === 'ARm4_common_chrome') {
+      mesh.material = materials.chrome;
+      return;
+    }
+    if (matName === 'ARm4_common_alum' || matName === 'ARm4_common_metal') {
+      mesh.material = sharedAlumMat;
       return;
     }
     if (matName === 'ARm4_common_engine' || matName === 'etk_engine_i6' || matName === 'ARm4_Mpower_en') {
       const engMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#1d222b'),
-        roughness: 0.44,
-        metalness: 0.46,
-        envMapIntensity: 0.78,
+        color: new THREE.Color('#222832'),
+        roughness: 0.42,
+        metalness: 0.52,
+        envMapIntensity: 0.85,
       });
       ownedMaterials.push(engMat);
       mesh.material = engMat;
       return;
     }
   } else if (variant === 'x7') {
-    // 1. Tires & forged alloy wheels
+    // 0. Reflective side & interior mirrors + live curved iDrive driver/nav screens
+    if (/^mirror_/i.test(matName) || /_mirror_(CE|CX|F)_0$/i.test(mesh.name)) {
+      mesh.material = materials.mirrorGlass;
+      return;
+    }
+    if (
+      matName === 'inmx7m60i_dashscreen' ||
+      matName === 'inmx7m60i_navscreen' ||
+      /dashscreen|navscreen/i.test(mesh.name)
+    ) {
+      mesh.material = dashboardMat;
+      dashboardMeshes.add(mesh);
+      return;
+    }
+    // 1. Sculpted performance tires & bi-color forged alloy wheels
     if (role === 'wheelSpin') {
       if (/^m_m_tire_f/.test(nodeName) || /mm_tire/i.test(matName)) {
-        mesh.material = createPerformanceTireMaterial(ownedMaterials);
+        mesh.material = sharedTireMat;
       } else {
         mesh.material = materials.alloyForgedDark;
       }
@@ -849,29 +1067,50 @@ function upgradeGltfMaterial(
       mesh.material = materials.taillightLens;
       return;
     }
-    // 6. Side, panoramic roof & rear tinted glass
+    // 6. Side, panoramic roof & rear optical Fresnel glass
     if (matName === 'inmx7m60i_glass' || /^inmx7m60i_(window_lm|window_rm)$/.test(nodeName)) {
-      mesh.material = createSideTintedGlass(ownedMaterials, 0.66);
+      mesh.material = sharedSideGlassMat;
       return;
     }
-    // 7. Carbon interior trim
+    // 7. Carbon interior, sculpted luxury leather seats, brushed aluminum/chrome accents & ambient strip
     if (matName === 'inmx7m60i_carbon_interior') {
       mesh.material = materials.carbon;
       return;
     }
-    // 8. Gloss black Shadowline exterior vs matte interior black
+    if (matName === 'inmx7m60i_leather1') {
+      mesh.material = materials.interiorDark;
+      return;
+    }
+    if (matName === 'inmx7m60i_amb') {
+      mesh.material = materials.ambientAccent;
+      return;
+    }
+    if (matName === 'inmx7m60i_wheel_03a') {
+      mesh.material = sharedAlumMat;
+      return;
+    }
+    // 8. Recessed radiator/intercooler depth & deep dark wheel tubs
+    if (/radiator|intercooler/i.test(nodeName)) {
+      mesh.material = materials.radiatorDepth;
+      return;
+    }
+    if (/^inmx7m60i_tubs/.test(nodeName)) {
+      mesh.material = materials.panelGapDark;
+      return;
+    }
+    // 9. Gloss black Shadowline exterior vs matte interior black
     if (matName === 'inmx7m60i_black') {
       const isExt = /grille|bump|body|fender|door|hood|tailgate|misc_a|headlight|taillight/i.test(nodeName);
       mesh.material = isExt ? materials.glossBlackTrim : materials.interiorTrim;
       return;
     }
-    // 9. Underbody mechanical steel
+    // 10. Underbody mechanical steel
     if (matName === 'bmwx72') {
       const mechMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#343c47'),
-        metalness: 0.72,
-        roughness: 0.42,
-        envMapIntensity: 0.85,
+        color: new THREE.Color('#3a4350'),
+        metalness: 0.76,
+        roughness: 0.38,
+        envMapIntensity: 0.95,
       });
       ownedMaterials.push(mechMat);
       mesh.material = mechMat;
@@ -879,6 +1118,24 @@ function upgradeGltfMaterial(
     }
   } else {
     // Default G82 2024 BMW M4 LCI
+    // 0. Reflective side & interior mirrors + live curved iDrive cockpit screen
+    if (/^M4_2024_mirror_[LRM]$/.test(nodeName) && /_mirror_0$/i.test(mesh.name)) {
+      mesh.material = materials.mirrorGlass;
+      return;
+    }
+    if (nodeName === 'M4_2024_dash_screen') {
+      if (/intsignal/i.test(mesh.name) || matName === 'M4_2024_intsignal_L') {
+        mesh.visible = false;
+        return;
+      }
+      mesh.material = dashboardMat;
+      dashboardMeshes.add(mesh);
+      return;
+    }
+    if (nodeName === 'M4_2024_speedUI' || matName === 'M4_2024_speedo') {
+      mesh.visible = false;
+      return;
+    }
     if (matName === 'M4_2024_paint') {
       mesh.material = materials.paint;
       return;
@@ -899,6 +1156,21 @@ function upgradeGltfMaterial(
     if (matName === 'M4_2024_glass_red') {
       mesh.material = materials.taillightLens;
       return;
+    }
+    // G82 headlight optical depth: reflective chrome projector bowls, Laserlight blue accents, satin housing
+    if (/^M4_2024_headlight_[LR]/.test(nodeName)) {
+      if (/headlight_frame/i.test(mesh.name)) {
+        mesh.material = materials.headlightCavity;
+        return;
+      }
+      if (matName === 'M4_2024_blue' || /_blue_0$/i.test(mesh.name)) {
+        mesh.material = sharedLaserBlueMat;
+        return;
+      }
+      if (matName === 'M4_2024_dark_silver' || /dark_silver/i.test(mesh.name)) {
+        mesh.material = materials.chrome;
+        return;
+      }
     }
     // G82 2024 LCI Laserlight 3D fiber-optic taillight signature blades (mesh names end with _taillight_2025_0, _LS5_0, _RS3_0)
     if (
@@ -932,7 +1204,7 @@ function upgradeGltfMaterial(
       return;
     }
     if (matName === 'M4_2024_glass') {
-      mesh.material = createSideTintedGlass(ownedMaterials, 0.64);
+      mesh.material = sharedSideGlassMat;
       return;
     }
     if (/^M4_2024_caliper_/.test(nodeName) && matName === 'M4_2024_yellow') {
@@ -944,11 +1216,39 @@ function upgradeGltfMaterial(
       return;
     }
     if (/^M4_2024_tire_/.test(nodeName)) {
-      mesh.material = createPerformanceTireMaterial(ownedMaterials);
+      mesh.material = sharedTireMat;
       return;
     }
     if (/^M4_2024_wheels_/.test(nodeName) && matName === 'M4_2024_Black') {
       mesh.material = materials.alloyForgedDark;
+      return;
+    }
+    // Deep recessed honeycomb grille & radiator mesh + dark wheel arches
+    if (/grille5/i.test(mesh.name) || /^M4_2024_(radiator|intercooler)/.test(nodeName)) {
+      mesh.material = materials.radiatorDepth;
+      return;
+    }
+    if (/^M4_2024_(fenderint|tubs|undertray)$/.test(nodeName)) {
+      mesh.material = materials.panelGapDark;
+      return;
+    }
+    // Sculpted interior leather seats, contrast stitching, Alcantara & brushed aluminum console trim
+    if (/^M4_2024_seats_/i.test(nodeName)) {
+      if (/stitch/i.test(mesh.name)) {
+        mesh.material = sharedStitchMat;
+        return;
+      }
+      if (matName === 'M4_2024_Black' || /paint2/i.test(mesh.name)) {
+        mesh.material = materials.interiorDark;
+        return;
+      }
+    }
+    if (/alcantara/i.test(mesh.name)) {
+      mesh.material = sharedAlcantaraMat;
+      return;
+    }
+    if (/_silver_0$/i.test(mesh.name)) {
+      mesh.material = sharedAlumMat;
       return;
     }
     if (matName === 'M4_2024_Black') {
@@ -962,10 +1262,10 @@ function upgradeGltfMaterial(
     }
     if (matName === 'M4_2024_engineB') {
       const engMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#1b2028'),
-        roughness: 0.44,
-        metalness: 0.42,
-        envMapIntensity: 0.75,
+        color: new THREE.Color('#222832'),
+        roughness: 0.42,
+        metalness: 0.48,
+        envMapIntensity: 0.85,
       });
       ownedMaterials.push(engMat);
       mesh.material = engMat;
@@ -973,10 +1273,10 @@ function upgradeGltfMaterial(
     }
     if (matName === 'M4_2024_mechanical_main' || matName === 'M4_2024_dark_silver' || matName === 'M4_2024_mechanical') {
       const metalMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(matName === 'M4_2024_mechanical' ? '#2c323c' : '#8c96a4'),
-        metalness: 0.82,
-        roughness: 0.32,
-        envMapIntensity: 1.05,
+        color: new THREE.Color(matName === 'M4_2024_mechanical' ? '#323945' : '#9ca6b5'),
+        metalness: 0.84,
+        roughness: 0.28,
+        envMapIntensity: 1.15,
       });
       ownedMaterials.push(metalMat);
       mesh.material = metalMat;
@@ -990,12 +1290,12 @@ function upgradeGltfMaterial(
       srcMat.map.colorSpace = THREE.SRGBColorSpace;
       srcMat.map.anisotropy = maxAniso;
       ownedTextures.push(srcMat.map);
-      srcMat.roughness = 0.38;
-      srcMat.metalness = 0.25;
-      srcMat.envMapIntensity = 0.85;
+      srcMat.roughness = 0.36;
+      srcMat.metalness = 0.24;
+      srcMat.envMapIntensity = 0.92;
     } else {
-      srcMat.roughness = Math.min(srcMat.roughness, 0.72);
-      srcMat.envMapIntensity = 0.7;
+      srcMat.roughness = Math.min(srcMat.roughness, 0.68);
+      srcMat.envMapIntensity = 0.78;
     }
     ownedMaterials.push(srcMat);
   }
@@ -1018,6 +1318,8 @@ export async function loadAdaptedGltfBMW(
   const ownedMaterials: THREE.Material[] = [];
   const ownedGeometries: THREE.BufferGeometry[] = [];
   const ownedTextures: THREE.Texture[] = [];
+  const dashboard = createLiveDashboardCluster(maxAniso);
+  const dashboardMeshes = new Set<THREE.Mesh>();
 
   const rawScene = gltf.scene;
   rawScene.updateMatrixWorld(true);
@@ -1264,6 +1566,59 @@ export async function loadAdaptedGltfBMW(
     });
   }
 
+  // Measure tire geometry's local-space radius & half-width for millimeter-accurate procedural tread & sidewall shader!
+  let localTireRadius = 0.35;
+  let localTireHalfW = 0.14;
+  for (const child of rootNode.children) {
+    if (!isTireNode(child.name, variant)) continue;
+    let found = false;
+    child.traverse((o) => {
+      if (!found && o instanceof THREE.Mesh && o.geometry) {
+        o.geometry.computeBoundingBox();
+        const bb = o.geometry.boundingBox;
+        if (bb && !bb.isEmpty()) {
+          localTireRadius = Math.max(0.22, (bb.max.y - bb.min.y) * 0.5);
+          localTireHalfW = Math.max(0.08, (bb.max.x - bb.min.x) * 0.5);
+          found = true;
+        }
+      }
+    });
+    if (found) break;
+  }
+
+  // Shared per-car PBR materials (allocated ONCE per vehicle -> zero draw-call bloat, 60 FPS preserved!)
+  const sharedTireMat = createPerformanceTireMaterial(ownedMaterials, localTireRadius, localTireHalfW);
+  const sharedSideGlassMat = createSideTintedGlass(ownedMaterials, 0.30);
+  const sharedAlumMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#cfd8e4'),
+    metalness: 0.90,
+    roughness: 0.17,
+    envMapIntensity: 1.50,
+  });
+  const sharedAlcantaraMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#232934'),
+    metalness: 0.02,
+    roughness: 0.88,
+    envMapIntensity: 0.52,
+  });
+  const sharedStitchMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#b0bccd'),
+    metalness: 0.08,
+    roughness: 0.52,
+    envMapIntensity: 0.72,
+  });
+  const sharedLaserBlueMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color('#1974ff'),
+    emissive: new THREE.Color('#0c54d4'),
+    emissiveIntensity: 0.52,
+    metalness: 0.28,
+    roughness: 0.12,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    envMapIntensity: 1.45,
+  });
+  ownedMaterials.push(sharedAlumMat, sharedAlcantaraMat, sharedStitchMat, sharedLaserBlueMat);
+
   const findNearestWheelCorner = (obj: THREE.Object3D) => {
     tmpBox.setFromObject(obj);
     const c = tmpBox.getCenter(new THREE.Vector3());
@@ -1318,6 +1673,10 @@ export async function loadAdaptedGltfBMW(
       bakeMat.multiplyMatrices(invParentMat, m.matrixWorld);
       geom.applyMatrix4(bakeMat);
       geom.computeBoundingSphere();
+
+      if (dashboardMeshes.has(m)) {
+        applyDriverFacingDashboardUVs(m);
+      }
 
       m.position.set(0, 0, 0);
       m.rotation.set(0, 0, 0);
@@ -1383,14 +1742,26 @@ export async function loadAdaptedGltfBMW(
         o.frustumCulled = false;
         ownedGeometries.push(o.geometry);
         if (isBadgeMesh(o, variant)) {
-          if (role === 'wheelSpin') {
-            o.material = materials.alloyForgedDark;
-            o.castShadow = false;
-            o.receiveShadow = true;
+          const origStd = o.material as THREE.MeshStandardMaterial | undefined;
+          o.castShadow = false;
+          o.receiveShadow = true;
+          if (origStd && origStd.isMeshStandardMaterial && origStd.map) {
+            origStd.map.colorSpace = THREE.SRGBColorSpace;
+            origStd.map.anisotropy = maxAniso;
+            ownedTextures.push(origStd.map);
+            origStd.color.set('#ffffff');
+            origStd.roughness = 0.14;
+            origStd.metalness = 0.24;
+            origStd.envMapIntensity = 1.4;
+            ownedMaterials.push(origStd);
+          } else if (/common_black/i.test(origMatName)) {
+            o.material = materials.glossBlackTrim;
+          } else if (/letter|badge_comp|badge1|Details_D/i.test(o.name) || /letter/i.test(name)) {
+            o.material = materials.chrome;
+          } else if (role === 'wheelSpin') {
+            o.material = materials.alloyMachined;
           } else {
-            o.visible = false;
-            o.castShadow = false;
-            o.receiveShadow = false;
+            o.material = materials.chrome;
           }
           return;
         }
@@ -1407,7 +1778,24 @@ export async function loadAdaptedGltfBMW(
           panel === 'doorGlassL' ||
           panel === 'doorGlassR' ||
           panel === 'rearGlass';
-        upgradeGltfMaterial(o, name, role, variant, materials, ownedMaterials, ownedTextures, maxAniso);
+        upgradeGltfMaterial(
+          o,
+          name,
+          role,
+          variant,
+          materials,
+          ownedMaterials,
+          ownedTextures,
+          maxAniso,
+          dashboard.material,
+          dashboardMeshes,
+          sharedTireMat,
+          sharedSideGlassMat,
+          sharedAlumMat,
+          sharedAlcantaraMat,
+          sharedStitchMat,
+          sharedLaserBlueMat
+        );
       }
     });
 
@@ -1463,11 +1851,403 @@ export async function loadAdaptedGltfBMW(
     }
   }
 
+  // BeamNG Wheel Hardware Completion across ALL 4 corners of ALL 3 cars:
+  // Ensures every wheel has a drilled/slotted brake rotor, vivid colored caliper, 5 machined lug nuts + center hub cap,
+  // and dark recessed wheel-arch occlusion backing so tires sit planted inside deep arches!
+  if (cornerCenters.length > 0) {
+    // Shared rotor geometry (disc oriented along X axle with clean radial circular cap UVs for brakeRotor texture)
+    const buildRotorGeo = (r: number): THREE.BufferGeometry => {
+      const g = new THREE.CylinderGeometry(r, r, 0.026, 32, 1, false);
+      g.rotateZ(Math.PI / 2);
+      const pos = g.getAttribute('position');
+      const norm = g.getAttribute('normal');
+      const uv = g.getAttribute('uv');
+      for (let i = 0; i < pos.count; i++) {
+        if (Math.abs(norm.getX(i)) > 0.6) {
+          const u = 0.5 + (pos.getZ(i) / (r * 2));
+          const v = 0.5 + (pos.getY(i) / (r * 2));
+          uv.setXY(i, u, v);
+        }
+      }
+      uv.needsUpdate = true;
+      ownedGeometries.push(g);
+      return g;
+    };
+
+    const lugNutGeo = new THREE.CylinderGeometry(0.0085, 0.0095, 0.014, 6);
+    lugNutGeo.rotateZ(Math.PI / 2);
+    const hubCapRingGeo = new THREE.CylinderGeometry(0.036, 0.038, 0.010, 24);
+    hubCapRingGeo.rotateZ(Math.PI / 2);
+    const hubCapFaceGeo = new THREE.CircleGeometry(0.032, 24);
+    const caliperBodyGeo = new THREE.BoxGeometry(0.068, 0.165, 0.088);
+    const caliperBridgeGeo = new THREE.BoxGeometry(0.074, 0.118, 0.056);
+    ownedGeometries.push(lugNutGeo, hubCapRingGeo, hubCapFaceGeo, caliperBodyGeo, caliperBridgeGeo);
+
+    const rotorGeoCache = new Map<string, THREE.BufferGeometry>();
+    const invSpinMat = new THREE.Matrix4();
+    const tmpVert = new THREE.Vector3();
+
+    for (const cc of cornerCenters) {
+      cc.pivot.updateMatrixWorld(true);
+      cc.spinGroup.updateMatrixWorld(true);
+
+      let hasRotor = false;
+      let hasCaliper = false;
+      let measuredRimHalfW = 0.115;
+      let hubFaceAbsX = 0;
+
+      invSpinMat.copy(cc.spinGroup.matrixWorld).invert();
+      cc.spinGroup.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          if (o.material === materials.brakeRotor) hasRotor = true;
+          if (o.material === materials.alloyForgedDark || o.material === materials.alloyMachined) {
+            const posAttr = o.geometry.getAttribute('position');
+            if (posAttr) {
+              const step = Math.max(1, Math.floor(posAttr.count / 1200));
+              for (let i = 0; i < posAttr.count; i += step) {
+                tmpVert.fromBufferAttribute(posAttr, i).applyMatrix4(o.matrixWorld).applyMatrix4(invSpinMat);
+                const ax = Math.abs(tmpVert.x);
+                const rad = Math.hypot(tmpVert.y, tmpVert.z);
+                if (ax > measuredRimHalfW && ax < 0.22) measuredRimHalfW = ax;
+                if (rad < 0.075 && ax > hubFaceAbsX && ax < 0.18) {
+                  hubFaceAbsX = ax;
+                }
+              }
+            }
+          }
+        }
+      });
+      cc.pivot.traverse((o) => {
+        if (o instanceof THREE.Mesh && o.material === materials.brakeCaliper) {
+          hasCaliper = true;
+        }
+      });
+
+      const rotorR = Math.max(0.165, cc.radius * (cc.isFront ? 0.56 : 0.52));
+      const rotorKey = rotorR.toFixed(3);
+      let rotorGeo = rotorGeoCache.get(rotorKey);
+      if (!rotorGeo) {
+        rotorGeo = buildRotorGeo(rotorR);
+        rotorGeoCache.set(rotorKey, rotorGeo);
+      }
+
+      const rotorX = cc.side * Math.max(0.015, measuredRimHalfW * 0.18);
+      if (!hasRotor) {
+        const rotorMesh = new THREE.Mesh(rotorGeo, materials.brakeRotor);
+        rotorMesh.name = `Procedural_BrakeRotor_${cc.key}`;
+        rotorMesh.position.set(rotorX, 0, 0);
+        rotorMesh.frustumCulled = false;
+        rotorMesh.receiveShadow = true;
+        cc.spinGroup.add(rotorMesh);
+      }
+
+      if (!hasCaliper) {
+        const calGroup = new THREE.Group();
+        calGroup.name = `Procedural_BrakeCaliper_${cc.key}`;
+        // Front calipers mounted cleanly behind axle (-Z), rear calipers forward (+Z)
+        const calAngle = cc.isFront ? Math.PI * 0.88 : Math.PI * 0.12;
+        const calDist = rotorR * 0.84;
+        calGroup.position.set(
+          rotorX + cc.side * 0.018,
+          Math.sin(calAngle) * calDist,
+          Math.cos(calAngle) * calDist
+        );
+        calGroup.rotation.x = cc.isFront ? -0.35 : 0.35;
+        const calMain = new THREE.Mesh(caliperBodyGeo, materials.brakeCaliper);
+        calMain.frustumCulled = false;
+        const calBridge = new THREE.Mesh(caliperBridgeGeo, materials.brakeCaliper);
+        calBridge.position.set(cc.side * 0.012, 0, 0);
+        calBridge.frustumCulled = false;
+        calGroup.add(calMain, calBridge);
+        cc.pivot.add(calGroup);
+      }
+
+      // Flush 5-lug machined chrome wheel bolts + center hub cap roundel on every wheel corner
+      const outerHubX = cc.side * (hubFaceAbsX > 0.025 ? hubFaceAbsX + 0.004 : measuredRimHalfW * 0.58);
+      const hubRing = new THREE.Mesh(hubCapRingGeo, materials.chrome);
+      hubRing.name = `Wheel_HubCapRing_${cc.key}`;
+      hubRing.position.set(outerHubX, 0, 0);
+      hubRing.frustumCulled = false;
+      cc.spinGroup.add(hubRing);
+
+      const hubFace = new THREE.Mesh(hubCapFaceGeo, materials.bmwRoundel);
+      hubFace.name = `Wheel_HubCapFace_${cc.key}`;
+      hubFace.position.set(outerHubX + cc.side * 0.006, 0, 0);
+      hubFace.rotation.y = cc.side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      hubFace.frustumCulled = false;
+      cc.spinGroup.add(hubFace);
+
+      const lugR = 0.056;
+      for (let b = 0; b < 5; b++) {
+        const a = (b / 5) * Math.PI * 2;
+        const lug = new THREE.Mesh(lugNutGeo, materials.chrome);
+        lug.name = `Wheel_LugNut_${cc.key}_${b}`;
+        lug.position.set(outerHubX + cc.side * 0.002, Math.sin(a) * lugR, Math.cos(a) * lugR);
+        lug.frustumCulled = false;
+        cc.spinGroup.add(lug);
+      }
+
+      // Dark matte recessed inner wheel-well backing (upper arch +Z -> +Y -> -Z, generously inboard so tires NEVER clip!)
+      const archR = cc.radius + 0.075;
+      const archGeo = new THREE.CylinderGeometry(
+        archR,
+        archR,
+        0.18,
+        18,
+        1,
+        true,
+        Math.PI * 0.08,
+        Math.PI * 0.84
+      );
+      archGeo.rotateZ(Math.PI / 2);
+      const archPos = new THREE.Matrix4().makeTranslation(
+        cc.pos.x - cc.side * (measuredRimHalfW + 0.095),
+        cc.pos.y + 0.015,
+        cc.pos.z
+      );
+      archGeo.applyMatrix4(archPos);
+      archGeo.computeBoundingSphere();
+      ownedGeometries.push(archGeo);
+      const wheelWellMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#040507'),
+        metalness: 0.02,
+        roughness: 0.96,
+        side: THREE.DoubleSide,
+      });
+      ownedMaterials.push(wheelWellMat);
+      const archMesh = new THREE.Mesh(archGeo, wheelWellMat);
+      archMesh.name = `WheelWell_InnerOcclusion_${cc.key}`;
+      archMesh.frustumCulled = false;
+      deformableGroup.add(archMesh);
+      deformableMeshes.push({ mesh: archMesh, panel: 'body' });
+    }
+  }
+
+  // Performance CS (F82):
+  // 1) Add solid sculpted CNC/carbon rear spoiler mounting stanchions + trunk base plates & under-lip gasket
+  //    baked into deformableGroup with panel='trunk' so the spoiler NEVER floats and deforms with the trunk!
+  // 2) Add a crisp recessed digital instrument cluster directly behind the steering wheel for cockpit readability.
+  if (variant === 'f82') {
+    const lipMeshes = deformableMeshes.filter((d) => /lip_carbon/i.test(d.mesh.name));
+    const trunkMeshes = deformableMeshes.filter(
+      (d) => d.panel === 'trunk' && /ARm4_trunk_ARm4_main/i.test(d.mesh.name)
+    );
+    if (lipMeshes.length > 0 && trunkMeshes.length > 0) {
+      const lipBox = new THREE.Box3();
+      for (const d of lipMeshes) {
+        d.mesh.geometry.computeBoundingBox();
+        if (d.mesh.geometry.boundingBox) lipBox.union(d.mesh.geometry.boundingBox);
+      }
+      const trunkBox = new THREE.Box3();
+      for (const d of trunkMeshes) {
+        d.mesh.geometry.computeBoundingBox();
+        if (d.mesh.geometry.boundingBox) trunkBox.union(d.mesh.geometry.boundingBox);
+      }
+      if (!lipBox.isEmpty() && !trunkBox.isEmpty()) {
+        const lipHalfW = (lipBox.max.x - lipBox.min.x) * 0.5;
+        const lipCenterZ = (lipBox.min.z + lipBox.max.z) * 0.5;
+        const lipDepthZ = Math.max(0.06, lipBox.max.z - lipBox.min.z);
+
+        // Helper: sample actual Y height of a mesh group near (targetX, targetZ) for millimeter-accurate seating
+        const sampleSurfaceY = (
+          entries: Array<{ mesh: THREE.Mesh }>,
+          targetX: number,
+          targetZ: number,
+          mode: 'min' | 'max'
+        ): number | null => {
+          let best = mode === 'min' ? Infinity : -Infinity;
+          let found = false;
+          for (const e of entries) {
+            const pos = e.mesh.geometry.getAttribute('position');
+            if (!pos) continue;
+            for (let i = 0; i < pos.count; i++) {
+              const vx = pos.getX(i);
+              const vz = pos.getZ(i);
+              if (Math.abs(vx - targetX) <= 0.055 && Math.abs(vz - targetZ) <= 0.075) {
+                const vy = pos.getY(i);
+                if (mode === 'min' ? vy < best : vy > best) {
+                  best = vy;
+                  found = true;
+                }
+              }
+            }
+          }
+          return found ? best : null;
+        };
+
+        const mountMat = new THREE.MeshStandardMaterial({
+          color: new THREE.Color('#14171d'),
+          metalness: 0.72,
+          roughness: 0.28,
+          envMapIntensity: 1.15,
+        });
+        ownedMaterials.push(mountMat);
+
+        const addTrunkHardware = (
+          geo: THREE.BufferGeometry,
+          px: number,
+          py: number,
+          pz: number,
+          rx = 0,
+          rz = 0,
+          mat: THREE.Material = mountMat
+        ) => {
+          const m = new THREE.Matrix4().compose(
+            new THREE.Vector3(px, py, pz),
+            new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, 0, rz)),
+            new THREE.Vector3(1, 1, 1)
+          );
+          geo.applyMatrix4(m);
+          geo.computeBoundingSphere();
+          ownedGeometries.push(geo);
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.name = 'ARm4_spoiler_mount';
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.frustumCulled = false;
+          deformableGroup.add(mesh);
+          deformableMeshes.push({ mesh, panel: 'trunk' });
+        };
+
+        // 2 primary sculpted inboard mounting brackets + trunk base pads + upper saddles
+        const inboardX = lipHalfW * 0.46;
+        for (const side of [-1, 1] as const) {
+          const sx = side * inboardX;
+          const lipBottomY = sampleSurfaceY(lipMeshes, sx, lipCenterZ, 'min') ?? lipBox.min.y;
+          const trunkTopY = sampleSurfaceY(trunkMeshes, sx, lipCenterZ + 0.02, 'max') ?? (lipBottomY - 0.018);
+          const yLow = Math.min(trunkTopY - 0.016, lipBottomY - 0.022);
+          const yHigh = lipBottomY + 0.014;
+          const postH = Math.max(0.028, yHigh - yLow);
+          const postMidY = (yLow + yHigh) * 0.5;
+
+          // Sculpted vertical mounting stanchion bridging trunk decklid to spoiler underside
+          addTrunkHardware(
+            new THREE.BoxGeometry(0.028, postH, Math.min(0.11, lipDepthZ * 0.68)),
+            sx,
+            postMidY,
+            lipCenterZ + 0.012,
+            0.14,
+            0
+          );
+          // Chamfered trunk decklid base mounting foot (bolted firmly into trunk lid)
+          addTrunkHardware(
+            new THREE.BoxGeometry(0.068, 0.016, Math.min(0.125, lipDepthZ * 0.78)),
+            sx,
+            trunkTopY - 0.002,
+            lipCenterZ + 0.016,
+            0.08,
+            0
+          );
+          // 2 recessed brushed-titanium CNC hex mounting bolts per trunk foot
+          for (const bxOff of [-0.021, 0.021]) {
+            addTrunkHardware(
+              new THREE.CylinderGeometry(0.0045, 0.0045, 0.006, 6),
+              sx + bxOff,
+              trunkTopY + 0.007,
+              lipCenterZ + 0.020,
+              0.08,
+              0,
+              materials.chrome
+            );
+          }
+          // Upper saddle collar hugging the spoiler underside
+          addTrunkHardware(
+            new THREE.BoxGeometry(0.056, 0.014, Math.min(0.105, lipDepthZ * 0.62)),
+            sx,
+            lipBottomY + 0.006,
+            lipCenterZ + 0.008,
+            0.06,
+            0,
+            materials.carbon
+          );
+        }
+
+        // 2 outer shoulder support gussets anchoring the spoiler tips to the trunk corners
+        const outerX = lipHalfW * 0.84;
+        for (const side of [-1, 1] as const) {
+          const sx = side * outerX;
+          const lipBottomY = sampleSurfaceY(lipMeshes, sx, lipCenterZ + 0.015, 'min') ?? lipBox.min.y;
+          const trunkTopY = sampleSurfaceY(trunkMeshes, sx, lipCenterZ + 0.03, 'max') ?? (lipBottomY - 0.016);
+          const yLow = Math.min(trunkTopY - 0.014, lipBottomY - 0.02);
+          const yHigh = lipBottomY + 0.012;
+          const h = Math.max(0.022, yHigh - yLow);
+          addTrunkHardware(
+            new THREE.BoxGeometry(0.036, h, Math.min(0.09, lipDepthZ * 0.55)),
+            sx,
+            (yLow + yHigh) * 0.5,
+            lipCenterZ + 0.022,
+            0.12,
+            side * 0.14
+          );
+        }
+
+        // Contoured full-width recessed mounting gasket under the spoiler leading edge (eliminates floating gap!)
+        const centerLipY = sampleSurfaceY(lipMeshes, 0, lipCenterZ + 0.01, 'min') ?? lipBox.min.y;
+        const centerTrunkY = sampleSurfaceY(trunkMeshes, 0, lipCenterZ + 0.025, 'max') ?? (centerLipY - 0.014);
+        const stripH = Math.max(0.020, centerLipY + 0.012 - (centerTrunkY - 0.012));
+        addTrunkHardware(
+          new THREE.BoxGeometry(lipHalfW * 1.72, stripH, Math.min(0.065, lipDepthZ * 0.42)),
+          0,
+          (centerLipY + 0.012 + centerTrunkY - 0.012) * 0.5,
+          lipCenterZ + 0.024,
+          0.10,
+          0
+        );
+      }
+    }
+
+    // Recessed driver instrument cluster screen behind the F82 steering wheel for crisp cockpit telemetry
+    if (measuredSteerPos) {
+      const screenW = 0.258;
+      const screenH = 0.098;
+      const clusterGeo = new THREE.PlaneGeometry(screenW, screenH, 4, 2);
+      // Orient plane to face the driver (-Z) tucked neatly inside the F82 instrument binnacle
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.14, Math.PI, 0));
+      const m = new THREE.Matrix4().compose(
+        new THREE.Vector3(measuredSteerPos.x, measuredSteerPos.y + 0.058, measuredSteerPos.z + 0.185),
+        q,
+        new THREE.Vector3(1, 1, 1)
+      );
+      clusterGeo.applyMatrix4(m);
+      clusterGeo.computeBoundingSphere();
+      ownedGeometries.push(clusterGeo);
+
+      const clusterMesh = new THREE.Mesh(clusterGeo, dashboard.material);
+      clusterMesh.name = 'ARm4_driver_digital_cluster';
+      clusterMesh.frustumCulled = false;
+      applyDriverFacingDashboardUVs(clusterMesh);
+      deformableGroup.add(clusterMesh);
+      deformableMeshes.push({ mesh: clusterMesh, panel: 'interior' });
+
+      // Slim dark aluminum cluster housing frame behind screen
+      const frameGeo = new THREE.BoxGeometry(screenW + 0.014, screenH + 0.012, 0.012);
+      const fm = new THREE.Matrix4().compose(
+        new THREE.Vector3(measuredSteerPos.x, measuredSteerPos.y + 0.058, measuredSteerPos.z + 0.193),
+        q,
+        new THREE.Vector3(1, 1, 1)
+      );
+      frameGeo.applyMatrix4(fm);
+      frameGeo.computeBoundingSphere();
+      ownedGeometries.push(frameGeo);
+      const frameMesh = new THREE.Mesh(frameGeo, materials.interiorTrim);
+      frameMesh.name = 'ARm4_driver_cluster_bezel';
+      frameMesh.frustumCulled = false;
+      deformableGroup.add(frameMesh);
+      deformableMeshes.push({ mesh: frameMesh, panel: 'interior' });
+    }
+  }
+
   // Attach accurately aligned SRS Airbags & 4-corner Hazard Lights inside the rigid cabin/headlight anchors
-  const airbags = buildAirbagRig(cabinGroup, ownedGeometries, ownedMaterials, {
-    steerPos: measuredSteerPos,
-    dashPos: measuredDashPos,
-  });
+  const airbags = buildAirbagRig(
+    cabinGroup,
+    ownedGeometries,
+    ownedMaterials,
+    {
+      steerPos: measuredSteerPos,
+      dashPos: measuredDashPos,
+    },
+    ownedTextures
+  );
 
   const rearY = !rearLightBox.isEmpty() ? (rearLightBox.min.y + rearLightBox.max.y) * 0.5 : variant === 'x7' ? 1.12 : 0.85;
   const rearZ = !rearLightBox.isEmpty() ? rearLightBox.min.z + 0.04 : normBodyBox.min.z + 0.14;
@@ -1525,10 +2305,12 @@ export async function loadAdaptedGltfBMW(
     steeringWheel,
     airbags,
     hazardLights,
+    dashboard,
     ownedMaterials,
     ownedGeometries,
     ownedTextures,
     dispose() {
+      dashboard.dispose();
       for (const g of ownedGeometries) g.dispose();
       for (const m of ownedMaterials) m.dispose();
       for (const t of ownedTextures) t.dispose();

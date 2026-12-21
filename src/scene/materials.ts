@@ -1,6 +1,39 @@
 import * as THREE from 'three';
 import { CaliperFinish, LightMode, PaintFinish } from './carConfig';
 import { ProceduralTextureSet } from './textures';
+import { computeDamagedPaintMaterialParams } from './vehicleStateRules';
+
+/**
+ * Adds physically-inspired automotive glass Fresnel opacity: clear straight-in view of the cabin
+ * interior without any grey/black veil, transitioning smoothly to crisp reflective sky glass at grazing angles.
+ * Safe to compose before JBeamGpuSkinningState.patchMaterial().
+ */
+export function applyAutomotiveGlassFresnel(
+  mat: THREE.MeshPhysicalMaterial,
+  directOpacity: number,
+  grazingOpacity: number
+): void {
+  const prevCompile = mat.onBeforeCompile;
+  const dStr = directOpacity.toFixed(3);
+  const gStr = grazingOpacity.toFixed(3);
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) prevCompile.call(mat, shader, renderer);
+    if (shader.fragmentShader.includes('#include <opaque_fragment>')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `{
+          if (diffuseColor.a < 0.72) {
+            float gNdv = abs(dot(normalize(normal), normalize(vViewPosition)));
+            float gFres = pow(1.0 - clamp(gNdv, 0.0, 1.0), 2.5);
+            diffuseColor.a = clamp(mix(${dStr}, ${gStr}, gFres), 0.14, 0.74);
+          }
+        }
+        #include <opaque_fragment>`
+      );
+    }
+  };
+  mat.customProgramCacheKey = () => `auto-glass-fresnel-${dStr}-${gStr}`;
+}
 
 export interface CarMaterials {
   paint: THREE.MeshPhysicalMaterial;
@@ -52,18 +85,19 @@ export interface CarMaterials {
 }
 
 export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials {
-  // Deep metallic clearcoat BMW M paint (micro-flake & Fresnel shaded on GPU via JBeamGpuSkinningState)
+  // Two-stage metallic clearcoat automotive paint (balanced base metallic flop + crisp dielectric clearcoat)
   const paint = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#07583d'),
+    color: new THREE.Color('#095a3f'),
     bumpMap: textures.paintFlakeBump,
-    bumpScale: 0.00055,
-    metalness: 0.76,
-    roughness: 0.085,
-    reflectivity: 1.0,
+    bumpScale: 0.00032,
+    metalness: 0.54,
+    roughness: 0.22,
+    ior: 1.50,
+    reflectivity: 0.92,
     specularIntensity: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.014,
-    envMapIntensity: 2.02,
+    clearcoatRoughness: 0.036,
+    envMapIntensity: 1.42,
   });
 
   // Rich dark 2x2 twill carbon fiber for mirrors, splitter, skirts & bladed diffuser (readable weave & sculpting!)
@@ -144,60 +178,66 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   });
 
   const chrome = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#d8dee6'),
+    color: new THREE.Color('#e8eef6'),
     metalness: 0.96,
-    roughness: 0.08,
-    envMapIntensity: 1.45,
+    roughness: 0.065,
+    envMapIntensity: 1.65,
   });
 
-  // Photorealistic deep-smoked laminated optical glass (visible cabin + razor-sharp UE5 sky/horizon Fresnel reflection!)
+  // Realistic laminated optical windshield glass: crystal-clear view of cabin straight-on + crisp sky Fresnel reflections
   const windshieldGlass = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#0d161e'),
-    metalness: 0.10,
-    roughness: 0.012,
+    color: new THREE.Color('#192b36'),
+    metalness: 0.06,
+    roughness: 0.016,
+    ior: 1.52,
     reflectivity: 1.0,
     specularIntensity: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.010,
+    clearcoatRoughness: 0.014,
     transparent: true,
-    opacity: 0.38,
+    opacity: 0.24,
     depthWrite: false,
-    envMapIntensity: 2.35,
+    envMapIntensity: 1.95,
     side: THREE.DoubleSide,
   });
+  applyAutomotiveGlassFresnel(windshieldGlass, 0.18, 0.62);
 
   const tintedGlass = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#0a121a'),
-    metalness: 0.10,
-    roughness: 0.012,
+    color: new THREE.Color('#16242e'),
+    metalness: 0.06,
+    roughness: 0.016,
+    ior: 1.52,
     reflectivity: 1.0,
     specularIntensity: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.010,
+    clearcoatRoughness: 0.014,
     transparent: true,
-    opacity: 0.50,
+    opacity: 0.30,
     depthWrite: false,
-    envMapIntensity: 2.30,
+    envMapIntensity: 1.90,
     side: THREE.DoubleSide,
   });
+  applyAutomotiveGlassFresnel(tintedGlass, 0.24, 0.66);
 
-  // Crystal-clear flush curved polycarbonate headlight outer cover
+  // Crystal-clear flush curved polycarbonate headlight outer cover revealing sculpted inner projectors & reflectors
   const headlightLens = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#e2eefc'),
-    metalness: 0.08,
-    roughness: 0.02,
+    color: new THREE.Color('#eaf3ff'),
+    metalness: 0.06,
+    roughness: 0.016,
+    ior: 1.52,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
+    clearcoatRoughness: 0.015,
     transparent: true,
-    opacity: 0.20,
+    opacity: 0.14,
     depthWrite: false,
-    envMapIntensity: 1.8,
+    envMapIntensity: 2.0,
   });
 
   const headlightCavity = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#07090d'),
-    metalness: 0.35,
-    roughness: 0.25,
+    color: new THREE.Color('#0a0d12'),
+    metalness: 0.42,
+    roughness: 0.24,
+    envMapIntensity: 0.95,
   });
 
   // Razor-sharp glowing pure-white DRL blades (vibrant in daylight & pitch night!)
@@ -210,11 +250,12 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   });
 
   const headlightOptic = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#e8f2ff'),
+    color: new THREE.Color('#eef6ff'),
     emissive: new THREE.Color('#f0f7ff'),
-    emissiveIntensity: 0.35,
+    emissiveIntensity: 0.42,
     roughness: 0.06,
-    metalness: 0.45,
+    metalness: 0.68,
+    envMapIntensity: 1.65,
     toneMapped: false,
   });
 
@@ -226,19 +267,20 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     toneMapped: false,
   });
 
-  // Ultra-clear lightly smoked polycarbonate taillight outer cover (ZERO emissive so ONLY the inner 3D LED/OLED signature blades shine brightly!)
+  // Jewel-like lightly smoked polycarbonate taillight lens revealing deep 3D LED/OLED signature blades
   const taillightLens = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#280408'),
+    color: new THREE.Color('#3a060b'),
     emissive: new THREE.Color('#000000'),
     emissiveIntensity: 0.0,
-    metalness: 0.05,
-    roughness: 0.025,
+    metalness: 0.06,
+    roughness: 0.018,
+    ior: 1.52,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
+    clearcoatRoughness: 0.016,
     transparent: true,
-    opacity: 0.12,
+    opacity: 0.14,
     depthWrite: false,
-    envMapIntensity: 1.4,
+    envMapIntensity: 1.85,
   });
 
   // High-intensity pure spectral crimson 3D OLED / Laserlight LED signature tubes (ZERO green channel so it NEVER shifts orange!)
@@ -251,10 +293,11 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   });
 
   const reverseLight = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#cbd5e1'),
+    color: new THREE.Color('#dce4ee'),
     emissive: new THREE.Color('#e2e8f0'),
     emissiveIntensity: 0.3,
-    roughness: 0.2,
+    roughness: 0.16,
+    metalness: 0.35,
   });
 
   const reflectorRed = new THREE.MeshStandardMaterial({
@@ -265,11 +308,15 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     metalness: 0.22,
   });
 
-  const mirrorGlass = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#c8d4e0'),
-    metalness: 1.0,
-    roughness: 0.03,
-    envMapIntensity: 1.5,
+  const mirrorGlass = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color('#eef5fc'),
+    metalness: 0.98,
+    roughness: 0.018,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.012,
+    reflectivity: 1.0,
+    envMapIntensity: 2.45,
+    side: THREE.DoubleSide,
   });
 
   // Low-profile Michelin Pilot Sport performance rubber with visible tread pattern & subtle sidewall markings
@@ -291,37 +338,80 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     roughness: 0.70,
   });
 
-  // Style 826M Bi-Color Forged Wheels: crisp diamond-cut machined faces over deep jet-black barrels
-  const alloyMachined = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#d4dae2'),
+  // Bi-Color Forged Performance Wheels: diamond-cut metallic spoke faces + rich satin gunmetal barrels
+  const alloyMachined = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color('#dce3ec'),
     metalness: 0.94,
-    roughness: 0.18,
-    envMapIntensity: 1.25,
+    roughness: 0.15,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.55,
   });
 
-  const alloyForgedDark = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#2a313d'),
-    metalness: 0.90,
-    roughness: 0.20,
-    envMapIntensity: 1.65,
+  const alloyForgedDark = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color('#667182'),
+    metalness: 0.88,
+    roughness: 0.22,
+    clearcoat: 0.52,
+    clearcoatRoughness: 0.10,
+    envMapIntensity: 1.55,
   });
+  alloyForgedDark.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vAlloyObjNorm;
+        varying vec3 vAlloyObjPos;`
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+        vAlloyObjNorm = normalize(objectNormal);
+        vAlloyObjPos = position;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vAlloyObjNorm;
+        varying vec3 vAlloyObjPos;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        // Bi-color diamond-cut machined outer spoke faces over darker recessed gunmetal barrels & pockets
+        float faceAlign = smoothstep(0.54, 0.86, abs(normalize(vAlloyObjNorm).x));
+        vec3 darkGunmetal = diffuseColor.rgb * 0.56;
+        vec3 diamondCut = vec3(0.78, 0.82, 0.88);
+        diffuseColor.rgb = mix(darkGunmetal, diamondCut, faceAlign * 0.72);`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float faceRough = smoothstep(0.54, 0.86, abs(normalize(vAlloyObjNorm).x));
+        roughnessFactor = mix(0.28, 0.14, faceRough);`
+      );
+  };
+  alloyForgedDark.customProgramCacheKey = () => 'alloy-bicolor-forged-v1';
 
   const brakeRotor = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#ffffff'),
+    color: new THREE.Color('#e6ecf4'),
     map: textures.brakeRotorColor,
     bumpMap: textures.brakeRotorBump,
-    bumpScale: 0.004,
-    metalness: 0.88,
-    roughness: 0.34,
-    envMapIntensity: 1.0,
+    bumpScale: 0.0085,
+    metalness: 0.90,
+    roughness: 0.26,
+    envMapIntensity: 1.42,
   });
 
   const brakeCaliper = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#b8141c'),
-    metalness: 0.40,
-    roughness: 0.22,
-    clearcoat: 0.95,
-    clearcoatRoughness: 0.08,
+    color: new THREE.Color('#d81822'),
+    metalness: 0.34,
+    roughness: 0.18,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 1.38,
   });
 
   const caliperLogo = new THREE.MeshStandardMaterial({
@@ -363,19 +453,19 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     roughness: 0.38,
   });
 
-  // Readable sculpted leather/Alcantara cabin interior visible through real automotive glass
+  // Readable sculpted charcoal-anthracite leather seats & tactile cabin trim visible clearly through optical glass
   const interiorDark = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#141820'),
-    metalness: 0.04,
-    roughness: 0.84,
-    envMapIntensity: 0.45,
+    color: new THREE.Color('#2a323e'),
+    metalness: 0.05,
+    roughness: 0.64,
+    envMapIntensity: 0.78,
   });
 
   const interiorTrim = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#1c222d'),
-    metalness: 0.16,
-    roughness: 0.64,
-    envMapIntensity: 0.55,
+    color: new THREE.Color('#202732'),
+    metalness: 0.18,
+    roughness: 0.54,
+    envMapIntensity: 0.72,
   });
 
   const ambientAccent = new THREE.MeshStandardMaterial({
@@ -507,13 +597,14 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       baseClearcoat = finish.clearcoat;
       baseClearcoatRoughness = finish.clearcoatRoughness;
       lastBodyCrushRatio = -1;
+      const cleanParams = computeDamagedPaintMaterialParams(finish, 0);
       paint.color.set(finish.hex);
       paint.metalness = finish.metalness;
-      paint.roughness = baseRoughness;
-      paint.clearcoat = baseClearcoat;
-      paint.clearcoatRoughness = baseClearcoatRoughness;
-      paint.specularIntensity = finish.clearcoat > 0.5 ? 1.0 : 0.62;
-      paint.envMapIntensity = finish.clearcoat > 0.5 ? 1.94 : 1.18;
+      paint.roughness = cleanParams.roughness;
+      paint.clearcoat = cleanParams.clearcoat;
+      paint.clearcoatRoughness = cleanParams.clearcoatRoughness;
+      paint.specularIntensity = cleanParams.specularIntensity;
+      paint.envMapIntensity = cleanParams.envMapIntensity;
       paint.needsUpdate = true;
     },
     applyCaliper(finish: CaliperFinish) {
@@ -549,13 +640,20 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       lastHeadlightDmg = headlightDamage;
       syncLightIntensities(currentLightMode, headlightDamage);
 
-      // Keep crumpled clearcoat glossy so sharp metallic fold creases catch photographic studio highlights!
-      const crushT = Math.max(0, Math.min(1, bodyCrushRatio));
-      paint.roughness = Math.min(0.26, baseRoughness + crushT * 0.07);
-      paint.clearcoat = Math.max(0.72, baseClearcoat * (1 - crushT * 0.14));
-      paint.clearcoatRoughness = Math.min(0.15, baseClearcoatRoughness + crushT * 0.06);
-      paint.specularIntensity = Math.max(0.80, 1.0 * (1 - crushT * 0.12));
-      paint.envMapIntensity = Math.max(1.48, 1.94 * (1 - crushT * 0.14));
+      // Keep crumpled clearcoat glossy while preserving exact factory gloss/matte finish when repaired (crush = 0)
+      const paintParams = computeDamagedPaintMaterialParams(
+        {
+          roughness: baseRoughness,
+          clearcoat: baseClearcoat,
+          clearcoatRoughness: baseClearcoatRoughness,
+        },
+        bodyCrushRatio
+      );
+      paint.roughness = paintParams.roughness;
+      paint.clearcoat = paintParams.clearcoat;
+      paint.clearcoatRoughness = paintParams.clearcoatRoughness;
+      paint.specularIntensity = paintParams.specularIntensity;
+      paint.envMapIntensity = paintParams.envMapIntensity;
 
       const shouldCrack = windshieldDamage > 0.08;
       if (shouldCrack !== isWindshieldCracked) {
@@ -563,8 +661,8 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
         windshieldGlass.map = shouldCrack ? textures.crackedWindshield : null;
         windshieldGlass.emissiveMap = shouldCrack ? textures.crackedWindshield : null;
         windshieldGlass.emissive.set(shouldCrack ? '#dce8f6' : '#000000');
-        windshieldGlass.color.set(shouldCrack ? '#ffffff' : '#0d161e');
-        windshieldGlass.opacity = shouldCrack ? 0.94 : 0.38;
+        windshieldGlass.color.set(shouldCrack ? '#ffffff' : '#192b36');
+        windshieldGlass.opacity = shouldCrack ? 0.94 : 0.24;
         windshieldGlass.needsUpdate = true;
       }
       if (shouldCrack) {
@@ -572,7 +670,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
         windshieldGlass.roughness = Math.min(0.32, 0.06 + windshieldDamage * 0.24);
       } else {
         windshieldGlass.emissiveIntensity = 0;
-        windshieldGlass.roughness = 0.012;
+        windshieldGlass.roughness = 0.016;
       }
     },
     dispose() {

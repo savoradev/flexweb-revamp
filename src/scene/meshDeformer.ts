@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { GRID_MAP_SPEC } from './carConfig';
+import { BMW_DIMS, GRID_MAP_SPEC } from './carConfig';
 import { JBeamGpuSkinningState } from './jbeamGpuSkinning';
+import { sampleLagoGroundHeight } from './lagoLayout';
 import { PanelKind, RigidAnchorRecord } from './loadGltfCar';
 import {
   BreakGroupEvent,
@@ -13,6 +14,36 @@ import {
   ScrapeSparkEvent,
   SoftBodyCarPhysics,
 } from './softBodyPhysics';
+
+import {
+  applyGroundCoulombFriction,
+  CarHullObb,
+  computeExactGroundCentroidY,
+  getDetachedPartRestAngles,
+  resolveCarHullPushOut,
+  resolvePoleCylinderBounce,
+  sampleBoxHullPoints,
+  sampleLocalHullPoints,
+} from './debrisGrounding';
+
+function fillCarHullObb(physics: SoftBodyCarPhysics, out: CarHullObb): void {
+  const p = physics.livePose;
+  out.cx = p.x;
+  out.cy = Math.max(0.54, p.y);
+  out.cz = p.z;
+  out.rx = p.rx;
+  out.ry = p.ry;
+  out.rz = p.rz;
+  out.ux = p.ux;
+  out.uy = p.uy;
+  out.uz = p.uz;
+  out.fx = p.fx;
+  out.fy = p.fy;
+  out.fz = p.fz;
+  out.halfW = BMW_DIMS.halfWidth * 0.90;
+  out.halfH = 0.56;
+  out.halfL = BMW_DIMS.halfLength * 0.88;
+}
 
 interface DetachedPartState {
   active: boolean;
@@ -32,6 +63,7 @@ interface DetachedPartState {
   extX: number;
   extY: number;
   extZ: number;
+  hullPts: Float32Array;
 }
 
 const PANEL_BODY = 0;
@@ -100,6 +132,9 @@ interface DeformableMeshRecord {
   restLocalPos: Float32Array;
   restLocalNorm: Float32Array | null;
   restCarPos: Float32Array;
+  restMeshPos: THREE.Vector3;
+  restMeshQuat: THREE.Quaternion;
+  restMeshScale: THREE.Vector3;
   detachedLocalCarPos: Float32Array | null; // Crumpled vertices centered at detached centroid!
   detachedVersion: number;
   wasDetached: boolean;
@@ -355,7 +390,7 @@ export class CarMeshDeformer {
       const normAttrRaw = geom.getAttribute('normal');
       const normAttr = normAttrRaw instanceof THREE.BufferAttribute ? normAttrRaw : null;
       if (normAttr && !useGpu) normAttr.setUsage(THREE.DynamicDrawUsage);
-      const restLocalNorm = normAttr && !useGpu ? new Float32Array(normAttr.array as Float32Array) : null;
+      const restLocalNorm = normAttr ? new Float32Array(normAttr.array as Float32Array) : null;
 
       let colorAttr: THREE.BufferAttribute | null = null;
       let damageAttr: THREE.BufferAttribute | null = null;
@@ -399,6 +434,9 @@ export class CarMeshDeformer {
         restLocalPos,
         restLocalNorm,
         restCarPos,
+        restMeshPos: obj.position.clone(),
+        restMeshQuat: obj.quaternion.clone(),
+        restMeshScale: obj.scale.clone(),
         detachedLocalCarPos: null,
         detachedVersion: -1,
         wasDetached: false,
@@ -507,6 +545,7 @@ export class CarMeshDeformer {
       let maxAbsZ = 0.05;
       const isFrontFascia = ev.group === 'bumper_F' || ev.group === 'grille_F';
       const crushAmp = Math.min(1.5, Math.max(0.55, ev.intensity));
+      const detachedRelArrays: Float32Array[] = [];
       for (const rec of groupRecs) {
         const rest = rec.restCarPos;
         const idx3 = rec.nodeIdx3;
@@ -548,30 +587,37 @@ export class CarMeshDeformer {
           if (Math.abs(ry) > maxAbsY) maxAbsY = Math.abs(ry);
           if (Math.abs(rz) > maxAbsZ) maxAbsZ = Math.abs(rz);
         }
+        detachedRelArrays.push(rel);
         rec.detachedLocalCarPos = rel;
         rec.detachedVersion = -1;
         rec.wasDetached = true;
         if (this.gpuSkin) {
           // Freeze once-crumpled centered geometry directly into posAttr so GPU leaves it alone & mesh moves O(1)!
+          // Preserve authored vertex normals (never run computeVertexNormals on GLTF meshes that may have mirrored winding!)
           (rec.posAttr.array as Float32Array).set(rel);
           rec.posAttr.needsUpdate = true;
           this.gpuSkin.setPanelDetached(rec.panelCode, true);
         }
       }
 
+      const hullPts = sampleLocalHullPoints(detachedRelArrays, 28);
+
       // Start detached part at its EXACT live crumpled world position & orientation (ZERO teleport pop!)
       // Keep detached front parts visibly in front of solid barrier wall face so they never vanish inside concrete
       const isOpenWorld =
-        physics.enableWorldObstacles || physics.cityMapMode || physics.highwayMapMode;
+        physics.enableWorldObstacles || physics.lagoMapMode || physics.highwayMapMode;
       const spawnCz =
         !isOpenWorld && physics.impactType === 'full'
           ? Math.min(cz, GRID_MAP_SPEC.wallFrontZ - Math.min(0.32, maxAbsZ * 0.72))
           : cz;
+      const terrainAtSpawn = physics.lagoMapMode ? sampleLagoGroundHeight(cx, spawnCz) : 0;
+      this.rotMat.identity();
+      const minSpawnCy = computeExactGroundCentroidY(terrainAtSpawn, hullPts, this.rotMat.elements, 0.008);
       const detState: DetachedPartState = {
         active: true,
         version: 1,
         cx,
-        cy: Math.max(0.08, cy),
+        cy: Math.max(minSpawnCy, cy),
         cz: spawnCz,
         vx: ev.vx,
         vy: ev.vy,
@@ -585,6 +631,7 @@ export class CarMeshDeformer {
         extX: Math.min(0.95, maxAbsX),
         extY: Math.min(0.45, maxAbsY),
         extZ: Math.min(0.45, maxAbsZ),
+        hullPts,
       };
       this.detachedStates.set(ev.group, detState);
 
@@ -601,7 +648,7 @@ export class CarMeshDeformer {
     const impactType = physics?.impactType ?? 'full';
     const isFreeDriveWorld =
       physics?.enableWorldObstacles === true ||
-      physics?.cityMapMode === true ||
+      physics?.lagoMapMode === true ||
       physics?.highwayMapMode === true;
     const backstopOff =
       impactType === 'ramp'
@@ -627,19 +674,25 @@ export class CarMeshDeformer {
     const clampedDt = Math.min(0.04, Math.max(0.0005, dt));
     const airDrag = Math.exp(-0.55 * clampedDt);
 
+    const hasPole =
+      !isFreeDriveWorld && (impactType === 'pole' || impactType === 'side-pole');
+    const poleX = physics?.laneOffsetX ?? 0;
+    const poleZ = GRID_MAP_SPEC.wallFrontZ + 0.20;
+    const poleBounceBuf = { x: 0, z: 0, vx: 0, vz: 0 };
+    const hullObb: CarHullObb = {
+      cx: 0, cy: 0.65, cz: 0,
+      rx: 1, ry: 0, rz: 0,
+      ux: 0, uy: 1, uz: 0,
+      fx: 0, fy: 0, fz: 1,
+      halfW: 0.85, halfH: 0.56, halfL: 2.0,
+    };
+    const hasHull = Boolean(physics);
+    if (physics) fillCarHullObb(physics, hullObb);
+    const hullBuf = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+    const fricBuf = { vx: 0, vz: 0 };
+
     for (const [groupId, st] of this.detachedStates.entries()) {
       if (!st.active) continue;
-      const isFlatFascia =
-        groupId === 'bumper_F' ||
-        groupId === 'bumper_R' ||
-        groupId === 'grille_F';
-      const isSidePanel =
-        groupId === 'door_L_hinge' ||
-        groupId === 'door_R_hinge' ||
-        groupId === 'door_RL_hinge' ||
-        groupId === 'door_RR_hinge' ||
-        groupId === 'fender_L' ||
-        groupId === 'fender_R';
 
       st.vy -= 9.81 * clampedDt;
       st.vx *= airDrag;
@@ -648,60 +701,103 @@ export class CarMeshDeformer {
       st.cy += st.vy * clampedDt;
       st.cz += st.vz * clampedDt;
 
+      // Rigid car-hull OBB deflection so detached hoods, trunks, bumpers, and doors NEVER clip through the car!
+      if (hasHull) {
+        hullBuf.x = st.cx;
+        hullBuf.y = st.cy;
+        hullBuf.z = st.cz;
+        hullBuf.vx = st.vx;
+        hullBuf.vy = st.vy;
+        hullBuf.vz = st.vz;
+        const partHullR = Math.min(0.28, Math.max(0.10, Math.min(st.extX, st.extZ) * 0.42));
+        if (resolveCarHullPushOut(hullBuf, hullObb, partHullR, 0.22)) {
+          st.cx = hullBuf.x;
+          st.cy = hullBuf.y;
+          st.cz = hullBuf.z;
+          st.vx = hullBuf.vx;
+          st.vy = hullBuf.vy;
+          st.vz = hullBuf.vz;
+          st.vry += (st.cx >= hullObb.cx ? 1 : -1) * 0.65;
+        }
+      }
+
+      // Rigid steel pole cylindrical deflection so torn bumpers/grilles scatter around the pole
+      if (hasPole) {
+        poleBounceBuf.x = st.cx;
+        poleBounceBuf.z = st.cz;
+        poleBounceBuf.vx = st.vx;
+        poleBounceBuf.vz = st.vz;
+        const partPoleR = 0.22 + Math.min(0.28, Math.max(st.extX, st.extZ) * 0.32);
+        if (resolvePoleCylinderBounce(poleBounceBuf, poleX, poleZ, partPoleR, 0.26)) {
+          st.cx = poleBounceBuf.x;
+          st.cz = poleBounceBuf.z;
+          st.vx = poleBounceBuf.vx;
+          st.vz = poleBounceBuf.vz;
+          st.vry += (st.cx >= poleX ? 1 : -1) * 1.4;
+        }
+      }
+
       // Barrier wall bounce so detached bumpers/hoods bounce visibly IN FRONT OF the concrete wall (never hidden inside!)
       const wallFaceLimit = wallZ - Math.min(0.40, st.extZ * 0.80);
       if (st.cz > wallFaceLimit) {
         st.cz = wallFaceLimit;
         if (st.vz > 0) {
-          st.vz = -st.vz * 0.26;
-          st.vx *= 0.78;
+          st.vz = -st.vz * 0.24;
+          st.vx *= 0.74;
         }
       }
 
-      // Compute true rotated vertical half-extent so wide detached panels NEVER clip into tarmac!
-      this.rotEuler.set(st.rx, st.ry, st.rz, 'YXZ');
-      this.rotMat.makeRotationFromEuler(this.rotEuler);
-      const rm = this.rotMat.elements;
-      const groundClearY = Math.max(
-        0.04,
-        Math.abs(rm[1]) * st.extX * 0.85 + Math.abs(rm[5]) * st.extY * 0.85 + Math.abs(rm[9]) * st.extZ * 0.85
-      );
-
-      // Flat resting orientation: bumpers/grilles lay flat in X; doors/fenders are thin in X so gravity tips them flat on their side (rz = +-PI/2)!
-      const targetFlatX = isFlatFascia
-        ? (st.rx >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5)
-        : Math.round(st.rx / Math.PI) * Math.PI;
-      const targetFlatZ = isSidePanel
-        ? (st.rz >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5)
-        : Math.round(st.rz / Math.PI) * Math.PI;
-
-      // Heavy steel tarmac thud, scraping friction & gravity flat-settling torque (no rubbery bouncing!)
-      if (st.cy < groundClearY) {
-        st.cy = groundClearY;
-        if (Math.abs(st.vy) > 0.75) {
-          st.vy = -st.vy * 0.18;
-          st.vx *= 0.62;
-          st.vz *= 0.62;
-          st.vrx *= 0.45;
-          st.vry *= 0.60;
-          st.vrz *= 0.45;
-        } else {
-          st.vy = 0;
-          const slide = Math.exp(-6.8 * clampedDt);
-          st.vx *= slide;
-          st.vz *= slide;
-          st.vry *= slide;
-          const flatLerp = 1 - Math.exp(-8.5 * clampedDt);
-          st.rx += (targetFlatX - st.rx) * flatLerp;
-          st.rz += (targetFlatZ - st.rz) * flatLerp;
-          st.vrx *= Math.exp(-11 * clampedDt);
-          st.vrz *= Math.exp(-11 * clampedDt);
-        }
-      }
-
+      // Integrate rotation BEFORE computing exact rotated lowest hull vertex so contact is exact every frame
       st.rx += st.vrx * clampedDt;
       st.ry += st.vry * clampedDt;
       st.rz += st.vrz * clampedDt;
+
+      this.rotEuler.set(st.rx, st.ry, st.rz, 'YXZ');
+      this.rotMat.makeRotationFromEuler(this.rotEuler);
+      const terrainY = physics?.lagoMapMode ? sampleLagoGroundHeight(st.cx, st.cz) : 0;
+      let groundClearY = computeExactGroundCentroidY(terrainY, st.hullPts, this.rotMat.elements, 0.008);
+
+      const { targetRx: targetFlatX, targetRz: targetFlatZ } = getDetachedPartRestAngles(
+        groupId,
+        st.rx,
+        st.rz
+      );
+
+      // Heavy steel tarmac thud, Coulomb metal-on-concrete scraping friction & gravity flat-settling torque
+      if (st.cy <= groundClearY) {
+        st.cy = groundClearY;
+        const isLargeFlatPanel =
+          groupId === 'trunk_hinge' ||
+          groupId === 'hood_hinge' ||
+          groupId === 'door_L_hinge' ||
+          groupId === 'door_R_hinge';
+        if (Math.abs(st.vy) > 0.62) {
+          st.vy = -st.vy * (isLargeFlatPanel ? 0.16 : 0.20);
+          st.vx *= 0.56;
+          st.vz *= 0.56;
+          st.vrx *= 0.42;
+          st.vry *= 0.52;
+          st.vrz *= 0.42;
+        } else {
+          st.vy = 0;
+          fricBuf.vx = st.vx;
+          fricBuf.vz = st.vz;
+          applyGroundCoulombFriction(fricBuf, isLargeFlatPanel ? 10.4 : 8.6, clampedDt);
+          st.vx = fricBuf.vx;
+          st.vz = fricBuf.vz;
+          st.vry *= Math.exp(-8.5 * clampedDt);
+          const flatLerp = 1 - Math.exp(-10.5 * clampedDt);
+          st.rx += (targetFlatX - st.rx) * flatLerp;
+          st.rz += (targetFlatZ - st.rz) * flatLerp;
+          st.vrx *= Math.exp(-12.5 * clampedDt);
+          st.vrz *= Math.exp(-12.5 * clampedDt);
+          // Recompute exact ground height for the post-lerp orientation so lowest vertex stays flush
+          this.rotEuler.set(st.rx, st.ry, st.rz, 'YXZ');
+          this.rotMat.makeRotationFromEuler(this.rotEuler);
+          groundClearY = computeExactGroundCentroidY(terrainY, st.hullPts, this.rotMat.elements, 0.008);
+          st.cy = groundClearY;
+        }
+      }
 
       const flatErr = Math.abs(st.rx - targetFlatX) + Math.abs(st.rz - targetFlatZ);
       const speedSq =
@@ -709,12 +805,19 @@ export class CarMeshDeformer {
         st.vy * st.vy +
         st.vz * st.vz +
         (st.vrx * st.vrx + st.vry * st.vry + st.vrz * st.vrz) * 0.04;
-      const airborne = st.cy > groundClearY + 0.015;
+      const airborne = st.cy > groundClearY + 0.012;
       st.version++;
-      // NEVER deactivate a detached part while it is still airborne (prevents parts freezing in mid-air at apex!)
-      if (airborne || speedSq > 0.015 || flatErr > 0.03) {
+      // NEVER deactivate a detached part while it is still airborne or tilted!
+      if (airborne || speedSq > 0.010 || flatErr > 0.025) {
         anyMoving = true;
       } else {
+        st.rx = targetFlatX;
+        st.rz = targetFlatZ;
+        st.vx = st.vy = st.vz = 0;
+        st.vrx = st.vry = st.vrz = 0;
+        this.rotEuler.set(st.rx, st.ry, st.rz, 'YXZ');
+        this.rotMat.makeRotationFromEuler(this.rotEuler);
+        st.cy = computeExactGroundCentroidY(terrainY, st.hullPts, this.rotMat.elements, 0.008);
         st.active = false;
       }
     }
@@ -846,9 +949,9 @@ export class CarMeshDeformer {
         ? fireIntensity * 0.95 + Math.max(0, smokeIntensity - 0.45) * 0.35
         : 0;
 
-      // NEVER clamp body vertices to the Grid Map's concrete wallZ (102.397 m) on Highway, City, or open-world traffic impacts!
+      // NEVER clamp body vertices to the Grid Map's concrete wallZ (102.397 m) on Highway, Lago di Sera, or open-world traffic impacts!
       const clampToFrontWall =
-        !physics.cityMapMode &&
+        !physics.lagoMapMode &&
         !physics.highwayMapMode &&
         physics.impactType === 'full' &&
         (!physics.isFreeDriveActive ||
@@ -1406,6 +1509,25 @@ export class CarMeshDeformer {
     };
   }
 
+  public getDetachedCount(): number {
+    return this.detachedStates.size;
+  }
+
+  public getDetachedPartMinHeights(): Array<{ group: string; minY: number; active: boolean }> {
+    const out: Array<{ group: string; minY: number; active: boolean }> = [];
+    for (const [group, st] of this.detachedStates.entries()) {
+      this.rotEuler.set(st.rx, st.ry, st.rz, 'YXZ');
+      this.rotMat.makeRotationFromEuler(this.rotEuler);
+      const minLocalY = -computeExactGroundCentroidY(0, st.hullPts, this.rotMat.elements, 0);
+      out.push({
+        group,
+        minY: st.cy + minLocalY,
+        active: st.active,
+      });
+    }
+    return out;
+  }
+
   public reset(): void {
     if (this.bodyAssembly) {
       this.bodyAssembly.position.set(0, 0, 0);
@@ -1416,15 +1538,20 @@ export class CarMeshDeformer {
     for (let r = 0; r < this.records.length; r++) {
       const rec = this.records[r];
       rec.mesh.visible = true;
+      rec.mesh.position.copy(rec.restMeshPos);
+      rec.mesh.quaternion.copy(rec.restMeshQuat);
+      rec.mesh.scale.copy(rec.restMeshScale);
       rec.detachedLocalCarPos = null;
       rec.detachedVersion = -1;
       if (this.gpuSkin) {
         if (rec.wasDetached) {
-          rec.mesh.position.set(0, 0, 0);
-          rec.mesh.rotation.set(0, 0, 0);
-          rec.mesh.quaternion.identity();
           (rec.posAttr.array as Float32Array).set(rec.restLocalPos);
           rec.posAttr.needsUpdate = true;
+          if (rec.normAttr && rec.restLocalNorm) {
+            (rec.normAttr.array as Float32Array).set(rec.restLocalNorm);
+            rec.normAttr.needsUpdate = true;
+          }
+          rec.mesh.geometry.computeBoundingSphere();
           rec.wasDetached = false;
         }
       } else {
@@ -1468,9 +1595,49 @@ export class CarMeshDeformer {
  */
 export class RigidAnchorSystem {
   private readonly anchors: RigidAnchorRecord[];
+  private readonly anchorHulls = new WeakMap<RigidAnchorRecord, Float32Array>();
+  private readonly tmpMat = new THREE.Matrix4();
+  private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly tmpBox = new THREE.Box3();
+  private readonly tmpInvWorld = new THREE.Matrix4();
+  private readonly tmpLocalMat = new THREE.Matrix4();
+  private readonly tmpVec = new THREE.Vector3();
 
   constructor(anchors: RigidAnchorRecord[]) {
     this.anchors = anchors;
+  }
+
+  private getAnchorHull(a: RigidAnchorRecord): Float32Array {
+    const cached = this.anchorHulls.get(a);
+    if (cached) return cached;
+
+    a.group.updateMatrixWorld(true);
+    this.tmpInvWorld.copy(a.group.matrixWorld).invert();
+    this.tmpBox.makeEmpty();
+    a.group.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
+      const pos = obj.geometry.getAttribute('position');
+      if (!(pos instanceof THREE.BufferAttribute) || pos.count === 0) return;
+      this.tmpLocalMat.multiplyMatrices(this.tmpInvWorld, obj.matrixWorld);
+      const stride = pos.count > 1200 ? Math.max(1, Math.floor(pos.count / 600)) : 1;
+      for (let i = 0; i < pos.count; i += stride) {
+        this.tmpVec.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(this.tmpLocalMat);
+        this.tmpBox.expandByPoint(this.tmpVec);
+      }
+    });
+
+    const hull = this.tmpBox.isEmpty()
+      ? sampleBoxHullPoints(-0.08, -0.05, -0.08, 0.08, 0.05, 0.08)
+      : sampleBoxHullPoints(
+          this.tmpBox.min.x,
+          this.tmpBox.min.y,
+          this.tmpBox.min.z,
+          this.tmpBox.max.x,
+          this.tmpBox.max.y,
+          this.tmpBox.max.z
+        );
+    this.anchorHulls.set(a, hull);
+    return hull;
   }
 
   public handleBreakGroupEvents(events: BreakGroupEvent[]): void {
@@ -1490,6 +1657,7 @@ export class RigidAnchorSystem {
 
       for (const a of this.anchors) {
         if (a.zone === targetZone && a.breakable && !a.detached) {
+          this.getAnchorHull(a);
           a.detached = true;
           a.vel.set(ev.vx, ev.vy, ev.vz);
           a.angVel.set(ev.angX, ev.angY, ev.angZ);
@@ -1519,10 +1687,27 @@ export class RigidAnchorSystem {
                       physics.impactType === 'c2c-tbone'
                     ? 12.0
                     : 0;
-    const wallLimitZ =
-      physics.enableWorldObstacles || physics.cityMapMode || physics.highwayMapMode
-        ? 1e6
-        : GRID_MAP_SPEC.wallFrontZ + backstopOff - 0.14;
+    const isFreeDriveWorld =
+      physics.enableWorldObstacles || physics.lagoMapMode || physics.highwayMapMode;
+    const wallLimitZ = isFreeDriveWorld
+      ? 1e6
+      : GRID_MAP_SPEC.wallFrontZ + backstopOff - 0.14;
+    const hasPole =
+      !isFreeDriveWorld &&
+      (physics.impactType === 'pole' || physics.impactType === 'side-pole');
+    const poleX = physics.laneOffsetX;
+    const poleZ = GRID_MAP_SPEC.wallFrontZ + 0.20;
+    const poleBuf = { x: 0, z: 0, vx: 0, vz: 0 };
+    const hullObb: CarHullObb = {
+      cx: 0, cy: 0.65, cz: 0,
+      rx: 1, ry: 0, rz: 0,
+      ux: 0, uy: 1, uz: 0,
+      fx: 0, fy: 0, fz: 1,
+      halfW: 0.85, halfH: 0.56, halfL: 2.0,
+    };
+    fillCarHullObb(physics, hullObb);
+    const hullBuf = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+    const fricBuf = { vx: 0, vz: 0 };
     let anyMoving = false;
 
     for (const a of this.anchors) {
@@ -1539,10 +1724,19 @@ export class RigidAnchorSystem {
         continue;
       }
 
-      // Detached headlight / wing mirror 3D rigid-body tumble + wall bounce + flat tarmac settle
+      // Detached headlight / wing mirror 3D rigid-body tumble + car-hull/pole/wall bounce + EXACT hull ground contact!
+      const hull = this.getAnchorHull(a);
+      const terrainY = physics.lagoMapMode ? sampleLagoGroundHeight(a.group.position.x, a.group.position.z) : 0;
+      this.tmpEuler.set(a.group.rotation.x, a.group.rotation.y, a.group.rotation.z, 'YXZ');
+      this.tmpMat.makeRotationFromEuler(this.tmpEuler);
+      let groundY = computeExactGroundCentroidY(terrainY, hull, this.tmpMat.elements, 0.006);
+
+      const targetRx = Math.round(a.group.rotation.x / Math.PI) * Math.PI;
+      const targetRz = Math.round(a.group.rotation.z / Math.PI) * Math.PI;
+      const flatErrPre = Math.abs(a.group.rotation.x - targetRx) + Math.abs(a.group.rotation.z - targetRz);
       const speedSq = a.vel.lengthSq() + a.angVel.lengthSq() * 0.03;
-      const groundY = a.zone === 'mirrorL' || a.zone === 'mirrorR' ? 0.08 : 0.12;
-      if (speedSq <= 0.015 && a.group.position.y <= groundY + 0.015) {
+      if (speedSq <= 0.01 && a.group.position.y <= groundY + 0.01 && flatErrPre <= 0.025) {
+        a.group.position.y = groundY;
         continue;
       }
 
@@ -1551,27 +1745,35 @@ export class RigidAnchorSystem {
       a.group.position.y += a.vel.y * clampedDt;
       a.group.position.z += a.vel.z * clampedDt;
 
-      if (a.group.position.z > wallLimitZ) {
-        a.group.position.z = wallLimitZ;
-        if (a.vel.z > 0) {
-          a.vel.z = -a.vel.z * 0.34;
-          a.vel.x *= 0.80;
+      hullBuf.x = a.group.position.x;
+      hullBuf.y = a.group.position.y;
+      hullBuf.z = a.group.position.z;
+      hullBuf.vx = a.vel.x;
+      hullBuf.vy = a.vel.y;
+      hullBuf.vz = a.vel.z;
+      if (resolveCarHullPushOut(hullBuf, hullObb, 0.14, 0.24)) {
+        a.group.position.set(hullBuf.x, hullBuf.y, hullBuf.z);
+        a.vel.set(hullBuf.vx, hullBuf.vy, hullBuf.vz);
+      }
+
+      if (hasPole) {
+        poleBuf.x = a.group.position.x;
+        poleBuf.z = a.group.position.z;
+        poleBuf.vx = a.vel.x;
+        poleBuf.vz = a.vel.z;
+        if (resolvePoleCylinderBounce(poleBuf, poleX, poleZ, 0.34, 0.30)) {
+          a.group.position.x = poleBuf.x;
+          a.group.position.z = poleBuf.z;
+          a.vel.x = poleBuf.vx;
+          a.vel.z = poleBuf.vz;
         }
       }
 
-      if (a.group.position.y < groundY) {
-        a.group.position.y = groundY;
-        if (Math.abs(a.vel.y) > 0.65) {
-          a.vel.y = -a.vel.y * 0.24;
-          a.vel.x *= 0.66;
-          a.vel.z *= 0.66;
-          a.angVel.multiplyScalar(0.55);
-        } else {
-          a.vel.y = 0;
-          const drag = Math.exp(-6.2 * clampedDt);
-          a.vel.x *= drag;
-          a.vel.z *= drag;
-          a.angVel.multiplyScalar(drag);
+      if (a.group.position.z > wallLimitZ) {
+        a.group.position.z = wallLimitZ;
+        if (a.vel.z > 0) {
+          a.vel.z = -a.vel.z * 0.30;
+          a.vel.x *= 0.78;
         }
       }
 
@@ -1580,10 +1782,45 @@ export class RigidAnchorSystem {
       a.group.rotation.y += a.angVel.y * clampedDt;
       a.group.rotation.z += a.angVel.z * clampedDt;
 
-      const isAirborne = a.group.position.y > groundY + 0.015;
-      if (isAirborne || a.vel.lengthSq() + a.angVel.lengthSq() * 0.03 > 0.015) {
+      this.tmpEuler.set(a.group.rotation.x, a.group.rotation.y, a.group.rotation.z, 'YXZ');
+      this.tmpMat.makeRotationFromEuler(this.tmpEuler);
+      groundY = computeExactGroundCentroidY(terrainY, hull, this.tmpMat.elements, 0.006);
+
+      if (a.group.position.y <= groundY) {
+        a.group.position.y = groundY;
+        if (Math.abs(a.vel.y) > 0.60) {
+          a.vel.y = -a.vel.y * 0.22;
+          a.vel.x *= 0.62;
+          a.vel.z *= 0.62;
+          a.angVel.multiplyScalar(0.52);
+        } else {
+          a.vel.y = 0;
+          fricBuf.vx = a.vel.x;
+          fricBuf.vz = a.vel.z;
+          applyGroundCoulombFriction(fricBuf, 9.2, clampedDt);
+          a.vel.x = fricBuf.vx;
+          a.vel.z = fricBuf.vz;
+          a.angVel.multiplyScalar(Math.exp(-8.5 * clampedDt));
+          const flatLerp = 1 - Math.exp(-10.5 * clampedDt);
+          a.group.rotation.x += (targetRx - a.group.rotation.x) * flatLerp;
+          a.group.rotation.z += (targetRz - a.group.rotation.z) * flatLerp;
+          this.tmpEuler.set(a.group.rotation.x, a.group.rotation.y, a.group.rotation.z, 'YXZ');
+          this.tmpMat.makeRotationFromEuler(this.tmpEuler);
+          groundY = computeExactGroundCentroidY(terrainY, hull, this.tmpMat.elements, 0.006);
+          a.group.position.y = groundY;
+        }
+      }
+
+      const flatErr = Math.abs(a.group.rotation.x - targetRx) + Math.abs(a.group.rotation.z - targetRz);
+      const isAirborne = a.group.position.y > groundY + 0.01;
+      if (isAirborne || a.vel.lengthSq() + a.angVel.lengthSq() * 0.03 > 0.01 || flatErr > 0.025) {
         anyMoving = true;
       } else {
+        a.group.rotation.x = targetRx;
+        a.group.rotation.z = targetRz;
+        this.tmpEuler.set(a.group.rotation.x, a.group.rotation.y, a.group.rotation.z, 'YXZ');
+        this.tmpMat.makeRotationFromEuler(this.tmpEuler);
+        a.group.position.y = computeExactGroundCentroidY(terrainY, hull, this.tmpMat.elements, 0.006);
         a.vel.set(0, 0, 0);
         a.angVel.set(0, 0, 0);
       }
@@ -1592,11 +1829,34 @@ export class RigidAnchorSystem {
     return anyMoving;
   }
 
+  public getDetachedCount(): number {
+    let count = 0;
+    for (const a of this.anchors) {
+      if (a.detached) count++;
+    }
+    return count;
+  }
+
+  public getDetachedAnchorMinHeights(): number[] {
+    const out: number[] = [];
+    for (const a of this.anchors) {
+      if (!a.detached) continue;
+      const hull = this.getAnchorHull(a);
+      this.tmpEuler.set(a.group.rotation.x, a.group.rotation.y, a.group.rotation.z, 'YXZ');
+      this.tmpMat.makeRotationFromEuler(this.tmpEuler);
+      const minLocalY =
+        computeExactGroundCentroidY(0, hull, this.tmpMat.elements, 0) * -1;
+      out.push(a.group.position.y + minLocalY);
+    }
+    return out;
+  }
+
   public reset(): void {
     for (const a of this.anchors) {
       a.detached = false;
       a.vel.set(0, 0, 0);
       a.angVel.set(0, 0, 0);
+      a.group.visible = true;
       a.group.position.copy(a.restPos);
       a.group.quaternion.identity();
       a.group.rotation.set(0, 0, 0);
@@ -1935,9 +2195,75 @@ function buildGlassSplinterGeometry(): THREE.BufferGeometry {
 }
 
 /**
+ * Builds an irregular L-folded bare-aluminum / primer-grey radiator or crash-rail bracket fragment
+ * so ground debris mixes painted skin, black trim, structural aluminum, and glass naturally.
+ */
+function buildMetalBracketGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.082, -0.024);
+  shape.lineTo(0.056, -0.036);
+  shape.lineTo(0.094, 0.005);
+  shape.lineTo(0.038, 0.032);
+  shape.lineTo(-0.044, 0.042);
+  shape.lineTo(-0.092, 0.012);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.0055,
+    bevelEnabled: false,
+    curveSegments: 1,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.center();
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    // Sharp bent flange fold along x > 0.015
+    const fold = x > 0.012 ? (x - 0.012) * 0.42 : -Math.abs(z) * 0.16;
+    pos.setY(i, y + fold);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a jagged curved polycarbonate headlight / taillight lens shard.
+ */
+function buildLensShardGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.054, -0.022);
+  shape.lineTo(0.012, -0.042);
+  shape.lineTo(0.062, -0.006);
+  shape.lineTo(0.026, 0.036);
+  shape.lineTo(-0.042, 0.028);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.004,
+    bevelEnabled: false,
+    curveSegments: 1,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.center();
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    pos.setY(i, y + (x * x + z * z) * 1.35);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * Photorealistic instanced BeamNG-grade crash FX:
  *  - Thin curved stamped clearcoated sheet-metal bodywork flakes
  *  - Thin dark carbon/ABS bumper & kidney grille trim strips
+ *  - Folded bare-aluminum & primer chassis bracket fragments
+ *  - Translucent clear/amber/ruby-red polycarbonate headlamp & taillight lens shards
  *  - Razor-thin jagged tempered-glass splinters
  *  - Fine velocity-stretched additive incandescent spark streaks
  *  - Organic multi-lobe turbulent steam, dark oil smoke, flames & dynamic firelight
@@ -1956,6 +2282,18 @@ export class CrashEffectsSystem {
   private readonly trimMesh: THREE.InstancedMesh;
   private readonly trimGeo: THREE.BufferGeometry;
   private readonly trimMat: THREE.MeshStandardMaterial;
+
+  private readonly metalChunkCount = 72;
+  private readonly metalChunks: DebrisPiece[] = [];
+  private readonly metalChunkMesh: THREE.InstancedMesh;
+  private readonly metalChunkGeo: THREE.BufferGeometry;
+  private readonly metalChunkMat: THREE.MeshStandardMaterial;
+
+  private readonly lensCount = 56;
+  private readonly lensShards: DebrisPiece[] = [];
+  private readonly lensMesh: THREE.InstancedMesh;
+  private readonly lensGeo: THREE.BufferGeometry;
+  private readonly lensMat: THREE.MeshStandardMaterial;
 
   private readonly sparkCount = 260;
   private readonly sparks: DebrisPiece[] = [];
@@ -2151,6 +2489,76 @@ export class CrashEffectsSystem {
     }
     this.trimMesh.instanceMatrix.needsUpdate = true;
     if (this.trimMesh.instanceColor) this.trimMesh.instanceColor.needsUpdate = true;
+
+    // 1C. Folded bare-aluminum & primer-grey radiator / crash-bar bracket fragments
+    this.metalChunkGeo = buildMetalBracketGeometry();
+    this.metalChunkMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffffff'),
+      roughness: 0.42,
+      metalness: 0.84,
+      envMapIntensity: 1.35,
+      side: THREE.DoubleSide,
+    });
+    this.metalChunkMesh = new THREE.InstancedMesh(this.metalChunkGeo, this.metalChunkMat, this.metalChunkCount);
+    this.metalChunkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.metalChunkMesh.frustumCulled = false;
+    this.metalChunkMesh.visible = false;
+    this.group.add(this.metalChunkMesh);
+
+    const metalPalette = ['#8f97a3', '#6b7280', '#a9b2be', '#525866', '#b8c0cc'];
+    for (let i = 0; i < this.metalChunkCount; i++) {
+      this.metalChunks.push({
+        active: false,
+        settled: false,
+        x: 0, y: -10, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        rx: 0, ry: 0, rz: 0,
+        vrx: 0, vry: 0, vrz: 0,
+        sx: 1, sy: 1, sz: 1,
+        age: 0, life: 6,
+      });
+      this.metalChunkMesh.setMatrixAt(i, _HIDDEN_MATRIX);
+      this.tempColor.set(metalPalette[i % metalPalette.length]);
+      this.metalChunkMesh.setColorAt(i, this.tempColor);
+    }
+    this.metalChunkMesh.instanceMatrix.needsUpdate = true;
+    if (this.metalChunkMesh.instanceColor) this.metalChunkMesh.instanceColor.needsUpdate = true;
+
+    // 1D. Translucent polycarbonate headlamp (clear/amber) & taillight (ruby red) lens fragments
+    this.lensGeo = buildLensShardGeometry();
+    this.lensMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ffffff'),
+      roughness: 0.08,
+      metalness: 0.16,
+      envMapIntensity: 1.75,
+      transparent: true,
+      opacity: 0.82,
+      side: THREE.DoubleSide,
+    });
+    this.lensMesh = new THREE.InstancedMesh(this.lensGeo, this.lensMat, this.lensCount);
+    this.lensMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.lensMesh.frustumCulled = false;
+    this.lensMesh.visible = false;
+    this.group.add(this.lensMesh);
+
+    const lensPalette = ['#f2f8ff', '#d8ecff', '#f59e0b', '#dc2626', '#eef6ff'];
+    for (let i = 0; i < this.lensCount; i++) {
+      this.lensShards.push({
+        active: false,
+        settled: false,
+        x: 0, y: -10, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        rx: 0, ry: 0, rz: 0,
+        vrx: 0, vry: 0, vrz: 0,
+        sx: 1, sy: 1, sz: 1,
+        age: 0, life: 6,
+      });
+      this.lensMesh.setMatrixAt(i, _HIDDEN_MATRIX);
+      this.tempColor.set(lensPalette[i % lensPalette.length]);
+      this.lensMesh.setColorAt(i, this.tempColor);
+    }
+    this.lensMesh.instanceMatrix.needsUpdate = true;
+    if (this.lensMesh.instanceColor) this.lensMesh.instanceColor.needsUpdate = true;
 
     // 2. High-energy incandescent white-gold & hot-amber additive spark streaks aligned to velocity vector
     this.sparkGeo = new THREE.BoxGeometry(0.013, 0.013, 0.44);
@@ -2603,14 +3011,18 @@ export class CrashEffectsSystem {
 
   public triggerBurst(event: ImpactBurstEvent): void {
     const scale = Math.max(0.45, Math.min(1.5, event.intensity));
-    const paintCount = Math.min(54, Math.round(28 + scale * 22));
-    const trimTarget = Math.min(44, Math.round(22 + scale * 18));
+    const paintCount = Math.min(44, Math.round(20 + scale * 18));
+    const trimTarget = Math.min(34, Math.round(16 + scale * 14));
+    const metalTarget = Math.min(24, Math.round(10 + scale * 10));
+    const lensTarget = Math.min(20, Math.round(8 + scale * 8));
     this.debrisMesh.visible = true;
     this.trimMesh.visible = true;
+    this.metalChunkMesh.visible = true;
+    this.lensMesh.visible = true;
 
     const spreadX = event.impactType === 'pole' ? 0.65 : event.impactType === 'small25' ? 0.75 : 1.55;
 
-    // 1A. Thin curved clearcoated painted sheet-metal flakes
+    // 1A. Thin curved clearcoated painted sheet-metal flakes (varied aspect ratios, natural fall arc ~0.8-1.3s!)
     let spawned = 0;
     for (let i = 0; i < this.debrisCount && spawned < paintCount; i++) {
       const p = this.debrisPieces[i];
@@ -2619,22 +3031,23 @@ export class CrashEffectsSystem {
       p.active = true;
       p.settled = false;
       p.x = event.x + (this.rand() - 0.5) * spreadX;
-      p.y = Math.max(0.14, event.y + (this.rand() - 0.4) * 0.55);
-      p.z = event.z - this.rand() * 0.25;
+      p.y = Math.max(0.14, event.y + (this.rand() - 0.45) * 0.48);
+      p.z = event.z - this.rand() * 0.28;
       const sideSign = p.x >= event.x ? 1 : -1;
-      p.vx = sideSign * (1.8 + this.rand() * 8.2 * scale) + (this.rand() - 0.5) * 2.6;
-      p.vy = 2.0 + this.rand() * 7.0 * scale;
-      p.vz = -(1.2 + this.rand() * 6.2 * scale);
+      p.vx = sideSign * (1.4 + this.rand() * 5.8 * scale) + (this.rand() - 0.5) * 2.2;
+      p.vy = 0.85 + this.rand() * 2.55 * scale;
+      p.vz = -(0.9 + this.rand() * 4.4 * scale);
       p.rx = this.rand() * Math.PI * 2;
       p.ry = this.rand() * Math.PI * 2;
       p.rz = this.rand() * Math.PI * 2;
-      p.vrx = (this.rand() - 0.5) * 18;
-      p.vry = (this.rand() - 0.5) * 18;
-      p.vrz = (this.rand() - 0.5) * 18;
-      const isLargePanel = spawned % 6 === 0;
-      p.sx = isLargePanel ? 1.18 + this.rand() * 0.90 : 0.40 + this.rand() * 0.78;
-      p.sy = 0.80 + this.rand() * 0.38;
-      p.sz = isLargePanel ? 1.10 + this.rand() * 0.85 : 0.38 + this.rand() * 0.74;
+      p.vrx = (this.rand() - 0.5) * 14;
+      p.vry = (this.rand() - 0.5) * 14;
+      p.vrz = (this.rand() - 0.5) * 14;
+      const isLargePanel = spawned % 5 === 0;
+      const isStrip = spawned % 3 === 1;
+      p.sx = isLargePanel ? 1.05 + this.rand() * 0.85 : isStrip ? 0.85 + this.rand() * 0.95 : 0.34 + this.rand() * 0.68;
+      p.sy = 0.72 + this.rand() * 0.48;
+      p.sz = isLargePanel ? 0.88 + this.rand() * 0.78 : isStrip ? 0.28 + this.rand() * 0.36 : 0.36 + this.rand() * 0.72;
       p.age = 0;
       p.life = 6.5 + this.rand() * 3.0;
     }
@@ -2648,30 +3061,86 @@ export class CrashEffectsSystem {
       t.active = true;
       t.settled = false;
       t.x = event.x + (this.rand() - 0.5) * spreadX;
-      t.y = Math.max(0.10, event.y - 0.12 + (this.rand() - 0.4) * 0.42);
-      t.z = event.z - this.rand() * 0.22;
+      t.y = Math.max(0.10, event.y - 0.12 + (this.rand() - 0.45) * 0.36);
+      t.z = event.z - this.rand() * 0.24;
       const sideSign = t.x >= event.x ? 1 : -1;
-      t.vx = sideSign * (2.2 + this.rand() * 8.6 * scale) + (this.rand() - 0.5) * 2.4;
-      t.vy = 1.6 + this.rand() * 6.4 * scale;
-      t.vz = -(1.4 + this.rand() * 6.8 * scale);
+      t.vx = sideSign * (1.6 + this.rand() * 6.0 * scale) + (this.rand() - 0.5) * 2.1;
+      t.vy = 0.70 + this.rand() * 2.25 * scale;
+      t.vz = -(1.0 + this.rand() * 4.8 * scale);
       t.rx = this.rand() * Math.PI * 2;
       t.ry = this.rand() * Math.PI * 2;
       t.rz = this.rand() * Math.PI * 2;
-      t.vrx = (this.rand() - 0.5) * 21;
-      t.vry = (this.rand() - 0.5) * 21;
-      t.vrz = (this.rand() - 0.5) * 21;
-      t.sx = 0.62 + this.rand() * 1.15;
-      t.sy = 0.78 + this.rand() * 0.35;
-      t.sz = 0.54 + this.rand() * 0.92;
+      t.vrx = (this.rand() - 0.5) * 16;
+      t.vry = (this.rand() - 0.5) * 16;
+      t.vrz = (this.rand() - 0.5) * 16;
+      t.sx = 0.52 + this.rand() * 1.25;
+      t.sy = 0.70 + this.rand() * 0.45;
+      t.sz = 0.38 + this.rand() * 0.88;
       t.age = 0;
       t.life = 6.5 + this.rand() * 3.0;
+    }
+
+    // 1C. Folded bare-aluminum & primer radiator/bracket fragments
+    let mSpawned = 0;
+    for (let i = 0; i < this.metalChunkCount && mSpawned < metalTarget; i++) {
+      const m = this.metalChunks[i];
+      if (m.active) continue;
+      mSpawned++;
+      m.active = true;
+      m.settled = false;
+      m.x = event.x + (this.rand() - 0.5) * spreadX * 0.85;
+      m.y = Math.max(0.12, event.y - 0.08 + (this.rand() - 0.4) * 0.34);
+      m.z = event.z - this.rand() * 0.22;
+      const sideSign = m.x >= event.x ? 1 : -1;
+      m.vx = sideSign * (1.1 + this.rand() * 4.6 * scale) + (this.rand() - 0.5) * 1.8;
+      m.vy = 0.65 + this.rand() * 2.05 * scale;
+      m.vz = -(0.8 + this.rand() * 3.8 * scale);
+      m.rx = this.rand() * Math.PI * 2;
+      m.ry = this.rand() * Math.PI * 2;
+      m.rz = this.rand() * Math.PI * 2;
+      m.vrx = (this.rand() - 0.5) * 15;
+      m.vry = (this.rand() - 0.5) * 15;
+      m.vrz = (this.rand() - 0.5) * 15;
+      m.sx = 0.48 + this.rand() * 0.95;
+      m.sy = 0.75 + this.rand() * 0.60;
+      m.sz = 0.44 + this.rand() * 0.88;
+      m.age = 0;
+      m.life = 6.5 + this.rand() * 3.0;
+    }
+
+    // 1D. Translucent polycarbonate headlamp/turn-signal/taillight lens shards
+    let lSpawned = 0;
+    for (let i = 0; i < this.lensCount && lSpawned < lensTarget; i++) {
+      const l = this.lensShards[i];
+      if (l.active) continue;
+      lSpawned++;
+      l.active = true;
+      l.settled = false;
+      const lampSide = lSpawned % 2 === 0 ? 1 : -1;
+      l.x = event.x + lampSide * (0.48 + this.rand() * 0.28);
+      l.y = Math.max(0.18, event.y + 0.04 + (this.rand() - 0.5) * 0.24);
+      l.z = event.z - this.rand() * 0.22;
+      l.vx = lampSide * (1.4 + this.rand() * 4.8 * scale) + (this.rand() - 0.5) * 1.6;
+      l.vy = 0.75 + this.rand() * 2.20 * scale;
+      l.vz = -(0.8 + this.rand() * 4.2 * scale);
+      l.rx = this.rand() * Math.PI * 2;
+      l.ry = this.rand() * Math.PI * 2;
+      l.rz = this.rand() * Math.PI * 2;
+      l.vrx = (this.rand() - 0.5) * 18;
+      l.vry = (this.rand() - 0.5) * 18;
+      l.vrz = (this.rand() - 0.5) * 18;
+      l.sx = 0.42 + this.rand() * 0.85;
+      l.sy = 0.85 + this.rand() * 0.35;
+      l.sz = 0.38 + this.rand() * 0.78;
+      l.age = 0;
+      l.life = 6.5 + this.rand() * 3.0;
     }
 
     // Sparks are intentionally NOT burst on direct impacts — they are emitted strictly during high-speed scraping.
 
     // 3. Warm sunlit volumetric concrete impact dust & coolant vapor plume billowing low along ground
     let dSpawned = 0;
-    const dTarget = Math.min(26, Math.round(14 + scale * 10));
+    const dTarget = Math.min(28, Math.round(10 + scale * 13));
     this.dustPoints.visible = true;
     for (let i = 0; i < this.dustCount && dSpawned < dTarget; i++) {
       const dp = this.dustParticles[i];
@@ -2679,23 +3148,23 @@ export class CrashEffectsSystem {
       dSpawned++;
       dp.active = true;
       dp.x = event.x + (this.rand() - 0.5) * 1.65;
-      dp.y = 0.16 + this.rand() * 0.62;
+      dp.y = 0.16 + this.rand() * 0.58;
       dp.z = event.z - 0.12 - this.rand() * 0.42;
       const sideSign = dp.x >= event.x ? 1 : -1;
-      dp.vx = sideSign * (1.6 + this.rand() * 4.4 * scale);
-      dp.vy = 0.35 + this.rand() * 1.55 * scale;
-      dp.vz = -(0.7 + this.rand() * 2.5 * scale);
-      dp.size = 0.80 + this.rand() * 0.48;
+      dp.vx = sideSign * (1.4 + this.rand() * 4.0 * scale);
+      dp.vy = 0.28 + this.rand() * 1.25 * scale;
+      dp.vz = -(0.6 + this.rand() * 2.2 * scale);
+      dp.size = 0.74 + this.rand() * (0.36 + scale * 0.18);
       dp.rot = this.rand() * Math.PI * 2;
       dp.vrot = (this.rand() - 0.5) * 1.2;
       dp.age = 0;
-      dp.life = 1.35 + this.rand() * 1.05;
+      dp.life = 1.25 + this.rand() * 0.95;
     }
   }
 
   public triggerGlassShatter(event: GlassShatterEvent): void {
-    const scale = Math.max(0.55, Math.min(1.6, event.intensity));
-    const targetCount = event.pane === 'windshield' ? 52 : 36;
+    const scale = Math.max(0.55, Math.min(1.5, event.intensity));
+    const targetCount = event.pane === 'windshield' ? 48 : 34;
     this.glassMesh.visible = true;
 
     let spawned = 0;
@@ -2706,28 +3175,175 @@ export class CrashEffectsSystem {
       g.active = true;
       g.settled = false;
       g.x = event.x + (this.rand() - 0.5) * (event.pane === 'windshield' ? 1.1 : 0.65);
-      g.y = Math.max(0.18, event.y + (this.rand() - 0.5) * 0.38);
+      g.y = Math.max(0.18, event.y + (this.rand() - 0.5) * 0.34);
       g.z = event.z + (this.rand() - 0.5) * (event.pane === 'doorGlassL' || event.pane === 'doorGlassR' ? 0.85 : 0.35);
-      g.vx = event.vx + (this.rand() - 0.5) * 6.5 * scale;
-      g.vy = Math.max(1.2, event.vy) + this.rand() * 4.5 * scale;
-      g.vz = event.vz + (this.rand() - 0.5) * 6.0 * scale;
+      g.vx = event.vx * 0.65 + (this.rand() - 0.5) * 4.6 * scale;
+      g.vy = Math.max(0.45, Math.min(1.8, event.vy * 0.45)) + this.rand() * 1.85 * scale;
+      g.vz = event.vz * 0.65 + (this.rand() - 0.5) * 4.2 * scale;
       g.rx = this.rand() * Math.PI * 2;
       g.ry = this.rand() * Math.PI * 2;
       g.rz = this.rand() * Math.PI * 2;
-      g.vrx = (this.rand() - 0.5) * 28;
-      g.vry = (this.rand() - 0.5) * 28;
-      g.vrz = (this.rand() - 0.5) * 28;
-      g.sx = 0.45 + this.rand() * 1.15;
-      g.sy = 0.9;
-      g.sz = 0.45 + this.rand() * 1.2;
+      g.vrx = (this.rand() - 0.5) * 22;
+      g.vry = (this.rand() - 0.5) * 22;
+      g.vrz = (this.rand() - 0.5) * 22;
+      // Tempered safety glass: varied small crystalline cubes & sharp irregular splinters
+      const isDice = spawned % 3 === 0;
+      g.sx = isDice ? 0.26 + this.rand() * 0.34 : 0.42 + this.rand() * 0.92;
+      g.sy = 0.85;
+      g.sz = isDice ? 0.26 + this.rand() * 0.36 : 0.32 + this.rand() * 0.86;
       g.age = 0;
       g.life = 5.5 + this.rand() * 3.0;
     }
   }
 
+  /**
+   * Emits secondary debris flakes/trim strips/metal brackets/lens shards sized proportionally to the torn-off part.
+   */
+  public triggerPartDebrisBurst(event: BreakGroupEvent): void {
+    const g = event.group;
+    const isLatch = g.endsWith('_latch');
+    const isSmall = g === 'mirror_L' || g === 'mirror_R' || g === 'headlight_L' || g === 'headlight_R';
+    const isWheel = g === 'wheel_FL' || g === 'wheel_FR' || g === 'wheel_RL' || g === 'wheel_RR';
+    const isLargePanel =
+      g === 'hood_hinge' ||
+      g === 'door_L_hinge' ||
+      g === 'door_R_hinge' ||
+      g === 'door_RL_hinge' ||
+      g === 'door_RR_hinge' ||
+      g === 'trunk_hinge';
+
+    const scale = Math.max(0.35, Math.min(1.4, event.intensity));
+    const paintTarget = isLatch ? 2 : isSmall ? 3 : isWheel ? 2 : isLargePanel ? 8 : 6;
+    const trimTarget = isLatch ? 1 : isSmall ? 3 : isWheel ? 4 : isLargePanel ? 5 : 6;
+    const metalTarget = isLatch ? 1 : isSmall ? 2 : isWheel ? 4 : isLargePanel ? 5 : 4;
+    const sizeMin = isLatch ? 0.22 : isSmall ? 0.32 : isWheel ? 0.40 : isLargePanel ? 0.72 : 0.52;
+    const sizeSpan = isLatch ? 0.18 : isSmall ? 0.26 : isWheel ? 0.34 : isLargePanel ? 0.65 : 0.48;
+    const spread = isLatch ? 0.18 : isSmall ? 0.26 : isWheel ? 0.34 : isLargePanel ? 0.68 : 0.50;
+
+    if (paintTarget > 0) this.debrisMesh.visible = true;
+    if (trimTarget > 0) this.trimMesh.visible = true;
+    if (metalTarget > 0) this.metalChunkMesh.visible = true;
+
+    let pSpawned = 0;
+    for (let i = 0; i < this.debrisCount && pSpawned < paintTarget; i++) {
+      const p = this.debrisPieces[i];
+      if (p.active) continue;
+      pSpawned++;
+      p.active = true;
+      p.settled = false;
+      p.x = event.x + (this.rand() - 0.5) * spread;
+      p.y = Math.max(0.12, event.y + (this.rand() - 0.35) * spread * 0.55);
+      p.z = event.z + (this.rand() - 0.5) * spread;
+      p.vx = event.vx * 0.65 + (this.rand() - 0.5) * 3.4 * scale;
+      p.vy = Math.max(0.45, Math.min(1.6, event.vy * 0.55)) + this.rand() * 1.75 * scale;
+      p.vz = event.vz * 0.65 + (this.rand() - 0.5) * 3.4 * scale;
+      p.rx = this.rand() * Math.PI * 2;
+      p.ry = this.rand() * Math.PI * 2;
+      p.rz = this.rand() * Math.PI * 2;
+      p.vrx = (this.rand() - 0.5) * 14;
+      p.vry = (this.rand() - 0.5) * 14;
+      p.vrz = (this.rand() - 0.5) * 14;
+      p.sx = sizeMin + this.rand() * sizeSpan;
+      p.sy = 0.75 + this.rand() * 0.35;
+      p.sz = sizeMin * 0.72 + this.rand() * sizeSpan;
+      p.age = 0;
+      p.life = 8.0 + this.rand() * 3.0;
+    }
+
+    let tSpawned = 0;
+    for (let i = 0; i < this.trimCount && tSpawned < trimTarget; i++) {
+      const t = this.trimPieces[i];
+      if (t.active) continue;
+      tSpawned++;
+      t.active = true;
+      t.settled = false;
+      t.x = event.x + (this.rand() - 0.5) * spread;
+      t.y = Math.max(0.10, event.y + (this.rand() - 0.4) * spread * 0.5);
+      t.z = event.z + (this.rand() - 0.5) * spread;
+      t.vx = event.vx * 0.68 + (this.rand() - 0.5) * 3.6 * scale;
+      t.vy = Math.max(0.40, Math.min(1.5, event.vy * 0.50)) + this.rand() * 1.65 * scale;
+      t.vz = event.vz * 0.68 + (this.rand() - 0.5) * 3.6 * scale;
+      t.rx = this.rand() * Math.PI * 2;
+      t.ry = this.rand() * Math.PI * 2;
+      t.rz = this.rand() * Math.PI * 2;
+      t.vrx = (this.rand() - 0.5) * 16;
+      t.vry = (this.rand() - 0.5) * 16;
+      t.vrz = (this.rand() - 0.5) * 16;
+      t.sx = sizeMin + this.rand() * sizeSpan;
+      t.sy = 0.75 + this.rand() * 0.32;
+      t.sz = (sizeMin + this.rand() * sizeSpan) * 0.75;
+      t.age = 0;
+      t.life = 8.0 + this.rand() * 3.0;
+    }
+
+    let mSpawned = 0;
+    for (let i = 0; i < this.metalChunkCount && mSpawned < metalTarget; i++) {
+      const m = this.metalChunks[i];
+      if (m.active) continue;
+      mSpawned++;
+      m.active = true;
+      m.settled = false;
+      m.x = event.x + (this.rand() - 0.5) * spread;
+      m.y = Math.max(0.12, event.y + (this.rand() - 0.4) * spread * 0.45);
+      m.z = event.z + (this.rand() - 0.5) * spread;
+      m.vx = event.vx * 0.60 + (this.rand() - 0.5) * 3.0 * scale;
+      m.vy = Math.max(0.40, Math.min(1.4, event.vy * 0.45)) + this.rand() * 1.45 * scale;
+      m.vz = event.vz * 0.60 + (this.rand() - 0.5) * 3.0 * scale;
+      m.rx = this.rand() * Math.PI * 2;
+      m.ry = this.rand() * Math.PI * 2;
+      m.rz = this.rand() * Math.PI * 2;
+      m.vrx = (this.rand() - 0.5) * 15;
+      m.vry = (this.rand() - 0.5) * 15;
+      m.vrz = (this.rand() - 0.5) * 15;
+      m.sx = 0.46 + this.rand() * 0.84;
+      m.sy = 0.78 + this.rand() * 0.45;
+      m.sz = 0.40 + this.rand() * 0.76;
+      m.age = 0;
+      m.life = 8.0 + this.rand() * 3.0;
+    }
+
+    // Broken headlights, bumpers & trunk lids also burst polycarbonate lens shards
+    if (
+      g === 'headlight_L' ||
+      g === 'headlight_R' ||
+      g === 'bumper_F' ||
+      g === 'bumper_R' ||
+      g === 'trunk_hinge'
+    ) {
+      this.lensMesh.visible = true;
+      const lensQuota = g === 'headlight_L' || g === 'headlight_R' ? 10 : 6;
+      let lSpawned = 0;
+      for (let i = 0; i < this.lensCount && lSpawned < lensQuota; i++) {
+        const ls = this.lensShards[i];
+        if (ls.active) continue;
+        lSpawned++;
+        ls.active = true;
+        ls.settled = false;
+        ls.x = event.x + (this.rand() - 0.5) * 0.28;
+        ls.y = Math.max(0.15, event.y + (this.rand() - 0.5) * 0.18);
+        ls.z = event.z + (this.rand() - 0.5) * 0.28;
+        ls.vx = event.vx * 0.68 + (this.rand() - 0.5) * 3.5 * scale;
+        ls.vy = Math.max(0.45, Math.min(1.5, event.vy * 0.50)) + this.rand() * 1.65 * scale;
+        ls.vz = event.vz * 0.68 + (this.rand() - 0.5) * 3.5 * scale;
+        ls.rx = this.rand() * Math.PI * 2;
+        ls.ry = this.rand() * Math.PI * 2;
+        ls.rz = this.rand() * Math.PI * 2;
+        ls.vrx = (this.rand() - 0.5) * 20;
+        ls.vry = (this.rand() - 0.5) * 20;
+        ls.vrz = (this.rand() - 0.5) * 20;
+        ls.sx = 0.36 + this.rand() * 0.68;
+        ls.sy = 0.85;
+        ls.sz = 0.32 + this.rand() * 0.62;
+        ls.age = 0;
+        ls.life = 6.5 + this.rand() * 2.5;
+      }
+    }
+  }
+
   public triggerScrapeSpark(event: ScrapeSparkEvent): void {
-    const scale = Math.max(0.4, Math.min(1.5, event.intensity));
-    const count = Math.max(6, Math.round(8 + scale * 8));
+    const scale = Math.max(0.15, Math.min(1.5, event.intensity));
+    // Smoothly proportional to scrape violence & speed: tiny 2-3 sparks at low speed, intense 12-17 streak showers at high speed!
+    const count = Math.max(2, Math.round(1 + scale * 11));
     this.sparkMesh.visible = true;
     let spawned = 0;
     for (let i = 0; i < this.sparkCount && spawned < count; i++) {
@@ -2736,14 +3352,14 @@ export class CrashEffectsSystem {
       spawned++;
       s.active = true;
       s.settled = false;
-      s.x = event.x + (this.rand() - 0.5) * 0.28;
-      s.y = Math.max(0.05, event.y + this.rand() * 0.12);
-      s.z = event.z + (this.rand() - 0.5) * 0.28;
-      s.vx = event.vx + (this.rand() - 0.5) * 6.5 * scale;
-      s.vy = Math.max(1.2, event.vy) + this.rand() * 4.5 * scale;
-      s.vz = event.vz + (this.rand() - 0.5) * 6.5 * scale;
+      s.x = event.x + (this.rand() - 0.5) * (0.14 + scale * 0.14);
+      s.y = Math.max(0.05, event.y + this.rand() * 0.10);
+      s.z = event.z + (this.rand() - 0.5) * (0.14 + scale * 0.14);
+      s.vx = event.vx + (this.rand() - 0.5) * (2.6 + 4.4 * scale);
+      s.vy = Math.max(0.65, event.vy) + this.rand() * (1.6 + 3.2 * scale);
+      s.vz = event.vz + (this.rand() - 0.5) * (2.6 + 4.4 * scale);
       s.age = 0;
-      s.life = 0.34 + this.rand() * 0.44;
+      s.life = 0.20 + scale * 0.22 + this.rand() * 0.24;
     }
   }
 
@@ -2751,41 +3367,69 @@ export class CrashEffectsSystem {
     pool: DebrisPiece[],
     mesh: THREE.InstancedMesh,
     dt: number,
-    floorY: number,
+    floorOffsetY: number,
     bounceFactor: number,
-    dragRate: number
+    dragRate: number,
+    useLagoTerrain: boolean,
+    hasPole: boolean,
+    poleX: number,
+    poleZ: number
   ): boolean {
     if (!mesh.visible) return false;
     let anyActive = false;
     let dirty = false;
     const drag = Math.exp(-dragRate * dt);
-    const flatLerp = 1 - Math.exp(-14 * dt);
+    const flatLerp = 1 - Math.exp(-15 * dt);
+    const poleBuf = { x: 0, z: 0, vx: 0, vz: 0 };
 
     for (let i = 0; i < pool.length; i++) {
       const p = pool[i];
       if (!p.active || p.settled) continue;
 
+      // CRITICAL: NEVER abandon an unsettled or airborne shard! Keep stepping until it physically hits the ground and rests!
       p.age += dt;
-      if (p.age < p.life) anyActive = true;
+      anyActive = true;
 
       p.vy -= 9.81 * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
 
-      if (p.y < floorY) {
-        p.y = floorY;
-        if (Math.abs(p.vy) > 0.55) {
+      if (hasPole) {
+        poleBuf.x = p.x;
+        poleBuf.z = p.z;
+        poleBuf.vx = p.vx;
+        poleBuf.vz = p.vz;
+        if (resolvePoleCylinderBounce(poleBuf, poleX, poleZ, 0.24, 0.32)) {
+          p.x = poleBuf.x;
+          p.z = poleBuf.z;
+          p.vx = poleBuf.vx;
+          p.vz = poleBuf.vz;
+        }
+      }
+
+      // Integrate rotation BEFORE ground contact so flat-settling never gets undone on the same step
+      p.rx += p.vrx * dt;
+      p.ry += p.vry * dt;
+      p.rz += p.vrz * dt;
+
+      const localFloorY = (useLagoTerrain ? sampleLagoGroundHeight(p.x, p.z) : 0) + floorOffsetY;
+
+      if (p.y <= localFloorY) {
+        p.y = localFloorY;
+        if (Math.abs(p.vy) > 0.44) {
           p.vy = -p.vy * bounceFactor;
-          p.vx *= 0.66;
-          p.vz *= 0.66;
-          p.vrx *= 0.55;
-          p.vry *= 0.62;
-          p.vrz *= 0.55;
+          p.vx *= 0.62;
+          p.vz *= 0.62;
+          p.vrx *= 0.48;
+          p.vry *= 0.55;
+          p.vrz *= 0.48;
         } else {
           p.vy = 0;
-          p.vx *= drag;
-          p.vz *= drag;
+          const fric = { vx: p.vx, vz: p.vz };
+          applyGroundCoulombFriction(fric, 9.2, dt);
+          p.vx = fric.vx;
+          p.vz = fric.vz;
           p.vrx *= drag;
           p.vry *= drag;
           p.vrz *= drag;
@@ -2797,9 +3441,9 @@ export class CrashEffectsSystem {
 
           const flatErr = Math.abs(p.rx - targetRx) + Math.abs(p.rz - targetRz);
           if (
-            p.vx * p.vx + p.vz * p.vz < 0.002 &&
-            p.vrx * p.vrx + p.vry * p.vry + p.vrz * p.vrz < 0.01 &&
-            flatErr < 0.025
+            p.vx * p.vx + p.vz * p.vz < 0.003 &&
+            p.vrx * p.vrx + p.vry * p.vry + p.vrz * p.vrz < 0.02 &&
+            flatErr < 0.03
           ) {
             p.rx = targetRx;
             p.rz = targetRz;
@@ -2808,10 +3452,6 @@ export class CrashEffectsSystem {
           }
         }
       }
-
-      p.rx += p.vrx * dt;
-      p.ry += p.vry * dt;
-      p.rz += p.vrz * dt;
 
       this.dummy.position.set(p.x, p.y, p.z);
       this.dummy.rotation.order = 'YXZ';
@@ -2830,14 +3470,84 @@ export class CrashEffectsSystem {
 
   public step(dt: number, physics: SoftBodyCarPhysics, cachedTelemetry?: CrashTelemetry): boolean {
     let anyActive = false;
+    const useLago = physics.lagoMapMode;
+    const isFreeDriveWorld =
+      physics.enableWorldObstacles || physics.lagoMapMode || physics.highwayMapMode;
+    const hasPole =
+      !isFreeDriveWorld &&
+      (physics.impactType === 'pole' || physics.impactType === 'side-pole');
+    const poleX = physics.laneOffsetX;
+    const poleZ = GRID_MAP_SPEC.wallFrontZ + 0.20;
 
     // 1A. Thin curved sheet-metal flakes
-    if (this.stepFlatShardPool(this.debrisPieces, this.debrisMesh, dt, 0.012, 0.34, 8.2)) {
+    if (
+      this.stepFlatShardPool(
+        this.debrisPieces,
+        this.debrisMesh,
+        dt,
+        0.010,
+        0.24,
+        9.0,
+        useLago,
+        hasPole,
+        poleX,
+        poleZ
+      )
+    ) {
       anyActive = true;
     }
 
     // 1B. Thin curved carbon/ABS trim strips
-    if (this.stepFlatShardPool(this.trimPieces, this.trimMesh, dt, 0.010, 0.36, 8.5)) {
+    if (
+      this.stepFlatShardPool(
+        this.trimPieces,
+        this.trimMesh,
+        dt,
+        0.009,
+        0.26,
+        9.2,
+        useLago,
+        hasPole,
+        poleX,
+        poleZ
+      )
+    ) {
+      anyActive = true;
+    }
+
+    // 1C. Folded bare-aluminum / primer bracket chunks
+    if (
+      this.stepFlatShardPool(
+        this.metalChunks,
+        this.metalChunkMesh,
+        dt,
+        0.012,
+        0.22,
+        9.8,
+        useLago,
+        hasPole,
+        poleX,
+        poleZ
+      )
+    ) {
+      anyActive = true;
+    }
+
+    // 1D. Translucent polycarbonate headlamp/taillight lens shards
+    if (
+      this.stepFlatShardPool(
+        this.lensShards,
+        this.lensMesh,
+        dt,
+        0.009,
+        0.24,
+        9.4,
+        useLago,
+        hasPole,
+        poleX,
+        poleZ
+      )
+    ) {
       anyActive = true;
     }
 
@@ -2861,8 +3571,9 @@ export class CrashEffectsSystem {
         s.vy -= 11.2 * dt;
         s.x += s.vx * dt;
         s.y += s.vy * dt;
-        if (s.y < 0.018) {
-          s.y = 0.018;
+        const sparkFloorY = (useLago ? sampleLagoGroundHeight(s.x, s.z) : 0) + 0.018;
+        if (s.y < sparkFloorY) {
+          s.y = sparkFloorY;
           if (s.vy < -0.6) {
             s.vy = -s.vy * 0.44;
             s.vx *= 0.82;
@@ -2895,7 +3606,20 @@ export class CrashEffectsSystem {
     }
 
     // 2B. Razor-thin flat glass splinters
-    if (this.stepFlatShardPool(this.glassShards, this.glassMesh, dt, 0.008, 0.30, 9.2)) {
+    if (
+      this.stepFlatShardPool(
+        this.glassShards,
+        this.glassMesh,
+        dt,
+        0.008,
+        0.30,
+        9.2,
+        useLago,
+        hasPole,
+        poleX,
+        poleZ
+      )
+    ) {
       anyActive = true;
     }
 
@@ -3581,6 +4305,20 @@ export class CrashEffectsSystem {
       this.trimMesh.setMatrixAt(i, _HIDDEN_MATRIX);
     }
     this.trimMesh.instanceMatrix.needsUpdate = true;
+    this.metalChunkMesh.visible = false;
+    for (let i = 0; i < this.metalChunkCount; i++) {
+      this.metalChunks[i].active = false;
+      this.metalChunks[i].settled = false;
+      this.metalChunkMesh.setMatrixAt(i, _HIDDEN_MATRIX);
+    }
+    this.metalChunkMesh.instanceMatrix.needsUpdate = true;
+    this.lensMesh.visible = false;
+    for (let i = 0; i < this.lensCount; i++) {
+      this.lensShards[i].active = false;
+      this.lensShards[i].settled = false;
+      this.lensMesh.setMatrixAt(i, _HIDDEN_MATRIX);
+    }
+    this.lensMesh.instanceMatrix.needsUpdate = true;
     for (let i = 0; i < this.sparkCount; i++) {
       this.sparks[i].active = false;
       this.sparks[i].settled = false;
@@ -3623,11 +4361,70 @@ export class CrashEffectsSystem {
     this.dustGeo.attributes.aAlpha.needsUpdate = true;
   }
 
+  public hasAirborneShards(): boolean {
+    for (let i = 0; i < this.debrisCount; i++) if (this.debrisPieces[i].active && !this.debrisPieces[i].settled) return true;
+    for (let i = 0; i < this.trimCount; i++) if (this.trimPieces[i].active && !this.trimPieces[i].settled) return true;
+    for (let i = 0; i < this.metalChunkCount; i++) if (this.metalChunks[i].active && !this.metalChunks[i].settled) return true;
+    for (let i = 0; i < this.lensCount; i++) if (this.lensShards[i].active && !this.lensShards[i].settled) return true;
+    for (let i = 0; i < this.glassCount; i++) if (this.glassShards[i].active && !this.glassShards[i].settled) return true;
+    return false;
+  }
+
+  public getActiveDebrisCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.debrisCount; i++) if (this.debrisPieces[i].active) count++;
+    for (let i = 0; i < this.trimCount; i++) if (this.trimPieces[i].active) count++;
+    for (let i = 0; i < this.metalChunkCount; i++) if (this.metalChunks[i].active) count++;
+    for (let i = 0; i < this.lensCount; i++) if (this.lensShards[i].active) count++;
+    for (let i = 0; i < this.sparkCount; i++) if (this.sparks[i].active) count++;
+    for (let i = 0; i < this.glassCount; i++) if (this.glassShards[i].active) count++;
+    for (let i = 0; i < this.fluidDropCount; i++) if (this.fluidDrops[i].active) count++;
+    for (let i = 0; i < this.steamCount; i++) if (this.steamParticles[i].active) count++;
+    for (let i = 0; i < this.smokeCount; i++) if (this.smokeParticles[i].active) count++;
+    for (let i = 0; i < this.fireCount; i++) if (this.fireParticles[i].active) count++;
+    for (let i = 0; i < this.dustCount; i++) if (this.dustParticles[i].active) count++;
+    if (this.puddleMesh.visible) count++;
+    if (this.skidMesh.visible) count++;
+    return count;
+  }
+
+  public getShardHeightStats(): { activeShards: number; unsettledShards: number; maxShardY: number; minShardY: number } {
+    let activeShards = 0;
+    let unsettledShards = 0;
+    let maxShardY = 0;
+    let minShardY = Infinity;
+    const scan = (pool: DebrisPiece[], count: number) => {
+      for (let i = 0; i < count; i++) {
+        const p = pool[i];
+        if (!p.active) continue;
+        activeShards++;
+        if (!p.settled) unsettledShards++;
+        if (p.y > maxShardY) maxShardY = p.y;
+        if (p.y < minShardY) minShardY = p.y;
+      }
+    };
+    scan(this.debrisPieces, this.debrisCount);
+    scan(this.trimPieces, this.trimCount);
+    scan(this.metalChunks, this.metalChunkCount);
+    scan(this.lensShards, this.lensCount);
+    scan(this.glassShards, this.glassCount);
+    return {
+      activeShards,
+      unsettledShards,
+      maxShardY,
+      minShardY: Number.isFinite(minShardY) ? minShardY : 0,
+    };
+  }
+
   public dispose(): void {
     this.debrisGeo.dispose();
     this.debrisMat.dispose();
     this.trimGeo.dispose();
     this.trimMat.dispose();
+    this.metalChunkGeo.dispose();
+    this.metalChunkMat.dispose();
+    this.lensGeo.dispose();
+    this.lensMat.dispose();
     this.sparkGeo.dispose();
     this.sparkMat.dispose();
     this.glassGeo.dispose();

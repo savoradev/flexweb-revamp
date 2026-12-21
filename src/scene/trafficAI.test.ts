@@ -366,4 +366,59 @@ test('Dynamic racing chase/onboard FOV, road micro-rumble, and highway traffic s
   assert.ok(HIGHWAY_SPEC.northboundSpeedMs[3] * 3.6 < 74, 'Outer slow lane must cruise around ~70 km/h');
 });
 
+test('Lago di Sera spline AI traffic navigates bidirectional Alpine curves, tracks elevation, and detects rotated collisions', async () => {
+  const { LAGO_SPEC, LAGO_TRACK, lagoRoadToWorld, queryLagoRoad } = await import('./lagoLayout');
+  const mgr = new SmartTrafficManager('lago', 10, 88);
+  assert.equal(mgr.agents.length, 10);
+
+  // Verify both directions exist (right-hand forward + oncoming alpine traffic)
+  const forwardCars = mgr.agents.filter((a) => a.dir === 1);
+  const oncomingCars = mgr.agents.filter((a) => a.dir === -1);
+  assert.ok(forwardCars.length >= 4 && oncomingCars.length >= 4, 'Lago must spawn bidirectional traffic');
+
+  // Step 4 seconds with player parked at spawn; verify cars follow the curved spline smoothly without flying off-road
+  const parkedPlayer: ExternalObstacle = {
+    x: LAGO_SPEC.spawnX,
+    z: LAGO_SPEC.spawnZ,
+    vx: 0,
+    vz: 0,
+    length: 4.8,
+    width: 1.9,
+  };
+  const initialS = mgr.agents.map((a) => a.splineS);
+  for (let i = 0; i < 240; i++) {
+    mgr.step(1 / 60, parkedPlayer);
+  }
+  let movedCount = 0;
+  for (let i = 0; i < mgr.agents.length; i++) {
+    const a = mgr.agents[i];
+    const q = queryLagoRoad(a.x, a.z);
+    assert.ok(
+      Math.abs(q.lateral) < LAGO_SPEC.roadHalfWidth - 0.3,
+      `Lago AI car #${i} must stay inside paved mountain road (lat=${q.lateral.toFixed(2)}m)`
+    );
+    assert.ok(
+      Math.abs(a.y - q.roadY) < 0.25,
+      `Lago AI car #${i} must track alpine elevation (y=${a.y.toFixed(2)}, roadY=${q.roadY.toFixed(2)})`
+    );
+    const ds = Math.abs(a.splineS - initialS[i]);
+    if (ds > 10 && ds < LAGO_TRACK.totalLength - 10) movedCount++;
+  }
+  assert.ok(movedCount >= 7, `Expected >=7 moving Lago AI cars, got ${movedCount}`);
+
+  // Verify rotated OBB collision detection works on a curved section of Lago di Sera
+  const target = mgr.agents[0];
+  const worldHit = lagoRoadToWorld(target.splineS, target.splineLateral);
+  const hit = mgr.step(1 / 60, {
+    x: worldHit.x,
+    z: worldHit.z,
+    vx: Math.sin(target.yaw) * -15,
+    vz: Math.cos(target.yaw) * -15,
+    length: 4.8,
+    width: 1.9,
+  });
+  assert.ok(hit !== null, 'Rotated OBB collision must detect direct hit on curved Lago road');
+});
+
+
 

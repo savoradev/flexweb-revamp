@@ -9,7 +9,7 @@ import {
   SuspensionTuning,
 } from './carConfig';
 import { getVehicleVFSettings, VehicleFundamentalsSim } from './vehicleFundamentals';
-import { CITY_LAYOUT, CITY_SPEC, sampleCityGroundHeight } from './cityLayout';
+import { LAGO_SPEC, sampleLagoGroundHeight, testLagoBarrierContact } from './lagoLayout';
 import { HIGHWAY_SPEC, testHighwayBarrierContact } from './highwayLayout';
 
 export type NodeZone =
@@ -155,6 +155,17 @@ export interface ScrapeSparkEvent {
 }
 
 export type SuspensionHealth = 'intact' | 'bent' | 'collapsed' | 'detached';
+
+export interface MechanicalDamageState {
+  steeringPullRad: number; // persistent left(+)/right(-) steering pull from bent suspension/tie-rods/asymmetric drag
+  cornerSagM: [number, number, number, number]; // FL, FR, RL, RR suspension ride-height sag (m)
+  wheelDrag: [number, number, number, number]; // FL, FR, RL, RR extra rolling resistance (0..1)
+  wheelWobble: [number, number, number, number]; // FL, FR, RL, RR bent-wheel wobble amplitude (rad)
+  drivetrainHealth: number; // 0..1 remaining rear/engine drive authority
+  steeringHealth: number; // 0..1 remaining steering authority
+  doorJammedL: boolean;
+  doorJammedR: boolean;
+}
 
 export interface BreakGroupEvent {
   group: BreakGroupId;
@@ -308,6 +319,14 @@ export interface CrashTelemetry {
   handbrake: boolean;
   absActive: boolean;
   tcsActive: boolean;
+  worldX: number;
+  worldZ: number;
+  worldYaw: number;
+  steeringPullDeg: number;
+  drivetrainHealth: number;
+  maxCornerSagCm: number;
+  doorJammedL: boolean;
+  doorJammedR: boolean;
 }
 
 export interface WheelHubState {
@@ -799,13 +818,13 @@ export class SoftBodyCarPhysics {
   // Permanent Proving Ground lane offset + Live BeamNG 4-Corner Suspension Tuning!
   public laneOffsetX = 0;
   public enableWorldObstacles = false;
-  /** When true, switches world collision & ground elevation to Belasco Downtown City Map */
-  public cityMapMode = false;
+  /** When true, switches world collision & ground elevation to Lago di Sera Alpine Circuit */
+  public lagoMapMode = false;
   /** When true, switches world bounds & guardrails to the Endless Divided Interstate Highway */
   public highwayMapMode = false;
 
-  public setCityMapMode(enabled: boolean): void {
-    this.cityMapMode = enabled;
+  public setLagoMapMode(enabled: boolean): void {
+    this.lagoMapMode = enabled;
     if (enabled) {
       this.highwayMapMode = false;
       this.enableWorldObstacles = false;
@@ -816,11 +835,19 @@ export class SoftBodyCarPhysics {
   public setHighwayMapMode(enabled: boolean): void {
     this.highwayMapMode = enabled;
     if (enabled) {
-      this.cityMapMode = false;
+      this.lagoMapMode = false;
       this.enableWorldObstacles = false;
       this.laneOffsetX = 0;
     }
   }
+
+  private sampleCurrentGroundY(wx: number, wz: number): number {
+    if (this.lagoMapMode) return sampleLagoGroundHeight(wx, wz);
+    if (this.highwayMapMode) return 0;
+    if (this.enableWorldObstacles) return sampleWorldGroundHeight(wx, wz);
+    return 0;
+  }
+
   public isSuvFrame = false;
   public suspensionTuning: SuspensionTuning = { ...DEFAULT_SUSPENSION_TUNING };
 
@@ -837,8 +864,18 @@ export class SoftBodyCarPhysics {
     const prevYaw = this.driveYaw;
     const prevVx = this.driveVx;
     const prevVz = this.driveVz;
+    const gY = this.sampleCurrentGroundY(prevX, prevZ);
     this.vfSim = new VehicleFundamentalsSim(getVehicleVFSettings(modelId));
-    this.vfSim.resetPose(prevX, prevZ, prevYaw, prevVx, prevVz);
+    this.vfSim.resetPose(
+      prevX,
+      prevZ,
+      prevYaw,
+      prevVx,
+      prevVz,
+      0,
+      this.suspensionTuning.rideHeightCm / 100,
+      gY
+    );
   }
 
   /**
@@ -1960,32 +1997,32 @@ export class SoftBodyCarPhysics {
     }
 
     // 3F. Greenhouse Roof Cage Beams (A-pillars, roof cant-rails, B/C-pillars)
-    // Stays pristine at 50-64 km/h Euro NCAP, visibly buckles, kinks & collapses at 110-220 km/h BeamNG impacts!
+    // Stays pristine at 50-64 km/h Euro NCAP & 100 km/h pole; plastically buckles & crushes at 150-200 km/h!
     for (let iz = 4; iz <= 7; iz++) {
       const isFrontPillar = iz === 4 || iz === 5;
-      const roofFc = isFrontPillar ? 21_000 : 28_000;
-      const roofFt = isFrontPillar ? 32_000 : 42_000;
-      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[2][iz][2], 'roofPillar', 390_000, 1_850, roofFc, roofFt, 0.78, 2.0);
-      this.addBeam(this.gridIndex[2][iz][2], this.gridIndex[2][iz][3], 'roofPillar', 390_000, 1_850, roofFc, roofFt, 0.78, 2.0);
+      const roofFc = isFrontPillar ? 19_000 : 25_000;
+      const roofFt = isFrontPillar ? 28_500 : 39_000;
+      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[2][iz][2], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.85, 2.0);
+      this.addBeam(this.gridIndex[2][iz][2], this.gridIndex[2][iz][3], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.85, 2.0);
 
-      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz][0], 'roofPillar', 410_000, 1_950, roofFc * 1.1, roofFt * 1.1, 0.82, 2.0);
-      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz][1], 'roofPillar', 390_000, 1_850, roofFc, roofFt, 0.78, 2.0);
-      this.addBeam(this.gridIndex[2][iz][2], this.gridIndex[1][iz][2], 'roofPillar', 360_000, 1_750, roofFc * 0.9, roofFt * 0.9, 0.78, 2.0);
-      this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz][3], 'roofPillar', 390_000, 1_850, roofFc, roofFt, 0.78, 2.0);
-      this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz][4], 'roofPillar', 410_000, 1_950, roofFc * 1.1, roofFt * 1.1, 0.82, 2.0);
+      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz][0], 'roofPillar', 380_000, 2_050, roofFc * 1.05, roofFt * 1.08, 0.85, 2.0);
+      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz][1], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.85, 2.0);
+      this.addBeam(this.gridIndex[2][iz][2], this.gridIndex[1][iz][2], 'roofPillar', 330_000, 1_850, roofFc * 0.88, roofFt * 0.9, 0.85, 2.0);
+      this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz][3], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.85, 2.0);
+      this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz][4], 'roofPillar', 380_000, 2_050, roofFc * 1.05, roofFt * 1.08, 0.85, 2.0);
 
       if (iz < 7) {
-        const cantFc = iz === 4 ? 29_000 : 44_000;
+        const cantFc = iz === 4 ? 22_000 : iz === 5 ? 30_000 : 38_000;
         for (const ix of [1, 2, 3]) {
-          this.addBeam(this.gridIndex[2][iz][ix], this.gridIndex[2][iz + 1][ix], 'roofPillar', 430_000, 2_000, cantFc, cantFc * 1.2, 0.80, 2.0);
+          this.addBeam(this.gridIndex[2][iz][ix], this.gridIndex[2][iz + 1][ix], 'roofPillar', 390_000, 2_100, cantFc, cantFc * 1.2, 0.86, 2.0);
         }
-        this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[2][iz + 1][3], 'roofPillar', 350_000, 1_700, cantFc * 0.85, cantFc, 0.75, 2.0);
-        this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[2][iz + 1][1], 'roofPillar', 350_000, 1_700, cantFc * 0.85, cantFc, 0.75, 2.0);
+        this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[2][iz + 1][3], 'roofPillar', 320_000, 1_800, cantFc * 0.82, cantFc, 0.84, 2.0);
+        this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[2][iz + 1][1], 'roofPillar', 320_000, 1_800, cantFc * 0.82, cantFc, 0.84, 2.0);
 
-        this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz + 1][0], 'roofPillar', 400_000, 1_850, cantFc, cantFc * 1.15, 0.80, 2.0);
-        this.addBeam(this.gridIndex[1][iz][0], this.gridIndex[2][iz + 1][1], 'roofPillar', 400_000, 1_850, cantFc, cantFc * 1.15, 0.80, 2.0);
-        this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz + 1][4], 'roofPillar', 400_000, 1_850, cantFc, cantFc * 1.15, 0.80, 2.0);
-        this.addBeam(this.gridIndex[1][iz][4], this.gridIndex[2][iz + 1][3], 'roofPillar', 400_000, 1_850, cantFc, cantFc * 1.15, 0.80, 2.0);
+        this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz + 1][0], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.85, 2.0);
+        this.addBeam(this.gridIndex[1][iz][0], this.gridIndex[2][iz + 1][1], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.85, 2.0);
+        this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz + 1][4], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.85, 2.0);
+        this.addBeam(this.gridIndex[1][iz][4], this.gridIndex[2][iz + 1][3], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.85, 2.0);
       }
     }
 
@@ -2488,37 +2525,24 @@ export class SoftBodyCarPhysics {
       }
     }
 
-    // 4G. A-Pillar & Roof Cant-Rail Bending Hinges (intact at 50-64 km/h, visceral BeamNG roof cave/kink & A-pillar collapse at 110-220 km/h!)
+    // 4G. A-Pillar & Roof Cant-Rail Bending Hinges (high-damping plastic buckling)
+    // Intact at 50-64 km/h Euro NCAP & 100 km/h pole; visibly caves roof & kinks A-pillars at 150-200 km/h!
     for (const ix of [1, 2, 3]) {
+      const latBias = ix === 1 ? 0.22 : ix === 3 ? -0.18 : 0.08;
       this.addBendingJoint(
         this.gridIndex[2][4][ix],
         this.gridIndex[2][5][ix],
         this.gridIndex[2][6][ix],
         'roofRailBend',
-        14_500,
-        340,
-        6_400,
+        9_500,
+        420,
+        4_800,
+        0.86,
         0.82,
-        0.78,
-        0,
-        ix === 2 ? -0.85 : 0.72,
-        -0.35,
-        0.72
-      );
-      this.addBendingJoint(
-        this.gridIndex[2][5][ix],
-        this.gridIndex[2][6][ix],
-        this.gridIndex[2][7][ix],
-        'roofRailBend',
-        15_500,
-        360,
-        7_400,
-        0.85,
-        0.78,
-        0,
-        0.85,
-        -0.25,
-        0.54
+        latBias,
+        ix === 2 ? -0.94 : -0.78,
+        -0.30,
+        1.15
       );
     }
     // Left & Right A-pillar structural knee bends (lower sill -> firewall belt -> windshield header)
@@ -2527,30 +2551,30 @@ export class SoftBodyCarPhysics {
       this.gridIndex[1][4][0],
       this.gridIndex[2][5][1],
       'aPillarBend',
-      15_000,
-      340,
-      6_800,
-      0.82,
-      0.80,
-      -0.28,
-      -0.25,
-      -0.92,
-      0.66
+      10_200,
+      440,
+      5_200,
+      0.86,
+      0.84,
+      -0.24,
+      -0.54,
+      -0.80,
+      0.92
     );
     this.addBendingJoint(
       this.gridIndex[0][4][4],
       this.gridIndex[1][4][4],
       this.gridIndex[2][5][3],
       'aPillarBend',
-      15_000,
-      340,
-      6_800,
-      0.82,
-      0.80,
-      0.28,
-      -0.25,
-      -0.92,
-      0.66
+      10_200,
+      440,
+      5_200,
+      0.86,
+      0.84,
+      0.24,
+      -0.54,
+      -0.80,
+      0.92
     );
   }
 
@@ -2559,20 +2583,26 @@ export class SoftBodyCarPhysics {
   }
 
   public reset(): void {
-    const sx = this.cityMapMode
-      ? CITY_SPEC.spawnX
+    const sx = this.lagoMapMode
+      ? LAGO_SPEC.spawnX
       : this.highwayMapMode
         ? HIGHWAY_SPEC.spawnX
         : 0;
-    const sz = this.cityMapMode
-      ? CITY_SPEC.spawnZ
+    const sz = this.lagoMapMode
+      ? LAGO_SPEC.spawnZ
       : this.highwayMapMode
         ? HIGHWAY_SPEC.spawnZ
         : 0;
+    const sy = this.lagoMapMode ? LAGO_SPEC.spawnY : 0;
+    const sYaw = this.lagoMapMode ? LAGO_SPEC.spawnYaw : 0;
+    const cosY = Math.cos(sYaw);
+    const sinY = Math.sin(sYaw);
     for (const n of this.nodes) {
-      n.x = n.rx + sx;
-      n.y = n.ry;
-      n.z = n.rz + sz;
+      const rotX = n.rx * cosY + n.rz * sinY;
+      const rotZ = -n.rx * sinY + n.rz * cosY;
+      n.x = rotX + sx;
+      n.y = n.ry + sy;
+      n.z = rotZ + sz;
       n.prevX = n.x;
       n.prevZ = n.z;
       n.vx = 0;
@@ -2690,7 +2720,7 @@ export class SoftBodyCarPhysics {
     this.driveTcsActive = false;
     this.driveX = sx;
     this.driveZ = sz;
-    this.driveYaw = 0;
+    this.driveYaw = sYaw;
     this.driveVx = 0;
     this.driveVz = 0;
     this.driveYawRate = 0;
@@ -2698,20 +2728,21 @@ export class SoftBodyCarPhysics {
     this.drivePitchVel = 0;
     this.driveRoll = 0;
     this.driveRollVel = 0;
-    this.driveHeave = 0;
+    this.driveHeave = sy;
     this.driveHeaveVel = 0;
     this.drivePrevFwdSpeed = 0;
     this.driveSteerSmoothed = 0;
     this.laneOffsetX = 0;
-    this.wheelGroundY = [0, 0, 0, 0];
-    this.prevWheelGroundY = [0, 0, 0, 0];
+    this.wheelGroundY = [sy, sy, sy, sy];
+    this.prevWheelGroundY = [sy, sy, sy, sy];
     this.wheelCompression = [0, 0, 0, 0];
     this.pendingSuspensionThump = 0;
-    this.driveHeave = this.suspensionTuning.rideHeightCm / 100;
-    if (Math.abs(this.driveHeave) > 1e-4) {
+    const rideH = this.suspensionTuning.rideHeightCm / 100;
+    this.driveHeave = sy + rideH;
+    if (Math.abs(rideH) > 1e-4) {
       for (const n of this.nodes) {
         if (n.zone !== 'wheelHub') {
-          n.y = Math.max(0.08, n.ry + this.driveHeave);
+          n.y = Math.max(sy + 0.08, n.ry + sy + rideH);
         }
       }
     }
@@ -2891,9 +2922,12 @@ export class SoftBodyCarPhysics {
     this.driveZ = worldZ;
     this.driveYaw = yawRad;
     this.rigidTravelZ = worldZ;
+    const gY = this.sampleCurrentGroundY(worldX, worldZ);
     const rideHeightM = this.suspensionTuning.rideHeightCm / 100;
-    this.driveHeave = rideHeightM;
-    this.vfSim.resetPose(worldX, worldZ, yawRad, 0, 0, 0, rideHeightM);
+    this.driveHeave = gY + rideHeightM;
+    this.wheelGroundY = [gY, gY, gY, gY];
+    this.prevWheelGroundY = [gY, gY, gY, gY];
+    this.vfSim.resetPose(worldX, worldZ, yawRad, 0, 0, 0, rideHeightM, gY);
     const cosY = Math.cos(yawRad);
     const sinY = Math.sin(yawRad);
     for (const n of this.nodes) {
@@ -2903,7 +2937,7 @@ export class SoftBodyCarPhysics {
       n.z = rotZ + worldZ;
       n.prevX = n.x;
       n.prevZ = n.z;
-      n.y = n.zone === 'wheelHub' ? n.ry : Math.max(0.08, n.ry + rideHeightM);
+      n.y = n.zone === 'wheelHub' ? n.ry + gY : Math.max(gY + 0.08, n.ry + gY + rideHeightM);
     }
     this.updateCabinReference();
   }
@@ -3077,6 +3111,7 @@ export class SoftBodyCarPhysics {
     this.phase = 'driving';
     this.driveGear = 1;
     this.driveRpm = 900;
+    const gY = this.sampleCurrentGroundY(this.driveX, this.driveZ);
     this.vfSim.resetPose(
       this.driveX,
       this.driveZ,
@@ -3084,7 +3119,8 @@ export class SoftBodyCarPhysics {
       0,
       0,
       0,
-      this.suspensionTuning.rideHeightCm / 100
+      this.suspensionTuning.rideHeightCm / 100,
+      gY
     );
     this.updateCabinReference();
   }
@@ -3106,6 +3142,7 @@ export class SoftBodyCarPhysics {
       this.phase = 'driving';
       this.driveGear = 1;
       this.driveRpm = 900;
+      const gY = this.sampleCurrentGroundY(this.driveX, this.driveZ);
       this.vfSim.resetPose(
         this.driveX,
         this.driveZ,
@@ -3113,7 +3150,8 @@ export class SoftBodyCarPhysics {
         0,
         0,
         0,
-        this.suspensionTuning.rideHeightCm / 100
+        this.suspensionTuning.rideHeightCm / 100,
+        gY
       );
     }
     // Wake up from settled phase if driver tries to limp the car forward (ONLY if engine AND at least 1 rear drive wheel survived!)
@@ -3395,36 +3433,14 @@ export class SoftBodyCarPhysics {
     return false;
   }
 
-  private detectCityColliderHit(n: PhysicsNode): ImpactType | null {
-    const boxes = CITY_LAYOUT.boxColliders;
-    for (let i = 0; i < boxes.length; i++) {
-      const b = boxes[i];
-      if (
-        n.x >= b.minX - 0.02 &&
-        n.x <= b.maxX + 0.02 &&
-        n.z >= b.minZ - 0.02 &&
-        n.z <= b.maxZ + 0.02 &&
-        n.y < b.height
-      ) {
-        return 'full';
-      }
-    }
-    const poles = CITY_LAYOUT.poleColliders;
-    for (let i = 0; i < poles.length; i++) {
-      const p = poles[i];
-      const dx = n.x - p.x;
-      const dz = n.z - p.z;
-      const r = p.r + 0.04;
-      if (dx * dx + dz * dz <= r * r && n.y < p.height) {
-        return 'pole';
-      }
-    }
-    return null;
+  private detectLagoBarrierHit(n: PhysicsNode): ImpactType | null {
+    const contact = testLagoBarrierContact(n.x, n.y, n.z);
+    return contact ? 'full' : null;
   }
 
   private detectWorldObstacleHit(n: PhysicsNode, wallZ: number, speedMs: number): ImpactType | null {
-    if (this.cityMapMode) {
-      return this.detectCityColliderHit(n);
+    if (this.lagoMapMode) {
+      return this.detectLagoBarrierHit(n);
     }
     if (this.highwayMapMode) {
       const contact = testHighwayBarrierContact(n.x, n.y, n.prevX);
@@ -3469,8 +3485,8 @@ export class SoftBodyCarPhysics {
 
   private stepFreeDrive(dt: number, wallZ: number): boolean {
     const ctrl = this.drivingControls;
-    const sampleGround = this.cityMapMode
-      ? (wx: number, wz: number) => sampleCityGroundHeight(wx, wz)
+    const sampleGround = this.lagoMapMode
+      ? (wx: number, wz: number) => sampleLagoGroundHeight(wx, wz)
       : this.highwayMapMode
         ? () => 0
         : this.enableWorldObstacles
@@ -3478,18 +3494,18 @@ export class SoftBodyCarPhysics {
           : () => 0;
 
     // Step the complete Vehicle Fundamentals 4-wheel physics engine
-    const maxBoundX = this.cityMapMode
-      ? CITY_SPEC.halfExtent - 0.8
+    const maxBoundX = this.lagoMapMode
+      ? LAGO_SPEC.worldHalfExtent
       : this.highwayMapMode
         ? 24
         : 210;
-    const minBoundZ = this.cityMapMode
-      ? -(CITY_SPEC.halfExtent - 0.8)
+    const minBoundZ = this.lagoMapMode
+      ? -LAGO_SPEC.worldHalfExtent
       : this.highwayMapMode
         ? -1e7
         : -160;
-    const maxBoundZ = this.cityMapMode
-      ? CITY_SPEC.halfExtent - 0.8
+    const maxBoundZ = this.lagoMapMode
+      ? LAGO_SPEC.worldHalfExtent
       : this.highwayMapMode
         ? 1e7
         : 240;
@@ -3627,7 +3643,8 @@ export class SoftBodyCarPhysics {
       n.prevX = n.x;
       n.prevZ = n.z;
       n.x = this.driveX + bLx * ox + bUx * oy + bFx * oz;
-      n.y = Math.max(0.08, 0.65 + this.driveHeave + bLy * ox + bUy * oy + bFy * oz);
+      const nodeFloorY = this.lagoMapMode ? sampleGround(n.x, this.driveZ + bLz * ox + bUz * oy + bFz * oz) + 0.08 : 0.08;
+      n.y = Math.max(nodeFloorY, 0.65 + this.driveHeave + bLy * ox + bUy * oy + bFy * oz);
       n.z = this.driveZ + bLz * ox + bUz * oy + bFz * oz;
 
       const relX = n.x - this.driveX;
@@ -4062,104 +4079,51 @@ export class SoftBodyCarPhysics {
     intensity: number
   ): void {
     if (this.pendingSparkEvents.length >= 16) return;
-    if (this.simTime - this.sparkCooldown < 0.012) return;
+    const minCooldown = intensity >= 0.35 ? 0.008 : 0.014;
+    if (this.simTime - this.sparkCooldown < minCooldown) return;
     this.sparkCooldown = this.simTime;
     this.pendingSparkEvents.push({ x, y, z, vx, vy, vz, intensity });
   }
 
-  private collideNodeWithCity(n: PhysicsNode): boolean {
-    let hit = false;
-    const boxes = CITY_LAYOUT.boxColliders;
-    for (let i = 0; i < boxes.length; i++) {
-      const b = boxes[i];
-      if (n.x >= b.minX && n.x <= b.maxX && n.z >= b.minZ && n.z <= b.maxZ && n.y < b.height) {
-        const penL = n.x - b.minX;
-        const penR = b.maxX - n.x;
-        const penF = n.z - b.minZ;
-        const penB = b.maxZ - n.z;
-        let nx = 0;
-        let nz = 0;
-        if (penL <= penR && penL <= penF && penL <= penB) {
-          n.x = b.minX;
-          nx = -1;
-        } else if (penR <= penF && penR <= penB) {
-          n.x = b.maxX;
-          nx = 1;
-        } else if (penF <= penB) {
-          n.z = b.minZ;
-          nz = -1;
-        } else {
-          n.z = b.maxZ;
-          nz = 1;
-        }
-        const vn = n.vx * nx + n.vz * nz;
-        if (vn < 0) {
-          const carTang = Math.abs(-this.prevWorldCabinVx * nz + this.prevWorldCabinVz * nx);
-          n.abrasion = Math.min(1, n.abrasion + Math.min(0.40, Math.abs(vn) * 0.016 + carTang * 0.01));
-          if (carTang > 10.0) {
-            this.emitScrapeSpark(
-              n.x + nx * 0.04,
-              n.y,
-              n.z + nz * 0.04,
-              this.prevWorldCabinVx * 0.45 + nx * 2.4,
-              Math.max(1.2, Math.abs(n.vy) + 1.4),
-              this.prevWorldCabinVz * 0.45 + nz * 2.4,
-              clamp(carTang / 24, 0.4, 1.5)
-            );
-          }
-          // Inelastic brick/concrete wall arrest
-          n.vx -= 1.04 * vn * nx;
-          n.vz -= 1.04 * vn * nz;
-          // Tangential friction along building facade
-          const tx = -nz;
-          const tz = nx;
-          const vt = n.vx * tx + n.vz * tz;
-          n.vx -= vt * 0.24 * tx;
-          n.vz -= vt * 0.24 * tz;
-          n.vy *= 0.76;
-          hit = true;
-        }
+  private collideNodeWithLago(n: PhysicsNode): boolean {
+    const contact = testLagoBarrierContact(n.x, n.y, n.z);
+    if (!contact) return false;
+    const nx = contact.normalX;
+    const nz = contact.normalZ;
+    n.x = contact.hitX;
+    n.z = contact.hitZ;
+    const vn = n.vx * nx + n.vz * nz;
+    if (vn < 0) {
+      const carTang = Math.abs(-this.prevWorldCabinVx * nz + this.prevWorldCabinVz * nx);
+      n.abrasion = Math.min(1, n.abrasion + Math.min(0.42, Math.abs(vn) * 0.018 + carTang * 0.01));
+      if (carTang > 8.5) {
+        this.emitScrapeSpark(
+          n.x + nx * 0.05,
+          n.y,
+          n.z + nz * 0.05,
+          this.prevWorldCabinVx * 0.45 + nx * 2.6,
+          Math.max(1.2, Math.abs(n.vy) + 1.4),
+          this.prevWorldCabinVz * 0.45 + nz * 2.6,
+          clamp(carTang / 22, 0.4, 1.5)
+        );
       }
+      // Realistic galvanized W-beam steel guardrail deflection & energy absorption
+      n.vx -= 1.12 * vn * nx;
+      n.vz -= 1.12 * vn * nz;
+      const tx = -nz;
+      const tz = nx;
+      const vt = n.vx * tx + n.vz * tz;
+      n.vx -= vt * 0.16 * tx;
+      n.vz -= vt * 0.16 * tz;
+      n.vy *= 0.82;
+      return true;
     }
-
-    const poles = CITY_LAYOUT.poleColliders;
-    for (let i = 0; i < poles.length; i++) {
-      const p = poles[i];
-      const dx = n.x - p.x;
-      const dz = n.z - p.z;
-      const r = p.r + 0.03;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < r * r && n.y < p.height) {
-        const d = Math.sqrt(dSq);
-        const unx = d > 1e-4 ? dx / d : 0;
-        const unz = d > 1e-4 ? dz / d : -1;
-        n.x = p.x + unx * r;
-        n.z = p.z + unz * r;
-        const vn = n.vx * unx + n.vz * unz;
-        if (vn < 0) {
-          const carTang = Math.abs(-this.prevWorldCabinVx * unz + this.prevWorldCabinVz * unx);
-          n.abrasion = Math.min(1, n.abrasion + Math.min(0.45, Math.abs(vn) * 0.022));
-          if (carTang > 10.0) {
-            this.emitScrapeSpark(n.x, n.y, n.z, unx * 4.0, 2.2, unz * 4.0, clamp(carTang / 22, 0.4, 1.5));
-          }
-          n.vx -= 1.03 * vn * unx;
-          n.vz -= 1.03 * vn * unz;
-          const tx = -unz;
-          const tz = unx;
-          const vt = n.vx * tx + n.vz * tz;
-          n.vx -= vt * 0.42 * tx;
-          n.vz -= vt * 0.42 * tz;
-          n.vy *= 0.80;
-          hit = true;
-        }
-      }
-    }
-    return hit;
+    return false;
   }
 
   private collideNodeWithBarrier(n: PhysicsNode, wallZ: number): boolean {
-    if (this.cityMapMode) {
-      return this.collideNodeWithCity(n);
+    if (this.lagoMapMode) {
+      return this.collideNodeWithLago(n);
     }
     if (this.highwayMapMode) {
       const contact = testHighwayBarrierContact(n.x, n.y, n.prevX);
@@ -4235,8 +4199,8 @@ export class SoftBodyCarPhysics {
           if (n.vz > 0) {
             const carTangX = Math.abs(this.prevWorldCabinVx);
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.42, n.vz * 0.018));
-            if (carTangX > 10.0) {
-              this.emitScrapeSpark(n.x, n.y, wallZ - 0.04, -Math.abs(this.prevWorldCabinVx) - 2.4, 2.2, -n.vz * 0.32, clamp(carTangX / 24, 0.4, 1.5));
+            if (carTangX > 5.5) {
+              this.emitScrapeSpark(n.x, n.y, wallZ - 0.04, -Math.abs(this.prevWorldCabinVx) - 2.4, 2.2, -n.vz * 0.32, clamp((carTangX - 4.0) / 16, 0.35, 1.5));
             }
             n.vz = -n.vz * 0.06;
             n.vx *= 0.72;
@@ -4265,8 +4229,8 @@ export class SoftBodyCarPhysics {
             if (vn < 0) {
               const carTang = Math.abs(-this.prevWorldCabinVx * nz + this.prevWorldCabinVz * nx);
               n.abrasion = Math.min(1, n.abrasion + Math.min(0.45, Math.abs(vn) * 0.024));
-              if (carTang > 10.0) {
-                this.emitScrapeSpark(n.x, n.y, n.z, nx * 4.5, 2.4, nz * 4.5, clamp(carTang / 22, 0.4, 1.5));
+              if (carTang > 5.5) {
+                this.emitScrapeSpark(n.x, n.y, n.z, nx * 4.5, 2.4, nz * 4.5, clamp((carTang - 4.0) / 16, 0.35, 1.5));
               }
               n.vx -= 1.07 * vn * nx;
               n.vz -= 1.07 * vn * nz;
@@ -4280,8 +4244,8 @@ export class SoftBodyCarPhysics {
           const carTangZ = Math.abs(this.prevWorldCabinVz);
           if (n.vx > 0 || Math.abs(n.vz) > 4) {
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.32, Math.abs(n.vz) * 0.012));
-            if (carTangZ > 10.0) {
-              this.emitScrapeSpark(edgeX - 0.03, n.y, n.z, -3.2, 1.6, this.prevWorldCabinVz * 0.3, clamp(carTangZ / 24, 0.35, 1.4));
+            if (carTangZ > 5.5) {
+              this.emitScrapeSpark(edgeX - 0.03, n.y, n.z, -3.2, 1.6, this.prevWorldCabinVz * 0.3, clamp((carTangZ - 4.0) / 16, 0.3, 1.4));
             }
           }
           if (n.vx > 0) {
@@ -5380,9 +5344,11 @@ export class SoftBodyCarPhysics {
     const throttleVal = this.drivingControls.throttle;
     const brakeVal = this.drivingControls.brake;
     const steerVal = this.drivingControls.steer;
+    const mech = this.impactStartTime >= 0 ? this.getMechanicalDamageState() : null;
     const canDriveWheels =
       this.engineFireIntensity < 0.35 &&
       uprightWeight > 0.65 &&
+      (mech ? mech.drivetrainHealth > 0.08 : true) &&
       (throttleVal > 0.05 || brakeVal > 0.05);
 
     for (let i = 0; i < nLen; i++) {
@@ -5401,20 +5367,53 @@ export class SoftBodyCarPhysics {
           }
           continue;
         }
-        const tireComp = nwRad[i] - n.y;
+        const sagHere = mech ? mech.cornerSagM[cornerIdx] : 0;
+        const dragHere = mech ? mech.wheelDrag[cornerIdx] : 0;
+        const tireComp = nwRad[i] - sagHere - n.y;
         if (tireComp > 0) {
-          n.fy += tireComp * 95_000 - n.vy * 1_650;
+          const suspK = 95_000 * (1 - Math.min(0.45, dragHere * 0.5));
+          n.fy += tireComp * suspK - n.vy * 1_650;
           if (uprightWeight > 0.25) {
             n.fx -= n.vx * n.mass * ((onRampLaunchGlobal ? 4.5 : 7.5) * uprightWeight);
             if (!onRampLaunchGlobal && throttleVal < 0.05 && brakeVal < 0.05 && impactAgePre > 0.14) {
               n.vz *= expWheelBrake;
             }
+            // Persistent damaged-wheel asymmetric rolling drag (causes real yaw pull & slower rolling!)
+            if (dragHere > 0.04) {
+              const dmgDrag = n.mass * dragHere * 5.8 * uprightWeight;
+              n.fx -= n.vx * dmgDrag;
+              n.fz -= n.vz * dmgDrag;
+            }
+            const isFrontWheel = cornerIdx < 2;
+            const fwdSpdNow = n.vx * pose.fx + n.vz * pose.fz;
+            if (isFrontWheel && mech && Math.abs(mech.steeringPullRad) > 0.01 && Math.abs(fwdSpdNow) > 0.25) {
+              const pullSpeedFactor = clamp(Math.abs(fwdSpdNow) / 3.0, 0.25, 1.15);
+              const pullF = mech.steeringPullRad * 4_200 * pullSpeedFactor * uprightWeight;
+              n.fx += pose.rx * pullF;
+              n.fz += pose.rz * pullF;
+            }
+            // Cyclic bent-wheel wobble: damaged rim/hub oscillates laterally & vertically when rolling/driving post-crash!
+            const wobbleHere = mech ? mech.wheelWobble[cornerIdx] : 0;
+            if (wobbleHere > 0.015 && Math.abs(fwdSpdNow) > 0.75 && (canDriveWheels || impactAgePre > 0.45)) {
+              const wobPhase = this.simTime * (5.5 + Math.abs(fwdSpdNow) * 2.4) + cornerIdx * 1.57;
+              const wobSpeedScale = clamp(Math.abs(fwdSpdNow) / 6.0, 0.25, 1.25);
+              const wobLat = Math.sin(wobPhase) * wobbleHere * 11_500 * wobSpeedScale * uprightWeight;
+              const wobVert = Math.cos(wobPhase * 2.0) * wobbleHere * 2_400 * wobSpeedScale * uprightWeight;
+              n.fx += pose.rx * wobLat;
+              n.fz += pose.rz * wobLat;
+              n.fy += wobVert;
+            }
             if (canDriveWheels) {
-              const isFrontWheel = cornerIdx < 2;
               const isRearWheel = !isFrontWheel;
-              const fwdSpdNow = n.vx * pose.fx + n.vz * pose.fz;
+              const driveHealth = mech ? mech.drivetrainHealth : 1;
+              // Damaged engine misfire stutter below 72% drivetrain health until Repair
+              const misfireFactor =
+                driveHealth < 0.72
+                  ? 0.72 + 0.28 * Math.sin(this.simTime * 17.0 + Math.sin(this.simTime * 4.3) * 2.0)
+                  : 1.0;
+              const wheelTraction = 1 - dragHere * 0.65;
               if (isRearWheel && throttleVal > 0.05) {
-                const driveF = throttleVal * 5_600 * uprightWeight;
+                const driveF = throttleVal * 5_600 * driveHealth * misfireFactor * wheelTraction * uprightWeight;
                 n.fx += pose.fx * driveF;
                 n.fz += pose.fz * driveF;
               }
@@ -5424,14 +5423,15 @@ export class SoftBodyCarPhysics {
                   n.fx -= pose.fx * brakeF;
                   n.fz -= pose.fz * brakeF;
                 } else if (isRearWheel) {
-                  const revF = brakeVal * 3_200 * uprightWeight;
+                  const revF = brakeVal * 3_200 * driveHealth * misfireFactor * wheelTraction * uprightWeight;
                   n.fx -= pose.fx * revF;
                   n.fz -= pose.fz * revF;
                 }
               }
               if (isFrontWheel && Math.abs(steerVal) > 0.04) {
+                const steerAuth = mech ? mech.steeringHealth : 1;
                 const speedFactor = clamp(Math.abs(fwdSpdNow) / 3.5, 0.25, 1.0);
-                const steerF = steerVal * 1_650 * speedFactor * uprightWeight;
+                const steerF = steerVal * 1_650 * steerAuth * speedFactor * uprightWeight;
                 n.fx += pose.rx * steerF;
                 n.fz += pose.rz * steerF;
               }
@@ -5457,7 +5457,18 @@ export class SoftBodyCarPhysics {
 
         const isAxleZone = nIsAxle[i] === 1;
         const nearbyMissing = wheelMask !== 0 && this.hasNearbyMissingByCode(nNearCode[i], wheelMask);
-        const comp = n.ry - n.y;
+        let cornerSagOffset = 0;
+        if (mech && isAxleZone) {
+          const isFrontAx = n.iz <= 3;
+          const isLeftSide = n.ix >= 3;
+          const isRightSide = n.ix <= 1;
+          if (isFrontAx) {
+            cornerSagOffset = isLeftSide ? mech.cornerSagM[0] : isRightSide ? mech.cornerSagM[1] : 0.5 * (mech.cornerSagM[0] + mech.cornerSagM[1]);
+          } else {
+            cornerSagOffset = isLeftSide ? mech.cornerSagM[2] : isRightSide ? mech.cornerSagM[3] : 0.5 * (mech.cornerSagM[2] + mech.cornerSagM[3]);
+          }
+        }
+        const comp = n.ry - cornerSagOffset * 0.85 - n.y;
         if (comp > -0.025) {
           if (nearbyMissing) {
             n.fy += n.mass * (-gravity) * 0.18 * uprightWeight;
@@ -5717,6 +5728,9 @@ export class SoftBodyCarPhysics {
           if (jc.isFenderBend && isPoleImpact && np.iz === 1) {
             bx = -bx * 0.45;
             bz = -bz * 0.45;
+          } else if (jc.isFenderBend && isPoleImpact && np.iz === 2) {
+            // Subtle upward crown buckle behind the pole wrap so side profile reads clearly without blocking outer corner wrap
+            by += 0.24;
           }
 
           const restChordDir = jc.restSpan > 0.2 ? jc.restSpan : 0.2;
@@ -5726,6 +5740,10 @@ export class SoftBodyCarPhysics {
             const excess = Math.max(0, compRatio - 0.036);
             const ramp = clamp(excess / 0.11, 0, 1);
             targetDeflect *= ramp * ramp * (3 - 2 * ramp);
+            if (isPoleImpact) {
+              // Dramatic V-tent accordion hood peak above the fenders so pole wrap reads unmistakably from side profile
+              targetDeflect *= 1.26;
+            }
           }
 
           const midX = 0.5 * (na.x + nb.x);
@@ -5959,8 +5977,9 @@ export class SoftBodyCarPhysics {
     const upZ = pose.uz;
     const rTop = this.roofTopNodes;
     const rBot = this.roofBotNodes;
-    const minEnd = 0.34 - extremeT * 0.14;
-    const minMid = 0.46 - extremeT * 0.14;
+    const roofExtremeT = clamp((this.targetSpeedKmh - 140) / 100, 0, 1);
+    const minEnd = 0.34 - roofExtremeT * 0.15;
+    const minMid = 0.45 - roofExtremeT * 0.16;
     for (let k = 0; k < 12; k++) {
       const nTop = rTop[k];
       const nBot = rBot[k];
@@ -6021,7 +6040,7 @@ export class SoftBodyCarPhysics {
         (cornerIdx >= 0
           ? (wheelMask & (1 << cornerIdx)) !== 0
           : n.iy === 0 && this.isNodeMissingWheelByCode(nSupCode[i], wheelMask));
-      const groundY = this.cityMapMode ? sampleCityGroundHeight(n.x, n.z) : 0;
+      const groundY = this.lagoMapMode ? sampleLagoGroundHeight(n.x, n.z) : 0;
       const minY =
         groundY +
         (cornerIdx >= 0
@@ -6055,19 +6074,21 @@ export class SoftBodyCarPhysics {
         const isScrapingMetal = (cornerIdx < 0 && (n.iy >= 1 || uprightWeight < 0.55)) || missingWheelHere;
         if (isScrapingMetal) {
           const slideSpdSq = n.vx * n.vx + n.vz * n.vz;
-          const minScrape = missingWheelHere ? 1.8 : 2.2;
+          const minScrape = missingWheelHere ? 2.4 : 3.2;
           if (slideSpdSq > minScrape * minScrape) {
             const slideSpeed = Math.sqrt(slideSpdSq);
             n.abrasion = Math.min(1, n.abrasion + Math.min(0.012, slideSpeed * h * 0.14));
-            if (slideSpeed > (missingWheelHere ? 2.2 : 4.5)) {
+            const sparkThresh = missingWheelHere ? 2.5 : 3.4;
+            if (slideSpeed > sparkThresh) {
+              const excess = slideSpeed - sparkThresh;
               this.emitScrapeSpark(
                 n.x,
-                missingWheelHere ? 0.06 : 0.08,
+                groundY + (missingWheelHere ? 0.06 : 0.08),
                 n.z,
                 -n.vx * 0.3 + (n.rx >= 0 ? 1.2 : -1.2),
-                1.2 + Math.min(2.4, slideSpeed * 0.14),
+                0.85 + Math.min(2.6, excess * 0.16),
                 -n.vz * 0.3,
-                clamp(slideSpeed / 20, 0.35, 1.45)
+                clamp(excess / 16.0, 0.18, 1.45)
               );
             }
           }
@@ -6450,14 +6471,19 @@ export class SoftBodyCarPhysics {
       this.triggerBreakGroup('wheel_RR', wNodeRR.x, Math.max(BMW_DIMS.rearWheelRadius + 0.02, wNodeRR.y), wNodeRR.z, wNodeRR.vx * 0.5 - 1.25 * impScale, Math.max(0.3, wNodeRR.vy * 0.35 + 0.5 * impScale), wNodeRR.vz * 0.45 - 0.65, -4.6, -1.4, 1.5, intensity);
     }
 
-    // During an inward lateral strike (side-mdb, side-pole, c2c-tbone), the struck left-side doors
-    // are crushed INWARD and jammed against the B-pillar/sill rather than popped open or torn outward.
+    // During an inward lateral strike OR high-speed straight-on frontal/pole crash (135+ km/h),
+    // doors buckle & jam inside the crushed A/B-pillar frame instead of cleanly swinging open or shearing away.
     const struckDoorsPinnedInward = isLateralMode && !rolledOver && !this.chassisSplit.active;
-    if (!isAirborneRamp && !isLateralMode && !brokenGroups.has('door_L_latch') && impactAge > 0.07 && (doorSideDmgL > 0.18 || nAPillarL.damage > 0.22 || (rolledOver && doorSideDmgL > 0.14) || (impactType === 'offset40' && this.targetSpeedKmh >= 64) || impactType === 'small25')) {
+    const frontalDoorsJammed =
+      (impactType === 'full' || impactType === 'pole') &&
+      !rolledOver &&
+      !this.chassisSplit.active &&
+      this.targetSpeedKmh >= 135;
+    if (!isAirborneRamp && !isLateralMode && !frontalDoorsJammed && !brokenGroups.has('door_L_latch') && impactAge > 0.07 && (doorSideDmgL > 0.18 || nAPillarL.damage > 0.22 || (rolledOver && doorSideDmgL > 0.14) || (impactType === 'offset40' && this.targetSpeedKmh >= 64) || impactType === 'small25')) {
       this.triggerBreakGroup('door_L_latch', nMirrorL.x, nMirrorL.y, nMirrorL.z - 0.5, 0, 0, 0, 0, 0, 0, intensity);
       this.hingedPanels.doorL.angVel = 3.2 * Math.min(1.3, intensity);
     }
-    if (!isAirborneRamp && !brokenGroups.has('door_R_latch') && impactAge > 0.075 && (doorSideDmgR > 0.18 || nAPillarR.damage > 0.22 || (rolledOver && doorSideDmgR > 0.14))) {
+    if (!isAirborneRamp && !frontalDoorsJammed && !brokenGroups.has('door_R_latch') && impactAge > 0.075 && (doorSideDmgR > 0.18 || nAPillarR.damage > 0.22 || (rolledOver && doorSideDmgR > 0.14))) {
       this.triggerBreakGroup('door_R_latch', nMirrorR.x, nMirrorR.y, nMirrorR.z - 0.5, 0, 0, 0, 0, 0, 0, intensity);
       this.hingedPanels.doorR.angVel = 3.0 * Math.min(1.3, intensity);
     }
@@ -6466,12 +6492,12 @@ export class SoftBodyCarPhysics {
       this.hingedPanels.trunk.angVel = 4.2 * Math.min(1.4, intensity);
     }
 
-    const doorLShear = !struckDoorsPinnedInward && ((doorSideDmgL > 0.30 && nAPillarL.damage > 0.26) || doorSideDmgL > 0.42 || (impactType === 'pillars' && doorSideDmgL > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 140 && doorSideDmgL > 0.24));
+    const doorLShear = !struckDoorsPinnedInward && !frontalDoorsJammed && ((doorSideDmgL > 0.30 && nAPillarL.damage > 0.26) || doorSideDmgL > 0.42 || (impactType === 'pillars' && doorSideDmgL > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 140 && doorSideDmgL > 0.24));
     if (!isAirborneRamp && !brokenGroups.has('door_L_hinge') && impactAge > 0.16 && doorLShear) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('door_L_hinge', doorLNode.x, doorLNode.y, doorLNode.z, doorLNode.vx * 0.6 + 1.05 * impScale, Math.max(0.2, doorLNode.vy * 0.4 + 0.45 * impScale), doorLNode.vz * 0.55 - 0.45, 1.1, 1.7, -1.4, intensity);
     }
-    const doorRShear = (doorSideDmgR > 0.32 && nAPillarR.damage > 0.28) || doorSideDmgR > 0.44 || (impactType === 'pillars' && doorSideDmgR > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 170 && doorSideDmgR > 0.24);
+    const doorRShear = !frontalDoorsJammed && ((doorSideDmgR > 0.32 && nAPillarR.damage > 0.28) || doorSideDmgR > 0.44 || (impactType === 'pillars' && doorSideDmgR > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 170 && doorSideDmgR > 0.24));
     if (!isAirborneRamp && !brokenGroups.has('door_R_hinge') && impactAge > 0.19 && doorRShear) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('door_R_hinge', doorRNode.x, doorRNode.y, doorRNode.z, doorRNode.vx * 0.6 - 1.05 * impScale, Math.max(0.2, doorRNode.vy * 0.4 + 0.45 * impScale), doorRNode.vz * 0.55 - 0.45, -1.1, -1.7, 1.4, intensity);
@@ -6486,9 +6512,10 @@ export class SoftBodyCarPhysics {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('door_RR_hinge', doorRRNode.x, doorRRNode.y, doorRRNode.z, doorRRNode.vx * 0.6 - 1.0 * impScale, Math.max(0.2, doorRRNode.vy * 0.4 + 0.42 * impScale), doorRRNode.vz * 0.55 - 0.55, -1.0, -1.6, 1.3, intensity);
     }
-    if (!isAirborneRamp && !brokenGroups.has('trunk_hinge') && impactAge > 0.25 && (rearZoneDmg > 0.34 * dmgScale || (isRearDropRamp && rolledOver && this.maxRollDeg > 160 && rearZoneDmg > 0.18 * dmgScale))) {
+    if (!isAirborneRamp && !brokenGroups.has('trunk_hinge') && impactAge > 0.25 && (rearZoneDmg > 0.42 * dmgScale || (isRearDropRamp && rolledOver && this.maxRollDeg > 160 && rearZoneDmg > 0.18 * dmgScale))) {
       const impScale = Math.min(1.25, intensity);
-      this.triggerBreakGroup('trunk_hinge', nRearC.x, nRearC.y + 0.10, nRearC.z, nRearC.vx * 0.55 + 0.9, Math.max(0.35, nRearC.vy * 0.4 + 0.85 * impScale), nRearC.vz * 0.5 - 0.9, 1.8, -1.5, 1.2, intensity);
+      const latSign = this.cabinYawRad >= 0 ? 1 : -1;
+      this.triggerBreakGroup('trunk_hinge', nRearC.x, nRearC.y + 0.14, nRearC.z - 0.12, nRearC.vx * 0.35 + latSign * 0.75, Math.max(1.15, nRearC.vy * 0.35 + 1.45 * impScale), nRearC.vz * 0.35 - 1.35, 3.4, -1.8 * latSign, 1.5 * latSign, intensity);
     }
 
     this.stepChassisSplit(evalDt, impactAge, impactType, isAirborneRamp);
@@ -6511,8 +6538,8 @@ export class SoftBodyCarPhysics {
     if (!isAirborneRamp && !this.glassBroken.doorGlassR && impactAge > 0.058 && (doorSideDmgR > 0.28 || nAPillarR.damage > 0.26 || (rolledOver && this.maxRollDeg > 135) || brokenGroups.has('door_R_hinge'))) {
       this.shatterGlassPane('doorGlassR', doorRNode.x - 0.12, doorRNode.y + 0.22, doorRNode.z, doorRNode.vx * 0.35 - 2.8, 2.2, doorRNode.vz * 0.35, intensity);
     }
-    if (!isAirborneRamp && !this.glassBroken.rearGlass && impactAge > 0.075 && (nRearRoof.damage > 0.28 || (rolledOver && this.maxRollDeg > 150) || nRearC.damage > 0.45)) {
-      this.shatterGlassPane('rearGlass', nRearRoof.x, nRearRoof.y - 0.08, nRearRoof.z - 0.25, nRearRoof.vx * 0.35, 2.1, nRearRoof.vz * 0.35 - 2.4, intensity);
+    if (!isAirborneRamp && !this.glassBroken.rearGlass && impactAge > 0.075 && (nRearRoof.damage > 0.22 || (rolledOver && this.maxRollDeg > 145) || nRearC.damage > 0.36 || (this.targetSpeedKmh >= 145 && nRoofC.damage > 0.12))) {
+      this.shatterGlassPane('rearGlass', nRearRoof.x, nRearRoof.y - 0.08, nRearRoof.z - 0.25, nRearRoof.vx * 0.35, 1.45, nRearRoof.vz * 0.35 - 1.9, intensity);
     }
 
     const radNode = this.radNode;
@@ -6626,7 +6653,7 @@ export class SoftBodyCarPhysics {
     }
 
     this.simTime += h;
-    const isOpenWorldMap = this.cityMapMode || this.highwayMapMode;
+    const isOpenWorldMap = this.lagoMapMode || this.highwayMapMode;
     const isBarrierScenario =
       !isOpenWorldMap &&
       (impactType === 'full' ||
@@ -7682,9 +7709,15 @@ export class SoftBodyCarPhysics {
     const extraCamber = suspCollapseExtra;
     const extraToe = suspCollapseExtra * 1.15;
 
+    const mechDmg = this.impactStartTime >= 0 ? this.getMechanicalDamageState() : null;
+    const wobbleAmp = mechDmg ? mechDmg.wheelWobble[cornerIdx] : 0;
+    const wobblePhase = this.simTime * (3.5 + Math.abs(this.carForwardSpeedMs) * 2.4) + cornerIdx * 1.7;
+    const wobbleCamber = wobbleAmp > 0.004 ? Math.sin(wobblePhase) * wobbleAmp : 0;
+    const wobbleToe = wobbleAmp > 0.004 ? Math.cos(wobblePhase) * wobbleAmp * 0.85 : 0;
+
     const activeSteer =
       isFront && (this.phase === 'driving' || (this.phase === 'impact' && brokenArms === 0))
-        ? this.driveSteerRad
+        ? this.driveSteerRad + (mechDmg ? mechDmg.steeringPullRad : 0)
         : 0;
     const tuningCamberRad = -side * ((this.suspensionTuning.camberDeg * Math.PI) / 180);
     const camberRad =
@@ -7692,15 +7725,15 @@ export class SoftBodyCarPhysics {
         ? tuningCamberRad - side * this.driveRoll * 0.45
         : this.impactStartTime < 0
           ? tuningCamberRad
-          : tuningCamberRad + side * clamp(realStrutDeflect * 0.55 + extraCamber, -0.78, 0.78);
+          : tuningCamberRad + side * clamp(realStrutDeflect * 0.55 + extraCamber, -0.78, 0.78) + wobbleCamber;
     const toeRad =
       this.phase === 'driving'
         ? activeSteer
         : this.impactStartTime < 0
           ? activeSteer
           : isFront
-            ? clamp(side * clamp(extraToe, -0.78, 0.78) + activeSteer, -0.85, 0.85)
-            : side * clamp(suspCollapseExtra * 0.7, -0.52, 0.52);
+            ? clamp(side * clamp(extraToe, -0.78, 0.78) + activeSteer + wobbleToe, -0.85, 0.85)
+            : side * clamp(suspCollapseExtra * 0.7, -0.52, 0.52) + wobbleToe * 0.7;
 
     const trackAddM = this.suspensionTuning.trackWidthCm / 100;
     const bx = (baseX ?? side * (isFront ? BMW_DIMS.frontTrackHalf : BMW_DIMS.rearTrackHalf)) + side * trackAddM;
@@ -7769,6 +7802,133 @@ export class SoftBodyCarPhysics {
       detached,
       suspensionHealth,
       brokenArms,
+    };
+  }
+
+  /**
+   * Computes persistent post-crash mechanical faults purely from live JBeam suspension, tie-rod,
+   * engine-bay, and cabin-frame deformation (automatically resets to 100% healthy on Repair!).
+   */
+  public getMechanicalDamageState(): MechanicalDamageState {
+    if (this.impactStartTime < 0) {
+      return {
+        steeringPullRad: 0,
+        cornerSagM: [0, 0, 0, 0],
+        wheelDrag: [0, 0, 0, 0],
+        wheelWobble: [0, 0, 0, 0],
+        drivetrainHealth: 1,
+        steeringHealth: 1,
+        doorJammedL: false,
+        doorJammedR: false,
+      };
+    }
+
+    const wheelKeys: [BreakGroupId, BreakGroupId, BreakGroupId, BreakGroupId] = [
+      'wheel_FL',
+      'wheel_FR',
+      'wheel_RL',
+      'wheel_RR',
+    ];
+    const cornerSagM: [number, number, number, number] = [0, 0, 0, 0];
+    const wheelDrag: [number, number, number, number] = [0, 0, 0, 0];
+    const wheelWobble: [number, number, number, number] = [0, 0, 0, 0];
+    let tieRodDefL = 0;
+    let tieRodDefR = 0;
+    let rearDriveLoss = 0;
+    let frontSteerLoss = 0;
+
+    for (let c = 0; c < 4; c++) {
+      const detached = this.brokenGroups.has(wheelKeys[c]);
+      const wNode = this.nodes[this.wheelHubNodeIds[c]];
+      let brokenArms = 0;
+      let sumPlastic = 0;
+      let strutPlastic = 0;
+      let tieRodPlastic = 0;
+      let halfshaftLoss = 0;
+      for (const bi of this.suspBeamIndices[c]) {
+        const sb = this.beams[bi];
+        if (!sb) continue;
+        if (sb.broken) {
+          brokenArms++;
+          if (sb.role === 'suspTieRod') tieRodPlastic += 0.35;
+          if (sb.role === 'suspStrut') strutPlastic += 0.25;
+          if (sb.role === 'suspHalfshaft') halfshaftLoss += 0.45;
+        } else if (sb.plasticDeform > 0.015) {
+          sumPlastic += sb.plasticDeform;
+          if (sb.role === 'suspTieRod') tieRodPlastic += sb.plasticDeform;
+          if (sb.role === 'suspStrut') strutPlastic += sb.plasticDeform;
+          if (sb.role === 'suspHalfshaft') halfshaftLoss += sb.plasticDeform * 0.8;
+        }
+      }
+
+      const cornerDmg = wNode ? wNode.damage : 0;
+      if (detached) {
+        cornerSagM[c] = 0.135;
+        wheelDrag[c] = 0.90;
+        wheelWobble[c] = 0;
+      } else {
+        cornerSagM[c] = clamp(strutPlastic * 0.48 + brokenArms * 0.042 + cornerDmg * 0.055, 0, 0.125);
+        wheelDrag[c] = clamp(brokenArms * 0.24 + sumPlastic * 0.62 + cornerDmg * 0.36, 0, 0.84);
+        wheelWobble[c] = clamp(
+          brokenArms * 0.055 + sumPlastic * 0.20 + (cornerDmg > 0.20 ? (cornerDmg - 0.20) * 0.16 : 0),
+          0,
+          0.18
+        );
+      }
+
+      if (c === 0) {
+        tieRodDefL = tieRodPlastic + (detached ? 0.30 : cornerDmg * 0.24);
+        frontSteerLoss += detached ? 0.42 : clamp(tieRodPlastic * 0.85 + brokenArms * 0.14, 0, 0.38);
+      } else if (c === 1) {
+        tieRodDefR = tieRodPlastic + (detached ? 0.30 : cornerDmg * 0.24);
+        frontSteerLoss += detached ? 0.42 : clamp(tieRodPlastic * 0.85 + brokenArms * 0.14, 0, 0.38);
+      } else {
+        rearDriveLoss += detached ? 0.48 : clamp(halfshaftLoss * 0.75 + brokenArms * 0.15, 0, 0.42);
+      }
+    }
+
+    // Steering pull: positive = pulls left (+X), negative = pulls right (-X)
+    const frontRailAsym = this.getNode(0, 1, 3).damage - this.getNode(0, 1, 1).damage;
+    const steeringPullRad = clamp(
+      (wheelDrag[0] - wheelDrag[1]) * 0.28 +
+        (tieRodDefL - tieRodDefR) * 0.36 +
+        frontRailAsym * 0.10,
+      -0.34,
+      0.34
+    );
+
+    const engBlockDmg = Math.max(
+      this.radNode.damage * 0.45,
+      this.engBlock22.damage,
+      this.engBlock23.damage,
+      this.engBlock21.damage
+    );
+    const engineLoss = this.engineFireIntensity > 0.35 ? 1.0 : clamp((engBlockDmg - 0.18) * 0.85, 0, 0.78);
+    const drivetrainHealth = clamp(1 - Math.max(engineLoss, rearDriveLoss) - Math.min(engineLoss, rearDriveLoss) * 0.35, 0, 1);
+    const steeringHealth = clamp(1 - frontSteerLoss, 0.18, 1);
+
+    const doorJammedL =
+      !this.brokenGroups.has('door_L_hinge') &&
+      (this.nAPillarL.damage > 0.16 ||
+        this.doorLNode.damage > 0.20 ||
+        this.nFireC.damage > 0.30 ||
+        this.nRoofC.damage > 0.22);
+    const doorJammedR =
+      !this.brokenGroups.has('door_R_hinge') &&
+      (this.nAPillarR.damage > 0.16 ||
+        this.doorRNode.damage > 0.20 ||
+        this.nFireC.damage > 0.30 ||
+        this.nRoofC.damage > 0.22);
+
+    return {
+      steeringPullRad,
+      cornerSagM,
+      wheelDrag,
+      wheelWobble,
+      drivetrainHealth,
+      steeringHealth,
+      doorJammedL,
+      doorJammedR,
     };
   }
 
@@ -8001,11 +8161,11 @@ export class SoftBodyCarPhysics {
         ? ((this.impactEndTime >= 0 ? this.impactEndTime : this.simTime) - this.impactStartTime) * 1000
         : 0;
 
-    // Measure true 3D roof crush across A/B-pillar left/center/right roof rails along cabin local up vector
+    // Measure true 3D roof crush across windshield header / A-pillar & B/C-pillar roof rails along cabin local up vector
     const pose = this.livePose;
     let roofCrushCm = 0;
     if (hasImpacted) {
-      for (const riz of [5, 6] as const) {
+      for (const riz of [4, 5, 6] as const) {
         for (const rix of [1, 2, 3] as const) {
           const rn = this.getNode(2, riz, rix);
           const fn = this.getNode(0, riz, rix);
@@ -8048,6 +8208,10 @@ export class SoftBodyCarPhysics {
       (this.glassBroken.rearGlass ? 1 : 0);
 
     const rollFlips = Math.floor((this.cumulativeRollRad * 180) / Math.PI / 360);
+
+    const mech = this.getMechanicalDamageState();
+    const maxCornerSagCm =
+      Math.max(mech.cornerSagM[0], mech.cornerSagM[1], mech.cornerSagM[2], mech.cornerSagM[3]) * 100;
 
     return {
       phase: this.phase,
@@ -8113,6 +8277,14 @@ export class SoftBodyCarPhysics {
       handbrake: this.drivingControls.handbrake,
       absActive: this.phase === 'driving' && this.driveAbsActive,
       tcsActive: this.phase === 'driving' && this.driveTcsActive,
+      worldX: this.cabinCenterX,
+      worldZ: this.cabinCenterZ,
+      worldYaw: this.cabinYawRad,
+      steeringPullDeg: (mech.steeringPullRad * 180) / Math.PI,
+      drivetrainHealth: mech.drivetrainHealth,
+      maxCornerSagCm,
+      doorJammedL: mech.doorJammedL,
+      doorJammedR: mech.doorJammedR,
     };
   }
 }

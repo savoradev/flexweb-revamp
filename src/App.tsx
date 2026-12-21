@@ -18,10 +18,15 @@ import { BMWSceneController, SpawnedVehicleInfo } from './scene/BMWSceneControll
 import { AirportCameraMode, AirportSceneController } from './scene/AirportSceneController';
 import { A320_SPEC, FlapSetting, FlightControls, FlightTelemetry } from './scene/flightPhysics';
 import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
+import {
+  buildMapSwitchShowroomState,
+  buildRepairShowroomState,
+  buildVehicleSwitchShowroomState,
+} from './scene/vehicleStateRules';
 import { ShowroomHUD } from './components/ShowroomHUD';
 import { AirportHUD } from './components/AirportHUD';
 
-type ActiveMapId = 'grid' | 'city' | 'highway' | 'airport';
+type ActiveMapId = 'grid' | 'lago' | 'highway' | 'airport';
 
 const INITIAL_FLIGHT_TELEMETRY: FlightTelemetry = {
   airspeedKt: 0,
@@ -127,6 +132,14 @@ const INITIAL_TELEMETRY: CrashTelemetry = {
   handbrake: false,
   absActive: false,
   tcsActive: false,
+  worldX: 0,
+  worldZ: 0,
+  worldYaw: 0,
+  steeringPullDeg: 0,
+  drivetrainHealth: 1,
+  maxCornerSagCm: 0,
+  doorJammedL: false,
+  doorJammedR: false,
 };
 
 const PREFS_STORAGE_KEY = 'flexweb-crash-prefs-v1';
@@ -146,12 +159,27 @@ interface SavedPrefs {
   trafficEnabled?: boolean;
 }
 
+const VALID_MAPS = new Set<ActiveMapId>(['grid', 'lago', 'highway', 'airport']);
+const VALID_WEATHERS = new Set<WeatherId>(['clear', 'rain']);
+
 function loadSavedPrefs(): SavedPrefs {
   try {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as SavedPrefs;
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object') {
+      if (parsed.activeMap === 'city') {
+        parsed.activeMap = 'lago';
+      }
+      if (typeof parsed.activeMap === 'string' && !VALID_MAPS.has(parsed.activeMap as ActiveMapId)) {
+        delete parsed.activeMap;
+      }
+      if (typeof parsed.weather === 'string' && !VALID_WEATHERS.has(parsed.weather as WeatherId)) {
+        delete parsed.weather;
+      }
+      return parsed as SavedPrefs;
+    }
+    return {};
   } catch {
     return {};
   }
@@ -213,6 +241,32 @@ export default function App() {
     handbrake: false,
   });
 
+  // Always hold the live user configuration in a ref so map switches initialize from the
+  // current state (e.g. selected paint color) rather than stale initial mount defaults.
+  const latestConfigRef = useRef({
+    state,
+    impactType,
+    slowMo,
+    autoSlowMo,
+    audioMuted,
+    graphicsQuality,
+    resolutionScale,
+    weather,
+    trafficEnabled,
+  });
+  latestConfigRef.current = {
+    state,
+    impactType,
+    slowMo,
+    autoSlowMo,
+    audioMuted,
+    graphicsQuality,
+    resolutionScale,
+    weather,
+    trafficEnabled,
+  };
+  const lastActiveVehicleKeyRef = useRef<string>('');
+
   // Persist user settings in localStorage so refreshing never loses setup
   useEffect(() => {
     try {
@@ -263,10 +317,11 @@ export default function App() {
     trafficEnabled,
   ]);
 
-  // Mount ONLY the active 3D controller (Grid Map OR Airport) — zero double WebGL contexts!
+  // Mount ONLY the active 3D controller (Grid Map OR Lago/Highway OR Airport) — zero double WebGL contexts!
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
+    const cfg = latestConfigRef.current;
 
     if (activeMap === 'airport') {
       setFlightError(null);
@@ -274,10 +329,10 @@ export default function App() {
       setFlightLoadingPct(0);
       const airportCtrl = new AirportSceneController({
         container: mount,
-        studio: state.studio,
-        graphicsQuality,
-        resolutionScale,
-        muted: audioMuted,
+        studio: cfg.state.studio,
+        graphicsQuality: cfg.graphicsQuality,
+        resolutionScale: cfg.resolutionScale,
+        muted: cfg.audioMuted,
         onTelemetry: (t) => setFlightTelemetry(t),
         onLoading: (loading, pct) => {
           setFlightLoading(loading);
@@ -293,10 +348,18 @@ export default function App() {
       };
     }
 
+    const mountState = buildMapSwitchShowroomState(cfg.state);
+    lastActiveVehicleKeyRef.current = '';
+    setState((prev) =>
+      !prev.doorsOpen && !prev.wheelSpin && prev.steerDeg === 0
+        ? prev
+        : buildMapSwitchShowroomState(prev)
+    );
+
     try {
       const controller = new BMWSceneController(
         mount,
-        initialShowroomState,
+        mountState,
         (msg) => setWebglError(msg),
         (t) => setTelemetry(t),
         (loading) => setModelLoading(loading),
@@ -304,46 +367,48 @@ export default function App() {
           setVehicles(list);
           const active = list.find((v) => v.isActive);
           if (active) {
-            setState((prev) =>
-              prev.carModel === active.modelId &&
-              prev.paint === active.paintId &&
-              prev.caliper === active.caliperId
-                ? prev
-                : {
-                    ...prev,
-                    carModel: active.modelId,
-                    paint: active.paintId,
-                    caliper: active.caliperId,
-                  }
-            );
+            const activeKey = `${active.id}:${active.modelId}`;
+            const switchedVehicle =
+              lastActiveVehicleKeyRef.current !== '' &&
+              lastActiveVehicleKeyRef.current !== activeKey;
+            lastActiveVehicleKeyRef.current = activeKey;
+            setState((prev) => {
+              const needsModelSync = prev.carModel !== active.modelId;
+              const needsDoorReset =
+                switchedVehicle && (prev.doorsOpen || prev.wheelSpin || prev.steerDeg !== 0);
+              if (!needsModelSync && !needsDoorReset) return prev;
+              return switchedVehicle
+                ? buildVehicleSwitchShowroomState(prev, active.modelId)
+                : { ...prev, carModel: active.modelId };
+            });
           }
         },
         undefined,
-        activeMap === 'city' ? 'city' : activeMap === 'highway' ? 'highway' : 'grid'
+        activeMap === 'lago' ? 'lago' : activeMap === 'highway' ? 'highway' : 'grid'
       );
       controllerRef.current = controller;
-      if (!trafficEnabled) {
+      if (!cfg.trafficEnabled) {
         controller.setTrafficEnabled(false);
       }
-      if (saved.impactType && saved.impactType !== 'full') {
-        controller.setImpactType(saved.impactType);
+      if (cfg.impactType && cfg.impactType !== 'full') {
+        controller.setImpactType(cfg.impactType);
       }
-      if (saved.slowMo && saved.slowMo !== 1) {
-        controller.setSlowMo(saved.slowMo);
+      if (cfg.slowMo && cfg.slowMo !== 1) {
+        controller.setSlowMo(cfg.slowMo);
       }
-      if (saved.autoSlowMo) {
+      if (cfg.autoSlowMo) {
         controller.setAutoSlowMo(true);
       }
-      if (saved.audioMuted) {
+      if (cfg.audioMuted) {
         controller.setAudioMuted(true);
       }
-      if (saved.graphicsQuality && saved.graphicsQuality !== 'auto') {
-        controller.setGraphicsQuality(saved.graphicsQuality);
+      if (cfg.graphicsQuality && cfg.graphicsQuality !== 'auto') {
+        controller.setGraphicsQuality(cfg.graphicsQuality);
       }
-      if (saved.resolutionScale && saved.resolutionScale !== 'auto') {
-        controller.setResolutionScale(saved.resolutionScale);
+      if (cfg.resolutionScale && cfg.resolutionScale !== 'auto') {
+        controller.setResolutionScale(cfg.resolutionScale);
       }
-      if (weather === 'rain') {
+      if (cfg.weather === 'rain') {
         controller.setWeather('rain');
       }
     } catch (err) {
@@ -399,20 +464,16 @@ export default function App() {
 
   const handleResetCrash = useCallback(() => {
     controllerRef.current?.resetCrash();
-    setState((prev) => ({
-      ...prev,
-      camera:
-        prev.camera === 'chase' || prev.camera === 'wall-side' || prev.camera === 'wall-34'
-          ? 'chase'
-          : prev.camera,
-    }));
+    setState((prev) => buildRepairShowroomState(prev));
   }, []);
 
   const handleSpawnVehicle = useCallback((modelId: CarModelId) => {
+    setState((prev) => buildVehicleSwitchShowroomState(prev, modelId));
     void controllerRef.current?.spawnVehicle(modelId);
   }, []);
 
   const handleSelectVehicle = useCallback((id: string) => {
+    setState((prev) => buildVehicleSwitchShowroomState(prev));
     controllerRef.current?.selectVehicle(id);
   }, []);
 
@@ -486,16 +547,22 @@ export default function App() {
       webkitRequestFullscreen?: () => Promise<void> | void;
     };
     try {
+      let result: Promise<void> | void | undefined;
       if (document.fullscreenElement || doc.webkitFullscreenElement) {
         if (document.exitFullscreen) {
-          void document.exitFullscreen();
+          result = document.exitFullscreen();
         } else if (doc.webkitExitFullscreen) {
-          void doc.webkitExitFullscreen();
+          result = doc.webkitExitFullscreen();
         }
       } else if (root.requestFullscreen) {
-        void root.requestFullscreen();
+        result = root.requestFullscreen();
       } else if (root.webkitRequestFullscreen) {
-        void root.webkitRequestFullscreen();
+        result = root.webkitRequestFullscreen();
+      }
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        void (result as Promise<void>).catch(() => {
+          // Fullscreen may be disallowed in sandboxed iframes or without user gesture
+        });
       }
     } catch {
       // Ignore if fullscreen is blocked by browser policy
@@ -605,24 +672,23 @@ export default function App() {
       if (k === 'h') {
         setDockOpen((prev) => !prev);
       } else if (k === 'o') {
-        setState((prev) => {
-          const next = { ...prev, doorsOpen: !prev.doorsOpen };
-          controllerRef.current?.updateState(next);
-          return next;
-        });
+        const next = { ...latestConfigRef.current.state, doorsOpen: !latestConfigRef.current.state.doorsOpen };
+        latestConfigRef.current.state = next;
+        setState(next);
+        controllerRef.current?.updateState(next);
       } else if (k === 'r') {
         pressedKeysRef.current.clear();
         handleResetCrash();
       } else if (k === 'b') {
         handleToggleJBeam();
       } else if (k === 'c') {
-        setState((prev) => {
-          const idx = camCycle.indexOf(prev.camera);
-          const nextCam = camCycle[(idx + 1) % camCycle.length];
-          const next = { ...prev, camera: nextCam };
-          controllerRef.current?.updateState(next, nextCam);
-          return next;
-        });
+        const prev = latestConfigRef.current.state;
+        const idx = camCycle.indexOf(prev.camera);
+        const nextCam = camCycle[(idx + 1) % camCycle.length];
+        const next = { ...prev, camera: nextCam };
+        latestConfigRef.current.state = next;
+        setState(next);
+        controllerRef.current?.updateState(next, nextCam);
       } else if (k === 't') {
         setSlowMo((prev) => {
           const idx = slowMoCycle.indexOf(prev);
@@ -631,19 +697,18 @@ export default function App() {
           return nextScale;
         });
       } else if (k === 'f') {
-        setState((prev) => {
-          const next = { ...prev, hazardsOn: !prev.hazardsOn };
-          controllerRef.current?.updateState(next);
-          return next;
-        });
+        const next = { ...latestConfigRef.current.state, hazardsOn: !latestConfigRef.current.state.hazardsOn };
+        latestConfigRef.current.state = next;
+        setState(next);
+        controllerRef.current?.updateState(next);
       } else if (k === 'l') {
-        setState((prev) => {
-          const idx = lightCycle.indexOf(prev.lightMode);
-          const nextMode = lightCycle[(idx + 1) % lightCycle.length];
-          const next = { ...prev, lightMode: nextMode };
-          controllerRef.current?.updateState(next);
-          return next;
-        });
+        const prev = latestConfigRef.current.state;
+        const idx = lightCycle.indexOf(prev.lightMode);
+        const nextMode = lightCycle[(idx + 1) % lightCycle.length];
+        const next = { ...prev, lightMode: nextMode };
+        latestConfigRef.current.state = next;
+        setState(next);
+        controllerRef.current?.updateState(next);
       } else if (k === 'm') {
         handleToggleAudioMuted();
       } else if (k === 'u') {
@@ -693,17 +758,17 @@ export default function App() {
 
   const applyUpdate = useCallback(
     (updater: (prev: ShowroomState) => ShowroomState, cameraTrigger?: CameraPresetId) => {
-      setState((prev) => {
-        const next = updater(prev);
-        controllerRef.current?.updateState(next, cameraTrigger);
-        return next;
-      });
+      const next = updater(latestConfigRef.current.state);
+      latestConfigRef.current.state = next;
+      setState(next);
+      controllerRef.current?.updateState(next, cameraTrigger);
     },
     []
   );
 
   const handleCarModel = useCallback(
-    (carModel: CarModelId) => applyUpdate((p) => ({ ...p, carModel })),
+    (carModel: CarModelId) =>
+      applyUpdate((p) => buildVehicleSwitchShowroomState(p, carModel)),
     [applyUpdate]
   );
 
@@ -798,7 +863,7 @@ export default function App() {
           isFullscreen={isFullscreen}
           cameraMode={airportCamMode}
           onSwitchToGridMap={() => setActiveMap('grid')}
-          onSwitchToCityMap={() => setActiveMap('city')}
+          onSwitchToLagoMap={() => setActiveMap('lago')}
           onSwitchToHighwayMap={() => setActiveMap('highway')}
           onChangeStudio={handleStudio}
           onToggleMuted={handleToggleAudioMuted}

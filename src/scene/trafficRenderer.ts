@@ -562,7 +562,7 @@ export class TrafficCarRenderer {
       }
 
       // Position & realistic kinematic chassis roll/pitch
-      vis.root.position.set(a.x, 0, a.z);
+      vis.root.position.set(a.x, a.y, a.z);
       vis.root.rotation.y = a.yaw;
       vis.bodyTiltGroup.rotation.x = a.pitchRad;
       vis.bodyTiltGroup.rotation.z = a.rollRad;

@@ -30,8 +30,8 @@ import {
   buildAutomotiveStudio,
   createAutomotiveStudioEnvironment,
 } from './buildStudio';
-import { buildCityMap } from './buildCity';
-import { CITY_SPEC } from './cityLayout';
+import { buildLagoMap } from './buildLago';
+import { LAGO_SPEC, sampleLagoGroundHeight } from './lagoLayout';
 import { buildHighwayMap } from './buildHighway';
 import { HIGHWAY_SPEC } from './highwayLayout';
 import { ExternalObstacle, SmartTrafficManager } from './trafficAI';
@@ -61,6 +61,13 @@ import {
   RigidAnchorSystem,
 } from './meshDeformer';
 import { AdaptedCarRig, loadAdaptedGltfBMW } from './loadGltfCar';
+import { computeArchSafeWheelPose } from './wheelFitment';
+import {
+  applyGroundCoulombFriction,
+  CarHullObb,
+  resolveCarHullPushOut,
+  resolvePoleCylinderBounce,
+} from './debrisGrounding';
 
 const _targetCamPos = new THREE.Vector3();
 const _targetLookAt = new THREE.Vector3();
@@ -117,9 +124,29 @@ declare global {
       getDeformationStats: () => DeformationStats;
       getPerfStats: () => PerfStats;
       getTrafficCount: () => number;
-      getMapMode: () => 'grid' | 'city' | 'highway';
+      getMapMode: () => 'grid' | 'lago' | 'highway';
       getPlayerPos: () => { x: number; z: number };
       setTrafficEnabled: (enabled: boolean) => void;
+      getVehicleStateSnapshot: () => {
+        carModel: CarModelId;
+        paintId: PaintId;
+        paintHex: string;
+        materialPaintHex: string;
+        doorsOpen: boolean;
+        doorAngleRad: number;
+        detachedMeshCount: number;
+        detachedAnchorCount: number;
+        detachedWheelCount: number;
+        activeDebrisCount: number;
+        gpuSkinActive: boolean;
+      };
+      getDebrisGroundReport: () => {
+        detachedParts: Array<{ group: string; minY: number; active: boolean }>;
+        detachedAnchorMinYs: number[];
+        detachedWheelMinYs: number[];
+        shards: { activeShards: number; unsettledShards: number; maxShardY: number; minShardY: number };
+      };
+      setSteerDeg: (deg: number) => void;
     };
   }
 }
@@ -155,14 +182,6 @@ interface FleetVehicle {
   autoHazards: boolean;
   suspension: SuspensionTuning;
 }
-
-const SPAWN_PAINT_CYCLE: readonly PaintId[] = [
-  'toronto-red',
-  'frozen-blue',
-  'fire-orange',
-  'alpine-white',
-  'isle-of-man',
-];
 
 export class BMWSceneController {
   private container: HTMLElement;
@@ -206,6 +225,18 @@ export class BMWSceneController {
   private crashEffects: CrashEffectsSystem;
   private crashAudio: CrashAudioEngine;
   private lastShakeOffset = new THREE.Vector3();
+  private readonly wheelShadowScratch: Array<{
+    x: number;
+    z: number;
+    yaw: number;
+    radius: number;
+    grounded: boolean;
+  }> = [
+    { x: 0, z: 0, yaw: 0, radius: 0.34, grounded: true },
+    { x: 0, z: 0, yaw: 0, radius: 0.34, grounded: true },
+    { x: 0, z: 0, yaw: 0, radius: 0.34, grounded: true },
+    { x: 0, z: 0, yaw: 0, radius: 0.34, grounded: true },
+  ];
 
   // Real physical vehicle lighting rig (dual headlight beams + vivid crimson taillight spill + lens coronas)
   private vehicleLightGroup: THREE.Group;
@@ -274,7 +305,7 @@ export class BMWSceneController {
   private onContextLostHandler: (e: Event) => void;
   private onContextRestoredHandler: () => void;
 
-  private readonly mapMode: 'grid' | 'city' | 'highway';
+  private readonly mapMode: 'grid' | 'lago' | 'highway';
   private readonly rainSystem: GpuRainSystem;
   private trafficManager: SmartTrafficManager | null = null;
   private trafficRenderer: TrafficCarRenderer | null = null;
@@ -293,7 +324,7 @@ export class BMWSceneController {
     onModelLoading?: (loading: boolean) => void,
     onVehiclesChange?: (vehicles: SpawnedVehicleInfo[]) => void,
     onSuspensionChange?: (tuning: SuspensionTuning) => void,
-    mapMode: 'grid' | 'city' | 'highway' = 'grid'
+    mapMode: 'grid' | 'lago' | 'highway' = 'grid'
   ) {
     this.mapMode = mapMode;
     this.container = container;
@@ -399,8 +430,8 @@ export class BMWSceneController {
     this.materials = createCarMaterials(this.textures);
     this.opponentMaterials = createCarMaterials(this.textures);
     this.studio =
-      this.mapMode === 'city'
-        ? buildCityMap(
+      this.mapMode === 'lago'
+        ? buildLagoMap(
             this.scene,
             this.textures,
             this.isSoftwareGl,
@@ -425,12 +456,24 @@ export class BMWSceneController {
 
     // Build Soft-Body Physics (primary vehicle + 2nd vehicle for Car-to-Car crashes!)
     this.physics = new SoftBodyCarPhysics();
-    if (this.mapMode === 'city') {
-      this.physics.setCityMapMode(true);
+    if (this.mapMode === 'lago') {
+      this.physics.setLagoMapMode(true);
       this.physics.startFreeDrive();
       this.state.camera = 'chase';
-      this.camera.position.set(CITY_SPEC.spawnX, 2.25, CITY_SPEC.spawnZ - 6.4);
-      this.controls.target.set(CITY_SPEC.spawnX, 0.95, CITY_SPEC.spawnZ + 3.5);
+      const fwdX = Math.sin(LAGO_SPEC.spawnYaw);
+      const fwdZ = Math.cos(LAGO_SPEC.spawnYaw);
+      this.chaseDirX = fwdX;
+      this.chaseDirZ = fwdZ;
+      this.camera.position.set(
+        LAGO_SPEC.spawnX - fwdX * 6.5,
+        LAGO_SPEC.spawnY + 2.25,
+        LAGO_SPEC.spawnZ - fwdZ * 6.5
+      );
+      this.controls.target.set(
+        LAGO_SPEC.spawnX + fwdX * 4.5,
+        LAGO_SPEC.spawnY + 0.95,
+        LAGO_SPEC.spawnZ + fwdZ * 4.5
+      );
       this.controls.update();
     } else if (this.mapMode === 'highway') {
       this.physics.setHighwayMapMode(true);
@@ -443,12 +486,12 @@ export class BMWSceneController {
       this.physics.enableWorldObstacles = true;
     }
 
-    // Ultra-smart real-model AI traffic on both City and Endless Highway!
-    if (this.mapMode === 'city' || this.mapMode === 'highway') {
+    // Ultra-smart real-model AI traffic on both Lago di Sera and Endless Highway!
+    if (this.mapMode === 'lago' || this.mapMode === 'highway') {
       const count =
         this.mapMode === 'highway'
           ? this.isSoftwareGl ? 9 : 12
-          : this.isSoftwareGl ? 6 : 8;
+          : this.isSoftwareGl ? 7 : 10;
       this.trafficManager = new SmartTrafficManager(this.mapMode, count);
       this.trafficRenderer = new TrafficCarRenderer(this.scene, this.textures.contactShadow);
       this.trafficRenderer.setNightMode(initialState.studio !== 'daylight');
@@ -695,6 +738,47 @@ export class BMWSceneController {
       getMapMode: () => this.mapMode,
       getPlayerPos: () => ({ x: this.physics.cabinCenterX, z: this.physics.cabinCenterZ }),
       setTrafficEnabled: (enabled) => this.setTrafficEnabled(enabled),
+      getVehicleStateSnapshot: () => {
+        const detachedWheelCount = this.activeEntry
+          ? this.activeEntry.rig.wheels.filter((w) => w.detached).length
+          : 0;
+        return {
+          carModel: this.activeModelId,
+          paintId: this.state.paint,
+          paintHex: getPaintFinish(this.state.paint).hex.toLowerCase(),
+          materialPaintHex: `#${this.materials.paint.color.getHexString().toLowerCase()}`,
+          doorsOpen: this.state.doorsOpen,
+          doorAngleRad: this.currentDoorAngle,
+          detachedMeshCount: this.activeEntry?.deformer.getDetachedCount() ?? 0,
+          detachedAnchorCount: this.activeEntry?.rigidAnchors.getDetachedCount() ?? 0,
+          detachedWheelCount,
+          activeDebrisCount: this.crashEffects.getActiveDebrisCount(),
+          gpuSkinActive: this.gpuSkin.uniforms.uJBeamActive.value > 0.5,
+        };
+      },
+      getDebrisGroundReport: () => {
+        const detachedWheelMinYs: number[] = [];
+        if (this.activeEntry) {
+          for (const w of this.activeEntry.rig.wheels) {
+            if (!w.detached) continue;
+            const tiltMag = Math.min(1, Math.abs(Math.sin(w.pivot.rotation.z)));
+            const halfH = THREE.MathUtils.lerp(w.radius, 0.155, tiltMag);
+            detachedWheelMinYs.push(w.pivot.position.y - halfH);
+          }
+        }
+        return {
+          detachedParts: this.activeEntry?.deformer.getDetachedPartMinHeights() ?? [],
+          detachedAnchorMinYs: this.activeEntry?.rigidAnchors.getDetachedAnchorMinHeights() ?? [],
+          detachedWheelMinYs,
+          shards: this.crashEffects.getShardHeightStats(),
+        };
+      },
+      setSteerDeg: (deg: number) => {
+        this.state.steerDeg = deg;
+        this.currentSteerRad = THREE.MathUtils.degToRad(deg);
+        this.applySteerPose(this.currentSteerRad);
+        this.renderFrame();
+      },
     };
 
     // Kick off async streaming of the selected 3D HD GLTF/GLB car model immediately
@@ -762,12 +846,9 @@ export class BMWSceneController {
     try {
       const seq = ++this.nextVehicleSeq;
       const id = `car-${seq}`;
-      const usedPaints = new Set(this.fleet.map((v) => v.paintId));
-      const paintId =
-        SPAWN_PAINT_CYCLE.find((p) => !usedPaints.has(p)) ??
-        SPAWN_PAINT_CYCLE[(seq - 1) % SPAWN_PAINT_CYCLE.length];
-      const caliperId: CaliperId =
-        paintId === 'toronto-red' || paintId === 'fire-orange' ? 'm-blue' : 'm-gold';
+      // Selected paint & caliper are the single source of truth across showroom, spawn, and map switches
+      const paintId = this.state.paint;
+      const caliperId = this.state.caliper;
 
       const mats = createCarMaterials(this.textures);
       mats.applyPaint(getPaintFinish(paintId));
@@ -775,8 +856,8 @@ export class BMWSceneController {
       mats.applyLightMode(this.state.lightMode);
 
       const phys = new SoftBodyCarPhysics();
-      if (this.mapMode === 'city') {
-        phys.setCityMapMode(true);
+      if (this.mapMode === 'lago') {
+        phys.setLagoMapMode(true);
       } else if (this.mapMode === 'highway') {
         phys.setHighwayMapMode(true);
       } else {
@@ -860,7 +941,9 @@ export class BMWSceneController {
       }
       this.selectVehicle(id);
     } catch (err) {
-      console.error(`Failed to spawn vehicle ${modelId}:`, err);
+      if (!this.disposed) {
+        console.error(`Failed to spawn vehicle ${modelId}:`, err);
+      }
     } finally {
       this.spawningVehicle = false;
       if (!this.disposed) {
@@ -873,6 +956,15 @@ export class BMWSceneController {
   public selectVehicle(id: string): void {
     const target = this.fleet.find((v) => v.id === id);
     if (!target) return;
+
+    // Close doors cleanly before stepping out so door state never carries over between vehicles
+    this.state.doorsOpen = false;
+    this.currentDoorAngle = 0;
+    this.state.steerDeg = 0;
+    this.currentSteerRad = 0;
+    this.state.wheelSpin = false;
+    this.applyDoorPose(0);
+    this.applySteerPose(0);
 
     // Persist active vehicle fields & release its pedals cleanly when stepping out
     const prev = this.getActiveFleetVehicle();
@@ -888,6 +980,12 @@ export class BMWSceneController {
       }
     }
 
+    // Keep the user's selected paint & caliper as the single source of truth
+    const selectedPaint = this.state.paint;
+    const selectedCaliper = this.state.caliper;
+    target.paintId = selectedPaint;
+    target.caliperId = selectedCaliper;
+
     this.activeVehicleId = target.id;
     this.materials = target.materials;
     this.physics = target.physics;
@@ -898,13 +996,18 @@ export class BMWSceneController {
     this.desiredModelId = target.modelId;
     this.autoHazardsTriggered = target.autoHazards;
     this.state.carModel = target.modelId;
-    this.state.paint = target.paintId;
-    this.state.caliper = target.caliperId;
+    this.state.paint = selectedPaint;
+    this.state.caliper = selectedCaliper;
 
     this.crashAudio.setEngineProfile(target.modelId === 'bmw-x7-m60i' ? 'v8' : 'i6');
     this.physics.setVehicleModel(target.modelId);
-    this.crashEffects.setPaintTint(getPaintFinish(target.paintId).hex);
+    const paintFinish = getPaintFinish(selectedPaint);
+    this.materials.applyPaint(paintFinish);
+    this.materials.applyCaliper(getCaliperFinish(selectedCaliper));
+    this.crashEffects.setPaintTint(paintFinish.hex);
     this.materials.applyLightMode(this.state.lightMode);
+    this.applyDoorPose(0);
+    this.applySteerPose(0);
     this.updateVehicleLighting();
 
     this.userOrbitedDuringCrash = false;
@@ -1044,7 +1147,9 @@ export class BMWSceneController {
           }
         }
       } catch (err) {
-        console.error(`Failed to load GLTF car ${id}:`, err);
+        if (!this.disposed) {
+          console.error(`Failed to load GLTF car ${id}:`, err);
+        }
       } finally {
         this.gltfLoadingPromises.delete(loadKey);
         if (!this.disposed) {
@@ -1105,7 +1210,9 @@ export class BMWSceneController {
         }
         return entry;
       } catch (err) {
-        console.error(`Failed to load opponent GLTF car ${id}:`, err);
+        if (!this.disposed) {
+          console.error(`Failed to load opponent GLTF car ${id}:`, err);
+        }
         return null;
       } finally {
         this.opponentLoadingPromises.delete(id);
@@ -1136,37 +1243,61 @@ export class BMWSceneController {
   }
 
   private activateCarEntry(id: CarModelId, entry: MountedCarEntry): void {
-    // Preserve live world position when swapping models while parked or driving so the new car appears RIGHT IN PLACE!
-    const wasIntact = this.physics.phase === 'idle' || this.physics.phase === 'driving';
+    // Preserve live world position when swapping an intact car while parked or driving,
+    // while ALWAYS spawning the incoming vehicle factory-clean (doors closed, zero detached parts, zero debris).
+    const wasIntact =
+      (this.physics.phase === 'idle' || this.physics.phase === 'driving') &&
+      !this.physics.hasImpacted;
+    const wasDriving = this.physics.phase === 'driving';
     const wasRunning = this.physics.phase !== 'idle';
     const keepX = this.physics.cabinCenterX;
     const keepZ = this.physics.cabinCenterZ;
     const keepYaw = this.physics.cabinYawRad;
 
-    if (wasIntact) {
-      this.physics.spawnAt(keepX, keepZ, keepYaw);
-    } else {
-      this.physics.reset();
-      this.hideOpponentCar();
-      this.crashEffects.reset();
-      this.materials.applyCrashDamage(0, 0, 0, 0);
-      this.materials.setDrivingLights(false, false);
-      this.crashAudio.updateEngineSound(820, 0, false);
+    // Reset transient pose controls before swapping so doors/steering NEVER carry over
+    this.state.doorsOpen = false;
+    this.currentDoorAngle = 0;
+    this.state.steerDeg = 0;
+    this.currentSteerRad = 0;
+    this.state.wheelSpin = false;
+
+    if (this.activeEntry && this.activeEntry !== entry) {
+      this.applyDoorPose(0);
+      this.applySteerPose(0);
+      this.activeEntry.deformer.reset();
+      this.activeEntry.rigidAnchors.reset();
+      this.resetWheelPosesFor(this.activeEntry);
+      this.activeEntry.rig.airbags.setDeploy(0, 0);
+      this.activeEntry.rig.hazardLights.setState(false);
+      this.activeEntry.rig.root.visible = false;
     }
 
-    this.gpuSkin.setActive(false);
+    this.hideOpponentCar();
+    this.crashEffects.reset();
+    this.gpuSkin.reset();
     this.gpuSkin.setCarScale(
       entry.rig.carScale.sx,
       entry.rig.carScale.sy,
       entry.rig.carScale.sz
     );
+    this.autoHazardsTriggered = false;
+    this.autoHazardsDismissed = false;
+    this.autoSlowMoTriggered = false;
+    this.autoSlowMoElapsed = 0;
 
-    if (this.activeEntry && this.activeEntry !== entry) {
-      this.activeEntry.deformer.reset();
-      this.activeEntry.rigidAnchors.reset();
-      this.activeEntry.rig.airbags.setDeploy(0, 0);
-      this.activeEntry.rig.hazardLights.setState(false);
-      this.activeEntry.rig.root.visible = false;
+    this.crashAudio.setEngineProfile(id === 'bmw-x7-m60i' ? 'v8' : 'i6');
+    this.physics.setVehicleModel(id);
+
+    if (wasIntact) {
+      this.physics.spawnAt(keepX, keepZ, keepYaw);
+      if (wasDriving || this.mapMode === 'lago' || this.mapMode === 'highway') {
+        this.physics.phase = 'driving';
+      }
+    } else if (this.mapMode === 'lago' || this.mapMode === 'highway') {
+      this.physics.startFreeDrive();
+    } else {
+      this.physics.reset();
+      this.crashAudio.updateEngineSound(820, 0, false);
     }
 
     this.activeEntry = entry;
@@ -1177,9 +1308,9 @@ export class BMWSceneController {
     if (activeFleet) {
       activeFleet.activeEntry = entry;
       activeFleet.modelId = id;
+      activeFleet.paintId = this.state.paint;
+      activeFleet.caliperId = this.state.caliper;
     }
-    this.crashAudio.setEngineProfile(id === 'bmw-x7-m60i' ? 'v8' : 'i6');
-    this.physics.setVehicleModel(id);
 
     entry.deformer.reset();
     entry.rigidAnchors.reset();
@@ -1187,21 +1318,27 @@ export class BMWSceneController {
     entry.rig.airbags.setDeploy(0, 0);
     entry.rig.hazardLights.setState(this.state.hazardsOn);
     this.resetWheelPosesFor(entry);
-    this.applyDoorPose(this.currentDoorAngle);
-    this.applySteerPose(this.currentSteerRad);
+    this.applyDoorPose(0);
+    this.applySteerPose(0);
 
-    // Re-apply active paint/caliper/lights so newly mounted GLTF reflects current palette
-    this.materials.applyPaint(getPaintFinish(this.state.paint));
+    // Re-apply active paint/caliper/lights cleanly (single source of truth, zero damage residue)
+    this.materials.applyCrashDamage(0, 0, 0, 0);
+    this.materials.setDrivingLights(false, false);
+    const paintFinish = getPaintFinish(this.state.paint);
+    this.materials.applyPaint(paintFinish);
     this.materials.applyCaliper(getCaliperFinish(this.state.caliper));
     this.materials.applyLightMode(this.state.lightMode);
+    this.crashEffects.setPaintTint(paintFinish.hex);
     this.updateVehicleLighting();
-    this.syncSingleCarVisuals(entry, this.physics, this.materials, false, 0.001, false, true);
+    this.syncSingleCarVisuals(entry, this.physics, this.materials, false, 0.001, true, true);
+    this.applyDoorPose(0);
+    this.applySteerPose(0);
 
     const p = this.physics.livePose;
     const fLen = Math.hypot(p.fx, p.fz) || 1;
     this.chaseDirX = p.fx / fLen;
     this.chaseDirZ = p.fz / fLen;
-    this.studio.updateCarShadow(p.x, p.z, p.uy, Math.atan2(p.fx, p.fz), Math.max(0, p.y - 0.65));
+    this.studio.updateCarShadow(p.x, p.z, 1, 0, Math.atan2(p.fx, p.fz));
 
     // Snap active follow/onboard camera straight onto the swapped vehicle so it is NEVER out of frame!
     if (this.state.camera === 'chase') {
@@ -1215,7 +1352,7 @@ export class BMWSceneController {
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
-    if (wasRunning) {
+    if (wasRunning || !wasIntact) {
       this.emitTelemetry(true);
     }
     this.renderFrame();
@@ -1301,6 +1438,12 @@ export class BMWSceneController {
     this.resetWheelPosesFor(this.activeEntry);
 
     // Auto-close doors and straighten front wheels for an authentic test run
+    this.state.doorsOpen = false;
+    this.state.steerDeg = 0;
+    this.state.wheelSpin = false;
+    this.state.doorsOpen = false;
+    this.state.steerDeg = 0;
+    this.state.wheelSpin = false;
     this.currentDoorAngle = 0;
     this.applyDoorPose(0);
     this.currentSteerRad = 0;
@@ -1456,48 +1599,85 @@ export class BMWSceneController {
   }
 
   public resetCrash(): void {
-    if (this.mapMode === 'city' || this.mapMode === 'highway') {
+    // Force factory-new transient controls (doors closed, wheels straight, no residual spin)
+    this.state.doorsOpen = false;
+    this.currentDoorAngle = 0;
+    this.state.steerDeg = 0;
+    this.currentSteerRad = 0;
+    this.state.wheelSpin = false;
+
+    if (this.mapMode === 'lago' || this.mapMode === 'highway') {
       this.physics.startFreeDrive();
     } else {
       this.physics.reset();
     }
     this.shadowDirty = true;
-    this.gpuSkin.setActive(false);
+    this.gpuSkin.reset();
     this.hideOpponentCar();
+    this.crashEffects.reset();
+
+    // Reset damage AND re-apply the exact selected paint/caliper/lights (single source of truth)
+    this.materials.applyCrashDamage(0, 0, 0, 0);
+    const paintFinish = getPaintFinish(this.state.paint);
+    this.materials.applyPaint(paintFinish);
+    this.materials.applyCaliper(getCaliperFinish(this.state.caliper));
+    this.materials.applyLightMode(this.state.lightMode);
+    this.materials.setDrivingLights(false, false);
+    this.crashEffects.setPaintTint(paintFinish.hex);
+
     if (this.activeEntry) {
+      this.activeEntry.rig.root.visible = true;
+      this.activeEntry.rig.bodyAssembly.visible = true;
       this.activeEntry.deformer.reset();
       this.activeEntry.rigidAnchors.reset();
-      this.activeEntry.rigidAnchors.update(this.physics, 0.001);
       this.activeEntry.rig.airbags.setDeploy(0, 0);
       this.activeEntry.rig.hazardLights.setState(this.state.hazardsOn);
+      this.activeEntry.rig.dashboard.update(0, 820, 'N', 0, true);
       this.resetWheelPosesFor(this.activeEntry);
+      this.applyDoorPose(0);
+      this.applySteerPose(0);
     }
+
     this.autoHazardsTriggered = false;
     this.autoHazardsDismissed = false;
     this.autoSlowMoTriggered = false;
     this.autoSlowMoElapsed = 0;
-    this.chaseDirX = 0;
-    this.chaseDirZ = 1;
-    this.crashEffects.reset();
-    this.materials.applyCrashDamage(0, 0, 0, 0);
-    this.materials.setDrivingLights(false, false);
+    const resetYaw = this.mapMode === 'lago' ? LAGO_SPEC.spawnYaw : 0;
+    this.chaseDirX = Math.sin(resetYaw);
+    this.chaseDirZ = Math.cos(resetYaw);
     this.updateVehicleLighting();
     this.crashAudio.updateEngineSound(820, 0, false);
     this.clearCameraShakeOffset();
     this.studio.setImpactType(this.impactType);
     const sx =
-      this.mapMode === 'city'
-        ? CITY_SPEC.spawnX
+      this.mapMode === 'lago'
+        ? LAGO_SPEC.spawnX
         : this.mapMode === 'highway'
           ? HIGHWAY_SPEC.spawnX
           : 0;
     const sz =
-      this.mapMode === 'city'
-        ? CITY_SPEC.spawnZ
+      this.mapMode === 'lago'
+        ? LAGO_SPEC.spawnZ
         : this.mapMode === 'highway'
           ? HIGHWAY_SPEC.spawnZ
           : 0;
-    this.studio.updateCarShadow(sx, sz, 1, 0, 0);
+    this.studio.updateCarShadow(sx, sz, 1, 0, resetYaw);
+
+    if (this.activeEntry) {
+      // Snap bodyAssembly, rigid anchors, wheel hubs, and GPU state immediately to the clean rest pose
+      this.syncSingleCarVisuals(
+        this.activeEntry,
+        this.physics,
+        this.materials,
+        false,
+        0.001,
+        true,
+        true
+      );
+      this.applyDoorPose(0);
+      this.applySteerPose(0);
+    }
+
     if (this.trafficManager && this.trafficRenderer) {
       this.trafficManager.reset(sz);
       this.trafficCollisionCooldown = 0;
@@ -1523,6 +1703,7 @@ export class BMWSceneController {
 
     this.emitTelemetry(true);
     this.lastTickMs = performance.now();
+    this.renderFrame();
     this.requestRender();
   }
 
@@ -1825,16 +2006,45 @@ export class BMWSceneController {
 
   private resetWheelPosesFor(entry: MountedCarEntry): void {
     const isPrimary = entry === this.activeEntry;
+    const modelId = isPrimary ? this.activeModelId : this.getModelIdForEntry(entry);
     for (const w of entry.rig.wheels) {
       w.detached = false;
       w.vel.set(0, 0, 0);
       w.angVel.set(0, 0, 0);
-      w.pivot.position.set(w.baseX, w.baseY, w.baseZ);
+      w.pivot.visible = true;
+      w.spinGroup.visible = true;
+      const archPose = computeArchSafeWheelPose({
+        modelId,
+        isFront: w.isFront,
+        side: w.side,
+        radius: w.radius,
+        rawSteerRad: w.isFront && isPrimary ? this.currentSteerRad : 0,
+        rawCamberRad: 0,
+        bumpCompressionM: 0,
+        isDeformed: false,
+        suspensionCollapsed: false,
+      });
+      w.pivot.position.set(
+        w.baseX + archPose.localOffsetX,
+        w.baseY,
+        w.baseZ + archPose.localOffsetZ
+      );
       w.pivot.quaternion.identity();
       w.pivot.rotation.order = 'YXZ';
-      w.pivot.rotation.set(0, w.isFront && isPrimary ? this.currentSteerRad : 0, 0);
+      w.pivot.rotation.set(0, archPose.steerRad, archPose.camberRad);
       w.spinGroup.rotation.set(0, 0, 0);
     }
+  }
+
+  private getModelIdForEntry(entry: MountedCarEntry): CarModelId {
+    if (entry === this.activeEntry) return this.activeModelId;
+    for (const fv of this.fleet) {
+      if (fv.activeEntry === entry) return fv.modelId;
+    }
+    if (entry === this.opponentEntry) {
+      return this.getDesiredOpponentModelId();
+    }
+    return this.activeModelId;
   }
 
   private getActiveBackstopWallZ(): number {
@@ -1868,6 +2078,7 @@ export class BMWSceneController {
     entry.deformer.handleBreakGroupEvents(events, phys);
     entry.rigidAnchors.handleBreakGroupEvents(events);
     for (const ev of events) {
+      this.crashEffects.triggerPartDebrisBurst(ev);
       if (playAudio) {
         this.crashAudio.playPartSnap(ev.intensity, this.getEffectiveSlowMoScale());
       }
@@ -1891,12 +2102,46 @@ export class BMWSceneController {
     }
   }
 
-  private stepDetachedWheelsFor(entry: MountedCarEntry, dt: number): boolean {
+  private stepDetachedWheelsFor(
+    entry: MountedCarEntry,
+    dt: number,
+    ownerPhysics?: SoftBodyCarPhysics
+  ): boolean {
     const clampedDt = Math.min(0.04, Math.max(0.0005, dt));
-    const wallLimitZ = this.physics.enableWorldObstacles
+    const phys = ownerPhysics ?? this.physics;
+    const wallLimitZ = phys.enableWorldObstacles
       ? 1e6
       : this.getActiveBackstopWallZ() - 0.36;
     let anyMoving = false;
+
+    const hasPole =
+      !phys.enableWorldObstacles &&
+      !phys.lagoMapMode &&
+      !phys.highwayMapMode &&
+      (phys.impactType === 'pole' || phys.impactType === 'side-pole');
+    const poleX = phys.laneOffsetX;
+    const poleZ = GRID_MAP_SPEC.wallFrontZ + 0.20;
+    const poleBuf = { x: 0, z: 0, vx: 0, vz: 0 };
+    const lp = phys.livePose;
+    const hullObb: CarHullObb = {
+      cx: lp.x,
+      cy: Math.max(0.54, lp.y),
+      cz: lp.z,
+      rx: lp.rx,
+      ry: lp.ry,
+      rz: lp.rz,
+      ux: lp.ux,
+      uy: lp.uy,
+      uz: lp.uz,
+      fx: lp.fx,
+      fy: lp.fy,
+      fz: lp.fz,
+      halfW: BMW_DIMS.halfWidth * 0.88,
+      halfH: 0.56,
+      halfL: BMW_DIMS.halfLength * 0.86,
+    };
+    const hullBuf = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+    const fricBuf = { vx: 0, vz: 0 };
 
     for (const w of entry.rig.wheels) {
       if (!w.detached) continue;
@@ -1906,42 +2151,73 @@ export class BMWSceneController {
       w.pivot.position.y += w.vel.y * clampedDt;
       w.pivot.position.z += w.vel.z * clampedDt;
 
+      // Keep detached wheels outside the car's crushed hull OBB (zero clipping through fenders/doors!)
+      hullBuf.x = w.pivot.position.x;
+      hullBuf.y = w.pivot.position.y;
+      hullBuf.z = w.pivot.position.z;
+      hullBuf.vx = w.vel.x;
+      hullBuf.vy = w.vel.y;
+      hullBuf.vz = w.vel.z;
+      if (resolveCarHullPushOut(hullBuf, hullObb, w.radius * 0.62, 0.30)) {
+        w.pivot.position.set(hullBuf.x, hullBuf.y, hullBuf.z);
+        w.vel.set(hullBuf.vx, hullBuf.vy, hullBuf.vz);
+      }
+
+      if (hasPole) {
+        poleBuf.x = w.pivot.position.x;
+        poleBuf.z = w.pivot.position.z;
+        poleBuf.vx = w.vel.x;
+        poleBuf.vz = w.vel.z;
+        if (resolvePoleCylinderBounce(poleBuf, poleX, poleZ, 0.22 + w.radius * 0.72, 0.38)) {
+          w.pivot.position.x = poleBuf.x;
+          w.pivot.position.z = poleBuf.z;
+          w.vel.x = poleBuf.vx;
+          w.vel.z = poleBuf.vz;
+        }
+      }
+
       // Bounce off concrete barrier face
       if (w.pivot.position.z > wallLimitZ) {
         w.pivot.position.z = wallLimitZ;
         if (w.vel.z > 0) {
-          w.vel.z = -w.vel.z * 0.42;
-          w.vel.x *= 0.84;
+          w.vel.z = -w.vel.z * 0.40;
+          w.vel.x *= 0.82;
           w.angVel.y += w.side * 3.0;
         }
       }
 
       // Dynamic floor height: full tire radius when upright, settling down to sidewall thickness (~0.155m) when tipped flat!
       const tiltMag = Math.min(1, Math.abs(Math.sin(w.pivot.rotation.z)));
-      const groundY = THREE.MathUtils.lerp(w.radius, 0.155, tiltMag);
+      const terrainY = phys.lagoMapMode
+        ? sampleLagoGroundHeight(w.pivot.position.x, w.pivot.position.z)
+        : 0;
+      const groundY = terrainY + THREE.MathUtils.lerp(w.radius, 0.155, tiltMag);
 
       if (w.pivot.position.y < groundY) {
         w.pivot.position.y = groundY;
-        if (Math.abs(w.vel.y) > 0.7) {
-          w.vel.y = -w.vel.y * 0.38;
-          w.vel.x *= 0.76;
-          w.vel.z *= 0.76;
-          w.angVel.multiplyScalar(0.80);
+        if (Math.abs(w.vel.y) > 0.65) {
+          w.vel.y = -w.vel.y * 0.34;
+          w.vel.x *= 0.72;
+          w.vel.z *= 0.72;
+          w.angVel.multiplyScalar(0.78);
         } else {
           w.vel.y = 0;
-          const groundDrag = Math.exp(-2.6 * clampedDt);
-          w.vel.x *= groundDrag;
-          w.vel.z *= groundDrag;
-          w.angVel.y *= Math.exp(-3.2 * clampedDt);
+          fricBuf.vx = w.vel.x;
+          fricBuf.vz = w.vel.z;
+          // Higher Coulomb drag once tipped flat on its sidewall; lighter rolling friction while still upright
+          applyGroundCoulombFriction(fricBuf, tiltMag > 0.45 ? 7.8 : 2.6, clampedDt);
+          w.vel.x = fricBuf.vx;
+          w.vel.z = fricBuf.vz;
+          w.angVel.y *= Math.exp(-3.8 * clampedDt);
           const horizSpeed = Math.hypot(w.vel.x, w.vel.z);
           if (horizSpeed < 2.6) {
             const targetTip = w.side * (Math.PI * 0.49);
             w.pivot.rotation.z = THREE.MathUtils.lerp(
               w.pivot.rotation.z,
               targetTip,
-              1 - Math.exp(-4.2 * clampedDt)
+              1 - Math.exp(-4.8 * clampedDt)
             );
-            w.angVel.z *= Math.exp(-4.8 * clampedDt);
+            w.angVel.z *= Math.exp(-5.2 * clampedDt);
           }
         }
       }
@@ -1993,19 +2269,36 @@ export class BMWSceneController {
       return;
     }
 
-    // 2. Subtle visceral road-surface micro-rumble during high-speed driving (> 65 km/h)
+    // 2. Subtle visceral road-surface micro-rumble + bent-wheel shudder during post-crash driving
     if (
-      this.physics.phase === 'driving' &&
+      (this.physics.phase === 'driving' || this.physics.phase === 'impact') &&
       (this.state.camera === 'chase' ||
         this.state.camera === 'cockpit' ||
         this.state.camera === 'hood')
     ) {
-      const speedKmh = Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6;
-      const shake = computeHighSpeedRoadShake(
-        speedKmh,
-        performance.now() * 0.001,
-        this.getEffectiveSlowMoScale()
+      const speedKmh =
+        this.physics.phase === 'driving'
+          ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
+          : Math.abs(this.physics.carForwardSpeedMs) * 3.6;
+      const nowS = performance.now() * 0.001;
+      const shake =
+        this.physics.phase === 'driving'
+          ? computeHighSpeedRoadShake(speedKmh, nowS, this.getEffectiveSlowMoScale())
+          : { x: 0, y: 0, z: 0 };
+      const mech = this.physics.getMechanicalDamageState();
+      const maxWobble = Math.max(
+        mech.wheelWobble[0],
+        mech.wheelWobble[1],
+        mech.wheelWobble[2],
+        mech.wheelWobble[3]
       );
+      if (maxWobble > 0.015 && speedKmh > 4) {
+        const wobScale = Math.min(1, speedKmh / 40) * maxWobble;
+        const wobAmp = Math.min(0.022, wobScale * 0.14);
+        const freq = 10 + Math.min(28, speedKmh * 0.45);
+        shake.x += Math.sin(nowS * freq) * wobAmp;
+        shake.y += Math.cos(nowS * freq * 1.9) * wobAmp * 0.65;
+      }
       if (shake.x !== 0 || shake.y !== 0 || shake.z !== 0) {
         this.lastShakeOffset.set(shake.x, shake.y, shake.z);
         this.camera.position.add(this.lastShakeOffset);
@@ -2015,21 +2308,43 @@ export class BMWSceneController {
 
   private applyDoorPose(angle: number): void {
     if (!this.activeEntry) return;
+    const mech = this.physics.getMechanicalDamageState();
+    const effAngleL = mech.doorJammedL ? 0 : angle;
+    const effAngleR = mech.doorJammedR ? 0 : angle;
     for (const p of this.activeEntry.rig.leftDoorPivots) {
-      p.rotation.y = -angle;
+      p.rotation.y = -effAngleL;
     }
     for (const p of this.activeEntry.rig.rightDoorPivots) {
-      p.rotation.y = angle;
+      p.rotation.y = effAngleR;
     }
     this.shadowDirty = true;
   }
 
   private applySteerPose(rad: number): void {
     if (!this.activeEntry) return;
+    const modelId = this.activeModelId;
     for (const w of this.activeEntry.rig.wheels) {
-      if (w.isFront) {
-        w.pivot.rotation.y = rad;
+      if (w.detached) continue;
+      const archPose = computeArchSafeWheelPose({
+        modelId,
+        isFront: w.isFront,
+        side: w.side,
+        radius: w.radius,
+        rawSteerRad: w.isFront ? rad : 0,
+        rawCamberRad: 0,
+        bumpCompressionM: 0,
+        isDeformed: false,
+        suspensionCollapsed: false,
+      });
+      if (this.physics.phase === 'idle') {
+        w.pivot.position.set(
+          w.baseX + archPose.localOffsetX,
+          w.baseY,
+          w.baseZ + archPose.localOffsetZ
+        );
       }
+      w.pivot.rotation.order = 'YXZ';
+      w.pivot.rotation.set(0, archPose.steerRad, archPose.camberRad);
     }
     if (this.activeEntry.rig.steeringWheel) {
       this.activeEntry.rig.steeringWheel.rotation.z = -rad * 4.5;
@@ -2087,13 +2402,13 @@ export class BMWSceneController {
     const type = this.physics.impactType;
 
     // Interactive BeamNG Chase Follow Camera:
-    // Active in Idle, Free-Drive, AND open-world Highway/City/Free-Drive impacts so hitting traffic
+    // Active in Idle, Free-Drive, AND open-world Highway/Lago di Sera/Free-Drive impacts so hitting traffic
     // NEVER yanks the camera away to the Grid Map's wallZ (102.397 m)!
     const stayInChaseCamera =
       this.physics.phase === 'idle' ||
       this.physics.phase === 'driving' ||
       this.mapMode === 'highway' ||
-      this.mapMode === 'city' ||
+      this.mapMode === 'lago' ||
       this.physics.isFreeDriveActive;
     if (stayInChaseCamera) {
       const p = this.physics.livePose;
@@ -2135,12 +2450,12 @@ export class BMWSceneController {
 
       _targetCamPos.set(
         cx - cdx * rig.distBack,
-        Math.max(1.52, cy + rig.camH - 0.65),
+        Math.max(cy + 0.72, cy + rig.camH - 0.65),
         cz - cdz * rig.distBack
       );
       _targetLookAt.set(
         cx + hx * rig.lookAheadZ,
-        Math.max(0.32, cy + rig.lookAtYOffset),
+        Math.max(cy - 0.25, cy + rig.lookAtYOffset),
         cz + hz * rig.lookAheadZ
       );
 
@@ -2301,18 +2616,60 @@ export class BMWSceneController {
     _wheelBaseQuat.setFromRotationMatrix(_wheelRotMat);
     const isUpright = cabinPose.uy > 0.35;
 
+    const modelId = this.getModelIdForEntry(entry);
+    const isDeformed =
+      phys.phase === 'impact' || phys.phase === 'settled' || phys.getTelemetry().hasImpacted;
+
+    const mechState = phys.getMechanicalDamageState();
     for (const w of entry.rig.wheels) {
       if (w.detached) continue;
       const hub = phys.getWheelHubState(w.isFront, w.side, w.baseX, w.baseY, w.baseZ);
+      const cornerIdx = w.isFront ? (w.side > 0 ? 0 : 1) : (w.side > 0 ? 2 : 3);
+      const wobbleVal = mechState.wheelWobble[cornerIdx];
+      const wobbleSin = wobbleVal > 0.01 ? Math.sin(w.spinGroup.rotation.x) * wobbleVal * 0.55 : 0;
+      const wobbleCos = wobbleVal > 0.01 ? Math.cos(w.spinGroup.rotation.x) * wobbleVal * 0.45 : 0;
+
+      // Compute live sprung body arch height above this wheel corner so bump/roll/pitch never clip tire into fender!
+      const sprungArchDeltaY =
+        (cabinPose.y - 0.65) +
+        cabinPose.ry * w.baseX +
+        cabinPose.fy * w.baseZ;
+      const rawBumpM = (hub.worldY - w.baseY) - sprungArchDeltaY;
+      const archPose = computeArchSafeWheelPose({
+        modelId,
+        isFront: w.isFront,
+        side: w.side,
+        radius: w.radius,
+        rawSteerRad: w.isFront ? hub.toeRad + wobbleSin : 0,
+        rawCamberRad: hub.camberRad + wobbleCos,
+        bumpCompressionM: rawBumpM,
+        isDeformed,
+        suspensionCollapsed: hub.suspensionHealth === 'collapsed',
+      });
+
       const minY = isUpright
         ? hub.suspensionHealth === 'collapsed'
-          ? w.radius * 0.62
-          : w.radius * 0.86
+          ? w.radius * 0.66
+          : w.radius * 0.88
         : 0.16;
-      const wheelY = Math.max(minY, hub.worldY);
-      w.pivot.position.set(hub.worldX, wheelY, hub.worldZ);
+      const maxArchSafeY = isUpright
+        ? w.baseY + sprungArchDeltaY + archPose.clampedBumpM
+        : hub.worldY;
+      const clampedHubY = isUpright ? Math.min(hub.worldY, maxArchSafeY) : hub.worldY;
+      const wheelY = Math.max(minY, clampedHubY);
 
-      _wheelLocalEuler.set(0, hub.toeRad, hub.camberRad, 'YXZ');
+      const worldX =
+        hub.worldX +
+        _wheelBasisX.x * archPose.localOffsetX +
+        _wheelBasisZ.x * archPose.localOffsetZ;
+      const worldZ =
+        hub.worldZ +
+        _wheelBasisX.z * archPose.localOffsetX +
+        _wheelBasisZ.z * archPose.localOffsetZ;
+      w.pivot.position.set(worldX, wheelY, worldZ);
+
+      const finalToe = w.isFront ? archPose.steerRad : hub.toeRad + wobbleSin;
+      _wheelLocalEuler.set(0, finalToe, archPose.camberRad, 'YXZ');
       _wheelLocalQuat.setFromEuler(_wheelLocalEuler);
       w.pivot.quaternion.copy(_wheelBaseQuat).multiply(_wheelLocalQuat);
 
@@ -2328,11 +2685,25 @@ export class BMWSceneController {
       }
     }
 
-    if (!isOpponent && entry.rig.steeringWheel && phys.phase === 'driving') {
-      entry.rig.steeringWheel.rotation.z = -phys.driveSteerRad * 4.5;
+    if (!isOpponent && entry.rig.steeringWheel && (phys.phase === 'driving' || phys.phase === 'impact')) {
+      const frontWobble = Math.max(mechState.wheelWobble[0], mechState.wheelWobble[1]);
+      const frontWheelPhase = entry.rig.wheels[0]?.spinGroup.rotation.x ?? 0;
+      const steerShimmy =
+        frontWobble > 0.015 && Math.abs(rollSpeed) > 0.8
+          ? Math.sin(frontWheelPhase) * frontWobble * 0.55
+          : 0;
+      entry.rig.steeringWheel.rotation.z = -(phys.driveSteerRad + mechState.steeringPullRad + steerShimmy) * 4.5;
     }
 
     const telemetry = phys.getTelemetry();
+    if (!isOpponent) {
+      const gearLabel = telemetry.isReversing
+        ? 'R'
+        : telemetry.gear > 0
+          ? String(telemetry.gear)
+          : 'N';
+      entry.rig.dashboard.update(telemetry.speedKmh, telemetry.rpm, gearLabel, performance.now());
+    }
     entry.rig.airbags.setDeploy(telemetry.airbagFront, telemetry.airbagSide);
     const hazardTrigger =
       (phys.phase === 'impact' || phys.phase === 'settled') &&
@@ -2372,6 +2743,29 @@ export class BMWSceneController {
         liftRatio,
         phys.cabinYawRad
       );
+      if (this.studio.updateCarWheelShadows) {
+        const wheels = entry.rig.wheels;
+        const isX7 = this.activeModelId === 'bmw-x7-m60i';
+        const isF82 = this.activeModelId === 'bmw-m4-f82';
+        for (let i = 0; i < 4; i++) {
+          const slot = this.wheelShadowScratch[i];
+          const w = wheels[i];
+          if (!w) {
+            slot.grounded = false;
+            continue;
+          }
+          slot.x = w.baseX;
+          slot.z = w.baseZ;
+          slot.yaw = w.isFront ? w.pivot.rotation.y : 0;
+          slot.radius = w.radius;
+          slot.grounded = !w.detached && w.pivot.visible;
+        }
+        this.studio.updateCarWheelShadows(
+          this.wheelShadowScratch,
+          isX7 ? 1.07 : isF82 ? 0.99 : 1.0,
+          isX7 ? 1.07 : isF82 ? 0.98 : 1.0
+        );
+      }
     }
 
     const bodyCrushRatio = Math.min(
@@ -2879,6 +3273,13 @@ export class BMWSceneController {
               fv.activeEntry.deformer.stepDetachedParts(simDt, fv.physics);
               this.stepDetachedWheelsFor(fv.activeEntry, simDt);
               this.syncSingleCarVisuals(fv.activeEntry, fv.physics, fv.materials, true, simDt, false, true);
+            } else if (fv.physics.phase === 'settled') {
+              const mParts = fv.activeEntry.deformer.stepDetachedParts(simDt, fv.physics);
+              const mWheels = this.stepDetachedWheelsFor(fv.activeEntry, simDt);
+              const mAnchors = fv.activeEntry.rigidAnchors.update(fv.physics, simDt);
+              if (mParts || mWheels || mAnchors) {
+                fvMoved = true;
+              }
             }
             let cached = this.extraShadowCache.get(fv);
             const posChanged =
@@ -2920,25 +3321,29 @@ export class BMWSceneController {
         this.emitTelemetry(false, stepTelemetry);
         stillActive = true;
       } else {
-        // Continue tumbling ALL detached panels, wheels, mirrors, and lenses even after chassis settles (no || short-circuit!)
+        // Continue tumbling ALL detached panels, wheels, mirrors, and lenses in realistic real-time once chassis settles!
+        const debrisDt = Math.max(simDt, Math.min(0.033, dt));
         let moving = false;
         if (this.activeEntry) {
-          const mParts = this.activeEntry.deformer.stepDetachedParts(simDt, this.physics);
-          const mWheels = this.stepDetachedWheelsFor(this.activeEntry, simDt);
-          const mAnchors = this.activeEntry.rigidAnchors.update(this.physics, simDt);
+          const mParts = this.activeEntry.deformer.stepDetachedParts(debrisDt, this.physics);
+          const mWheels = this.stepDetachedWheelsFor(this.activeEntry, debrisDt, this.physics);
+          const mAnchors = this.activeEntry.rigidAnchors.update(this.physics, debrisDt);
           moving = mParts || mWheels || mAnchors || moving;
         }
         if (isC2C && this.opponentEntry) {
-          const mParts = this.opponentEntry.deformer.stepDetachedParts(simDt, this.opponentPhysics);
-          const mWheels = this.stepDetachedWheelsFor(this.opponentEntry, simDt);
-          const mAnchors = this.opponentEntry.rigidAnchors.update(this.opponentPhysics, simDt);
+          const mParts = this.opponentEntry.deformer.stepDetachedParts(debrisDt, this.opponentPhysics);
+          const mWheels = this.stepDetachedWheelsFor(this.opponentEntry, debrisDt, this.opponentPhysics);
+          const mAnchors = this.opponentEntry.rigidAnchors.update(this.opponentPhysics, debrisDt);
           moving = mParts || mWheels || mAnchors || moving;
         }
         if (moving) stillActive = true;
       }
 
-      const fxActive = this.crashEffects.step(simDt, this.physics, stepTelemetry);
-      if (fxActive) {
+      const fxDt =
+        this.physics.phase === 'settled' ? Math.max(simDt, Math.min(0.033, dt)) : simDt;
+      const fxActive = this.crashEffects.step(fxDt, this.physics, stepTelemetry);
+      const shardsStillFalling = this.crashEffects.hasAirborneShards();
+      if (shardsStillFalling || (fxActive && (!this.isSoftwareGl || this.physics.phase !== 'settled'))) {
         stillActive = true;
       }
 

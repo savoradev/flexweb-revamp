@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import { BuildingStyleId } from './cityLayout';
+
+export type BuildingStyleId =
+  | 'glassBlue'
+  | 'glassCharcoal'
+  | 'brickWarm'
+  | 'limestone'
+  | 'concreteModern';
 
 export interface FacadePbrSet {
   map: THREE.CanvasTexture;

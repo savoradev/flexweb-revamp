@@ -248,20 +248,21 @@ function buildBrakeRotor(anisotropy: number): {
   const [cCanvas, cCtx] = makeCanvas(size, size);
   const [bCanvas, bCtx] = makeCanvas(size, size);
 
-  cCtx.fillStyle = '#8b939d';
+  cCtx.fillStyle = '#aeb6c2';
   cCtx.fillRect(0, 0, size, size);
   bCtx.fillStyle = '#909090';
   bCtx.fillRect(0, 0, size, size);
 
-  for (let r = 102; r < 248; r += 2) {
-    const shade = 134 + Math.round(Math.sin(r * 0.65) * 14 + Math.cos(r * 0.25) * 10);
-    cCtx.strokeStyle = `rgb(${shade}, ${shade + 3}, ${shade + 7})`;
+  // Machined concentric friction wear grooves on cast-steel swept rotor face
+  for (let r = 104; r < 248; r += 1.8) {
+    const shade = 166 + Math.round(Math.sin(r * 0.72) * 18 + Math.cos(r * 0.28) * 14);
+    cCtx.strokeStyle = `rgb(${shade}, ${shade + 4}, ${shade + 9})`;
     cCtx.lineWidth = 1.6;
     cCtx.beginPath();
     cCtx.arc(cx, cy, r, 0, Math.PI * 2);
     cCtx.stroke();
 
-    const bShade = 138 + Math.round(Math.sin(r * 0.85) * 26);
+    const bShade = 136 + Math.round(Math.sin(r * 0.9) * 32);
     bCtx.strokeStyle = `rgb(${bShade},${bShade},${bShade})`;
     bCtx.lineWidth = 1.5;
     bCtx.beginPath();
@@ -269,30 +270,78 @@ function buildBrakeRotor(anisotropy: number): {
     bCtx.stroke();
   }
 
-  // Dark anodized aluminum rotor bell hat
+  // Outer ventilated rotor rim bevel
+  cCtx.strokeStyle = '#6d7580';
+  cCtx.lineWidth = 6;
+  cCtx.beginPath();
+  cCtx.arc(cx, cy, 248, 0, Math.PI * 2);
+  cCtx.stroke();
+
+  // Dark anodized two-piece aluminum rotor bell hat + floating bobbins
   cCtx.beginPath();
   cCtx.arc(cx, cy, 102, 0, Math.PI * 2);
-  cCtx.fillStyle = '#1b1f26';
+  cCtx.fillStyle = '#20252e';
   cCtx.fill();
+  cCtx.strokeStyle = '#606976';
+  cCtx.lineWidth = 4;
+  cCtx.stroke();
 
-  // Authentic curved cross-drilled M-Compound rotor holes
+  for (let b = 0; b < 10; b++) {
+    const ba = (b / 10) * Math.PI * 2;
+    const bx = cx + Math.cos(ba) * 90;
+    const by = cy + Math.sin(ba) * 90;
+    cCtx.beginPath();
+    cCtx.arc(bx, by, 5.2, 0, Math.PI * 2);
+    cCtx.fillStyle = '#9aa3b0';
+    cCtx.fill();
+    bCtx.beginPath();
+    bCtx.arc(bx, by, 5.6, 0, Math.PI * 2);
+    bCtx.fillStyle = '#e5e5e5';
+    bCtx.fill();
+  }
+
+  // High-contrast curved ventilation slots alternating with cross-drilled cooling holes
+  const slotCount = 9;
+  for (let i = 0; i < slotCount; i++) {
+    const a0 = ((i + 0.5) / slotCount) * Math.PI * 2;
+    const a1 = a0 + 0.24;
+    for (const [ctx, col, w] of [
+      [cCtx, '#1c2027', 4.2] as const,
+      [bCtx, '#101010', 5.0] as const,
+    ]) {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = w;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a0) * 120, cy + Math.sin(a0) * 120);
+      ctx.lineTo(cx + Math.cos(a1) * 234, cy + Math.sin(a1) * 234);
+      ctx.stroke();
+    }
+  }
+
+  // Authentic curved cross-drilled M-Compound rotor holes with crisp chamfered edge
   const holeRows = 18;
   for (let i = 0; i < holeRows; i++) {
     const baseAngle = (i / holeRows) * Math.PI * 2;
     for (let h = 0; h < 4; h++) {
-      const r = 126 + h * 30;
-      const a = baseAngle + h * 0.08;
+      const r = 124 + h * 31;
+      const a = baseAngle + h * 0.082;
       const hx = cx + Math.cos(a) * r;
       const hy = cy + Math.sin(a) * r;
 
       cCtx.beginPath();
+      cCtx.arc(hx, hy, 6.4, 0, Math.PI * 2);
+      cCtx.fillStyle = '#dce2ea';
+      cCtx.fill();
+
+      cCtx.beginPath();
       cCtx.arc(hx, hy, 4.8, 0, Math.PI * 2);
-      cCtx.fillStyle = '#101216';
+      cCtx.fillStyle = '#0d1014';
       cCtx.fill();
 
       bCtx.beginPath();
-      bCtx.arc(hx, hy, 5.4, 0, Math.PI * 2);
-      bCtx.fillStyle = '#0e0e0e';
+      bCtx.arc(hx, hy, 5.6, 0, Math.PI * 2);
+      bCtx.fillStyle = '#080808';
       bCtx.fill();
     }
   }
@@ -571,47 +620,149 @@ function buildM4Badge(anisotropy: number): THREE.CanvasTexture {
  * Deep, dark air-duct radiator mesh (very dark obsidian, NO bright gray honeycomb walls!).
  */
 function buildDarkRadiatorMesh(anisotropy: number): THREE.CanvasTexture {
-  const size = 128;
+  const size = 256;
   const [canvas, ctx] = makeCanvas(size, size);
 
-  ctx.fillStyle = '#040507';
+  // Deep recessed intercooler void behind crisp chamfered honeycomb slats
+  ctx.fillStyle = '#040608';
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle dark finned intercooler depth
-  ctx.strokeStyle = '#12151b';
+  // Recessed metallic intercooler core rows visible faintly inside apertures
+  ctx.strokeStyle = '#141922';
   ctx.lineWidth = 2;
-  for (let y = 0; y < size; y += 8) {
+  for (let y = 0; y < size; y += 10) {
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(size, y);
     ctx.stroke();
   }
-  ctx.strokeStyle = '#0c0e13';
-  for (let x = 0; x < size; x += 16) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, size);
-    ctx.stroke();
+
+  // Sculpted dark satin hexagonal automotive grille mesh with subtle specular ridge highlights
+  const hexR = 14;
+  const dx = hexR * 1.5;
+  const dy = hexR * Math.sqrt(3);
+  for (let row = -1; row < size / dy + 2; row++) {
+    for (let col = -1; col < size / dx + 2; col++) {
+      const cx = col * dx;
+      const cy = row * dy + (col % 2 === 0 ? 0 : dy * 0.5);
+      ctx.beginPath();
+      for (let s = 0; s < 6; s++) {
+        const a = (s * Math.PI) / 3;
+        const px = cx + Math.cos(a) * (hexR - 2.0);
+        const py = cy + Math.sin(a) * (hexR - 2.0);
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.strokeStyle = '#1c222c';
+      ctx.lineWidth = 3.6;
+      ctx.stroke();
+      ctx.strokeStyle = '#2d3644';
+      ctx.lineWidth = 1.0;
+      ctx.stroke();
+    }
   }
 
   return configureTexture(canvas, anisotropy, true, [4, 4]);
 }
 
 function buildContactShadow(innerOpacity: number): THREE.CanvasTexture {
-  const size = 512;
+  const w = 256;
+  const h = 512;
+  const [canvas, ctx] = makeCanvas(w, h);
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  // Exact C1-continuous 2D rounded-box SDF in meters matching the 2.58m x 5.26m plane
+  const planeHalfW = 2.58 * 0.5;
+  const planeHalfL = 5.26 * 0.5;
+  const bodyHalfW = 0.84; // Tucked right beneath rocker sills (~1.68m core width)
+  const bodyHalfL = 2.02; // Tucked cleanly beneath front splitter & rear diffuser
+  const cornerR = 0.34;
+
+  const smoothstep = (e0: number, e1: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  for (let py = 0; py < h; py++) {
+    const v = ((py + 0.5) / h) * 2 - 1;
+    const mz = v * planeHalfL;
+    const edgeFadeV = 1 - smoothstep(0.84, 0.995, Math.abs(v));
+
+    for (let px = 0; px < w; px++) {
+      const u = ((px + 0.5) / w) * 2 - 1;
+      const mx = u * planeHalfW;
+      const edgeFadeU = 1 - smoothstep(0.82, 0.995, Math.abs(u));
+
+      const qx = Math.abs(mx) - (bodyHalfW - cornerR);
+      const qz = Math.abs(mz) - (bodyHalfL - cornerR);
+      const sdf =
+        Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0) - cornerR;
+
+      let alpha: number;
+      if (sdf <= 0) {
+        // Continuous ramp from sill perimeter (0.76) into deep under-floorpan occlusion core (0.96)
+        const depth = smoothstep(0, -0.35, sdf);
+        alpha = 0.76 + depth * 0.20;
+      } else {
+        // Smooth dual-lobe Gaussian penumbra (continuous with 0.76 at sdf = 0)
+        const tightPenumbra = Math.exp(-sdf * sdf * 15.0) * 0.58;
+        const softAmbient = Math.exp(-sdf * sdf * 4.2) * 0.18;
+        alpha = tightPenumbra + softAmbient;
+      }
+
+      const finalA = Math.max(0, Math.min(1, alpha * edgeFadeU * edgeFadeV * innerOpacity));
+      const idx = (py * w + px) * 4;
+      data[idx] = 2;
+      data[idx + 1] = 4;
+      data[idx + 2] = 8;
+      data[idx + 3] = Math.round(finalA * 255);
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Crisp high-contrast per-tire rubber-to-asphalt contact AO shadow decal
+ * so all 4 tires press firmly onto the ground (zero floating look in day or night!).
+ */
+function buildWheelContactShadow(): THREE.CanvasTexture {
+  const size = 256;
+  const cx = size * 0.5;
+  const cy = size * 0.5;
   const [canvas, ctx] = makeCanvas(size, size);
   ctx.clearRect(0, 0, size, size);
 
-  // Tight, high-contrast grounded UE5 ambient-occlusion under-chassis shadow
-  const grad = ctx.createRadialGradient(size / 2, size / 2, size * 0.05, size / 2, size / 2, size * 0.49);
-  grad.addColorStop(0, `rgba(4, 6, 10, ${innerOpacity})`);
-  grad.addColorStop(0.46, `rgba(4, 6, 10, ${innerOpacity * 0.88})`);
-  grad.addColorStop(0.72, `rgba(6, 9, 14, ${innerOpacity * 0.42})`);
-  grad.addColorStop(0.89, `rgba(8, 12, 18, ${innerOpacity * 0.11})`);
-  grad.addColorStop(1, 'rgba(8, 12, 18, 0)');
-
-  ctx.fillStyle = grad;
+  // Soft outer tire-arch shadow skirt
+  const outer = ctx.createRadialGradient(cx, cy, size * 0.08, cx, cy, size * 0.48);
+  outer.addColorStop(0.0, 'rgba(2, 3, 6, 0.78)');
+  outer.addColorStop(0.45, 'rgba(2, 4, 8, 0.52)');
+  outer.addColorStop(0.75, 'rgba(3, 5, 10, 0.18)');
+  outer.addColorStop(1.0, 'rgba(3, 5, 10, 0)');
+  ctx.fillStyle = outer;
   ctx.fillRect(0, 0, size, size);
+
+  // Tight dark elongated tire-tread contact patch right where rubber touches concrete
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(0.62, 1.0);
+  const core = ctx.createRadialGradient(0, 0, size * 0.03, 0, 0, size * 0.34);
+  core.addColorStop(0.0, 'rgba(0, 1, 3, 0.98)');
+  core.addColorStop(0.42, 'rgba(1, 2, 5, 0.92)');
+  core.addColorStop(0.72, 'rgba(2, 4, 8, 0.44)');
+  core.addColorStop(1.0, 'rgba(2, 4, 8, 0)');
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(0, 0, size * 0.34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
@@ -1185,8 +1336,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const licensePlate = buildLicensePlate(maxAnisotropy);
   const m4Badge = buildM4Badge(maxAnisotropy);
   const darkRadiatorMesh = buildDarkRadiatorMesh(maxAnisotropy);
-  const contactShadow = buildContactShadow(0.95);
-  const wheelShadow = buildContactShadow(0.96);
+  const contactShadow = buildContactShadow(0.98);
+  const wheelShadow = buildWheelContactShadow();
   const floorGrainBump = buildFloorGrain(maxAnisotropy);
   const floorRoughnessMap = buildFloorRoughness(maxAnisotropy);
   const gridMapLight = buildGridTile(maxAnisotropy, true);

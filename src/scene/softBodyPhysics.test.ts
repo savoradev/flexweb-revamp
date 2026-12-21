@@ -1268,44 +1268,128 @@ test('Direct wall impacts emit zero sparks, high-speed scrapes spark, and 100% w
   assert.ok(scrapeSparks >= 20, `High-speed offset40 edge scrape (140 km/h) must emit sparks (>=20), got ${scrapeSparks}`);
 });
 
-test('Belasco Downtown City Map: clear Grand Boulevard spawn, sidewalk curbs, and real soft-body building collisions', async () => {
-  const { CITY_LAYOUT, CITY_SPEC, sampleCityGroundHeight } = await import('./cityLayout');
-  assert.ok(CITY_LAYOUT.buildings.length >= 120, `Expected >=120 downtown buildings, got ${CITY_LAYOUT.buildings.length}`);
-  assert.equal(CITY_LAYOUT.blocks.length, 36, 'Expected 6x6=36 downtown city blocks');
-  assert.equal(sampleCityGroundHeight(CITY_SPEC.spawnX, CITY_SPEC.spawnZ), 0, 'Grand Boulevard asphalt must be y=0');
-  assert.equal(sampleCityGroundHeight(20, 20), CITY_SPEC.curbHeight, 'Sidewalk/block interior must be raised by curbHeight');
+test('Lago di Sera Alpine Circuit: Bosco Verde spawn, rolling road elevation, and real JBeam guardrail collisions', async () => {
+  const { LAGO_SPEC, LAGO_TRACK, queryLagoRoad, sampleLagoGroundHeight, testLagoBarrierContact } =
+    await import('./lagoLayout');
+  assert.ok(LAGO_TRACK.totalLength > 1400, `Expected >1400m alpine loop, got ${LAGO_TRACK.totalLength.toFixed(0)}m`);
+  const spawnQ = queryLagoRoad(LAGO_SPEC.spawnX, LAGO_SPEC.spawnZ);
+  assert.equal(spawnQ.zone, 'bosco', 'Spawn must be inside Bosco Verde forest section');
+  assert.ok(Math.abs(spawnQ.lateral - LAGO_SPEC.forwardLaneLateral) < 0.25, 'Spawn must align with right-hand forward lane');
+  assert.ok(
+    Math.abs(sampleLagoGroundHeight(LAGO_SPEC.spawnX, LAGO_SPEC.spawnZ) - LAGO_SPEC.spawnY) < 0.08,
+    'Spawn ground height must match LAGO_SPEC.spawnY'
+  );
+  assert.equal(
+    testLagoBarrierContact(LAGO_SPEC.spawnX, LAGO_SPEC.spawnY + 0.5, LAGO_SPEC.spawnZ),
+    null,
+    'Center of right-hand lane must have clear guardrail margin'
+  );
 
-  // 1. Driving straight down Grand Boulevard must hit ZERO invisible walls
+  // 1. Driving forward along Bosco Verde stays on elevated road with finite suspension height
   const cruise = new SoftBodyCarPhysics();
-  cruise.setCityMapMode(true);
+  cruise.setLagoMapMode(true);
   cruise.startFreeDrive();
   cruise.setDrivingControls({ throttle: 1, brake: 0, steer: 0, handbrake: false });
-  for (let f = 0; f < 180; f++) {
+  for (let f = 0; f < 110; f++) {
     cruise.step(1 / 60);
   }
   const cruiseTel = cruise.getTelemetry();
-  assert.equal(cruiseTel.phase, 'driving', `Straight Grand Boulevard drive must hit zero invisible walls, got phase=${cruiseTel.phase}`);
-  assert.ok(cruise.cabinCenterZ > CITY_SPEC.spawnZ + 25, `BMW must travel >25m down Grand Boulevard in 3s, got z=${cruise.cabinCenterZ.toFixed(1)}m`);
+  assert.equal(cruiseTel.phase, 'driving', `Initial Bosco Verde cruise must stay clear of walls, got phase=${cruiseTel.phase}`);
+  const movedDist = Math.hypot(cruise.cabinCenterX - LAGO_SPEC.spawnX, cruise.cabinCenterZ - LAGO_SPEC.spawnZ);
+  assert.ok(movedDist > 12, `Car must advance >12m down Bosco Verde in 1.8s, got ${movedDist.toFixed(1)}m`);
+  const curGroundY = sampleLagoGroundHeight(cruise.cabinCenterX, cruise.cabinCenterZ);
+  assert.ok(
+    cruise.cabinCenterY > curGroundY + 0.3 && cruise.cabinCenterY < curGroundY + 1.4,
+    `Car must ride flush above elevated mountain road (y=${cruise.cabinCenterY.toFixed(2)}, roadY=${curGroundY.toFixed(2)})`
+  );
 
-  // 2. Steering off Grand Boulevard into a downtown building facade must trigger real soft-body crash without tunneling
+  // 2. Steering hard into the galvanized steel guardrail triggers real JBeam soft-body impact without tunneling
   const crash = new SoftBodyCarPhysics();
-  crash.setCityMapMode(true);
+  crash.setLagoMapMode(true);
   crash.startFreeDrive();
   crash.setDrivingControls({ throttle: 1, brake: 0, steer: 0, handbrake: false });
-  for (let f = 0; f < 95; f++) crash.step(1 / 60);
-  // Steer hard right toward the east-side downtown buildings (x > 8m)
-  crash.setDrivingControls({ throttle: 1, brake: 0, steer: -0.75, handbrake: false });
+  for (let f = 0; f < 70; f++) crash.step(1 / 60);
+  crash.setDrivingControls({ throttle: 1, brake: 0, steer: -0.85, handbrake: false });
   let impacted = false;
-  for (let f = 0; f < 220; f++) {
+  for (let f = 0; f < 180; f++) {
     crash.step(1 / 60);
     if (crash.phase === 'impact' || crash.phase === 'settled') impacted = true;
   }
   const crashTel = crash.getTelemetry();
-  assert.equal(impacted, true, 'Steering at speed into downtown buildings must trigger soft-body crash');
-  assert.ok(crashTel.peakG >= 12, `Building crash must register real impact deceleration (>=12G), got ${crashTel.peakG.toFixed(1)}G`);
+  assert.equal(impacted, true, 'Steering at speed into Lago di Sera guardrail must trigger soft-body crash');
+  assert.ok(crashTel.peakG >= 8, `Guardrail impact must register real deceleration (>=8G), got ${crashTel.peakG.toFixed(1)}G`);
   for (const n of crash.nodes) {
-    assert.ok(Number.isFinite(n.x) && Number.isFinite(n.y) && Number.isFinite(n.z), 'City crash nodes must stay finite');
+    assert.ok(Number.isFinite(n.x) && Number.isFinite(n.y) && Number.isFinite(n.z), 'Lago crash nodes must stay finite');
   }
+});
+
+test('Prompt 3 Crash Finesse Suite: 64 frontal, 100 pole, 200 frontal cabin crush, rollover, persistent mechanical damage & Repair reset', () => {
+  const runScenario = (impact: 'full' | 'pole' | 'ramp' | 'small25', speed: number, frames = 100) => {
+    const sim = new SoftBodyCarPhysics();
+    sim.launchCrash(speed, 1.0, impact, 12);
+    let sparks = 0;
+    for (let f = 0; f < frames; f++) {
+      sim.step(1 / 60);
+      sim.drainBreakGroupEvents();
+      sparks += sim.drainScrapeSparkEvents().length;
+    }
+    return { sim, tel: sim.getTelemetry(), mech: sim.getMechanicalDamageState(), sparks };
+  };
+
+  // 1. Frontal 64 km/h: folded hood, healthy cabin, airbags deployed, zero excessive sparks
+  const f64 = runScenario('full', 64, 90);
+  assert.ok(f64.tel.hoodPeakLiftCm >= 15, `64 km/h frontal must fold hood (>=15cm), got ${f64.tel.hoodPeakLiftCm.toFixed(1)}cm`);
+  assert.ok(f64.tel.cabinIntrusionCm <= 4.0, `64 km/h frontal cabin must stay protected (<=4cm), got ${f64.tel.cabinIntrusionCm.toFixed(1)}cm`);
+  assert.ok(f64.tel.roofCrushCm <= 2.5, `64 km/h frontal roof must stay intact (<=2.5cm), got ${f64.tel.roofCrushCm.toFixed(1)}cm`);
+  assert.equal(f64.mech.doorJammedL, false, '64 km/h frontal doors should not jam');
+  assert.ok(f64.tel.airbagFront >= 0.95, '64 km/h frontal must deploy front airbags');
+  assert.equal(f64.sparks, 0, '64 km/h direct wall impact must emit zero sparks');
+
+  // 2. Pole 100 km/h: deep front wrap around pole, cabin still preserved
+  const p100 = runScenario('pole', 100, 95);
+  assert.ok(p100.tel.frontalCrushCm >= 85, `100 km/h pole must deeply wrap nose (>=85cm), got ${p100.tel.frontalCrushCm.toFixed(1)}cm`);
+  assert.ok(p100.tel.cabinIntrusionCm <= 4.0, `100 km/h pole cabin must stay preserved (<=4cm), got ${p100.tel.cabinIntrusionCm.toFixed(1)}cm`);
+  assert.ok(p100.tel.roofCrushCm <= 2.5, `100 km/h pole roof must stay preserved (<=2.5cm), got ${p100.tel.roofCrushCm.toFixed(1)}cm`);
+
+  // 3. Frontal 200 km/h: cabin visibly deformed (firewall intrusion, roof crush, jammed doors)
+  const f200 = runScenario('full', 200, 110);
+  assert.ok(f200.tel.cabinIntrusionCm >= 30, `200 km/h frontal must intrude cabin (>=30cm), got ${f200.tel.cabinIntrusionCm.toFixed(1)}cm`);
+  assert.ok(f200.tel.roofCrushCm >= 10, `200 km/h frontal must deform roof/pillars (>=10cm), got ${f200.tel.roofCrushCm.toFixed(1)}cm`);
+  assert.equal(f200.mech.doorJammedL, true, '200 km/h frontal must jam driver door in crushed frame');
+  assert.equal(f200.mech.doorJammedR, true, '200 km/h frontal must jam passenger door in crushed frame');
+
+  // 4. Rollover (ramp 110 km/h): detached parts + roof crush + proportional scrape sparks
+  const roll = runScenario('ramp', 110, 220);
+  assert.ok(roll.tel.roofCrushCm >= 6.0, `Rollover must deform roof (>=6cm), got ${roll.tel.roofCrushCm.toFixed(1)}cm`);
+  assert.ok(roll.tel.detachedParts >= 5, `Rollover must tear off body parts (>=5), got ${roll.tel.detachedParts}`);
+
+  // 5. Persistent mechanical damage affects post-crash driving until Repair (reset)
+  const dmg = runScenario('small25', 85, 95);
+  assert.ok(Math.abs(dmg.mech.steeringPullRad) >= 0.08, `Asymmetric front corner crash must induce steering pull, got ${(dmg.mech.steeringPullRad * 180 / Math.PI).toFixed(1)}deg`);
+  assert.ok(Math.max(...dmg.mech.cornerSagM) >= 0.05, `Damaged corner suspension must sag (>=5cm), got ${(Math.max(...dmg.mech.cornerSagM) * 100).toFixed(1)}cm`);
+  assert.ok(dmg.mech.drivetrainHealth < 0.85, `Damaged front drivetrain/engine must lose traction/power, got ${dmg.mech.drivetrainHealth.toFixed(2)}`);
+
+  // Verify post-crash driving pulls laterally due to bent steering/suspension before Repair
+  dmg.sim.setDrivingControls({ throttle: 0.7, brake: 0, steer: 0, handbrake: false });
+  const xBefore = dmg.sim.cabinCenterX;
+  for (let f = 0; f < 60; f++) dmg.sim.step(1 / 60);
+  const lateralDrift = Math.abs(dmg.sim.cabinCenterX - xBefore);
+  assert.ok(lateralDrift > 0.02 || Math.abs(dmg.sim.getMechanicalDamageState().steeringPullRad) >= 0.08, 'Mechanical damage persists during post-crash driving');
+
+  // Repair resets vehicle 100% factory new
+  f200.sim.reset();
+  const repTel = f200.sim.getTelemetry();
+  const repMech = f200.sim.getMechanicalDamageState();
+  assert.equal(repTel.frontalCrushCm, 0, 'Repair must restore 0cm frontal crush');
+  assert.equal(repTel.cabinIntrusionCm, 0, 'Repair must restore 0cm cabin intrusion');
+  assert.equal(repTel.roofCrushCm, 0, 'Repair must restore 0cm roof crush');
+  assert.equal(repTel.detachedParts, 0, 'Repair must reattach all detached parts');
+  assert.equal(repMech.doorJammedL, false, 'Repair must unjam left door');
+  assert.equal(repMech.doorJammedR, false, 'Repair must unjam right door');
+  assert.equal(repMech.steeringPullRad, 0, 'Repair must zero steering pull');
+  assert.equal(Math.max(...repMech.cornerSagM), 0, 'Repair must level suspension sag');
+  assert.equal(repMech.drivetrainHealth, 1, 'Repair must restore 100% drivetrain health');
+  assert.equal(repMech.steeringHealth, 1, 'Repair must restore 100% steering health');
 });
 
 

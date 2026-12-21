@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
-  Building2,
   Camera,
   Car,
   ChevronDown,
@@ -30,6 +29,7 @@ import {
   Sparkles,
   Sun,
   TrafficCone,
+  Trees,
   Volume2,
   VolumeX,
   X,
@@ -64,12 +64,13 @@ import { CrashTelemetry, DrivingControls } from '../scene/softBodyPhysics';
 import { SpawnedVehicleInfo } from '../scene/BMWSceneController';
 import { MotorsportCluster } from './MotorsportCluster';
 import { DrivingControlsOverlay } from './DrivingControlsOverlay';
+import { LagoMinimap } from './LagoMinimap';
 
 type DockTab = 'crash' | 'exterior' | 'camera' | 'actions';
 
 interface ShowroomHUDProps {
   state: ShowroomState;
-  activeMap: 'grid' | 'city' | 'highway';
+  activeMap: 'grid' | 'lago' | 'highway';
   weather: WeatherId;
   trafficEnabled: boolean;
   dockOpen: boolean;
@@ -115,7 +116,7 @@ interface ShowroomHUDProps {
   onToggleAutoSlowMo: () => void;
   onToggleAudioMuted: () => void;
   onToggleJBeam: () => void;
-  onSwitchMap: (map: 'grid' | 'city' | 'highway' | 'airport') => void;
+  onSwitchMap: (map: 'grid' | 'lago' | 'highway' | 'airport') => void;
   onChangeWeather: (weather: WeatherId) => void;
   onToggleTraffic: () => void;
 }
@@ -251,10 +252,17 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
+      {activeMap === 'lago' && (
+        <LagoMinimap
+          worldX={telemetry.worldX}
+          worldZ={telemetry.worldZ}
+          worldYaw={telemetry.worldYaw}
+        />
+      )}
       {/* Top Row: Clean Top-Right Vehicle Selector, Multi-Car Spawner & Control Switcher */}
       <header className="pointer-events-none flex flex-col items-end gap-2">
         <div className="pointer-events-none flex flex-wrap items-start justify-end gap-2">
-          {/* Map Switcher (Grid Map | City | Airport) */}
+          {/* Map Switcher (Grid Map | Lago di Sera | Highway | Airport) */}
           <div
             className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
             role="group"
@@ -275,16 +283,16 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             </button>
             <button
               type="button"
-              data-testid="map-city-btn"
-              aria-pressed={activeMap === 'city'}
-              onClick={() => onSwitchMap('city')}
-              title="Switch to Downtown City Map"
+              data-testid="map-lago-btn"
+              aria-pressed={activeMap === 'lago'}
+              onClick={() => onSwitchMap('lago')}
+              title="Switch to Lago di Sera Alpine Forest & Lakefront Circuit"
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeMap === 'city' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+                activeMap === 'lago' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
               }`}
             >
-              <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>City</span>
+              <Trees className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Lago di Sera</span>
             </button>
             <button
               type="button"
@@ -312,7 +320,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             </button>
           </div>
 
-          {(activeMap === 'city' || activeMap === 'highway') && (
+          {(activeMap === 'lago' || activeMap === 'highway') && (
             <div
               className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
               role="group"

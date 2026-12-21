@@ -1,0 +1,202 @@
+import type { CarModelId } from './carConfig';
+
+/**
+ * Per-model wheel-arch clearance & kingpin steering geometry rules.
+ *
+ * Real BMW front double-joint struts pivot around an inboard kingpin axis rather
+ * than the geometric center of the wide tire, and gain negative camber under both
+ * steering lock and suspension bump compression. Applying these calibrated offsets
+ * prevents front and rear tires from ever intersecting fender arches or wheel wells
+ * on GT Coupe, Performance CS, and V8 SUV — stationary, rolling, compressed, or
+ * after crash deformation.
+ */
+
+export interface ModelWheelFitmentSpec {
+  /** Maximum visual front wheel lock (degrees) that clears the fender arch lip cleanly. */
+  maxVisualSteerDeg: number;
+  /** Subtle static inboard fitment adjustment (meters) on front hubs so stance clears lip cleanly. */
+  frontStaticTuckM: number;
+  /** Subtle static inboard fitment adjustment (meters) on rear hubs. */
+  rearStaticTuckM: number;
+  /** Tire half-width (meters) used to compute exact steered outer-shoulder excursion. */
+  frontHalfWidthM: number;
+  /** Fraction of steered lateral shoulder swing compensated by inboard kingpin pivot tuck. */
+  kingpinTuckRatio: number;
+  /** Extra longitudinal arch centering shift (meters) at full steering lock. */
+  kingpinLongShiftM: number;
+  /** Dynamic negative camber gain (radians) at full steering lock to tuck upper shoulder in. */
+  steerCamberGainRad: number;
+  /** Maximum upward wheel travel relative to rest arch clearance (meters) under bump/roll/pitch. */
+  maxBumpTravelM: number;
+  /** Dynamic negative camber gain (radians per meter of bump) during suspension compression. */
+  bumpCamberPerM: number;
+  /** Maximum inward/upward excursion allowed on an intact wheel after crash deformation (meters). */
+  postCrashMaxUpM: number;
+}
+
+const WHEEL_FITMENT_BY_MODEL: Record<CarModelId, ModelWheelFitmentSpec> = {
+  'bmw-m4-gltf': {
+    maxVisualSteerDeg: 18,
+    frontStaticTuckM: 0.024,
+    rearStaticTuckM: 0.012,
+    frontHalfWidthM: 0.138,
+    kingpinTuckRatio: 1.04,
+    kingpinLongShiftM: 0.036,
+    steerCamberGainRad: 0.075,
+    maxBumpTravelM: 0.052,
+    bumpCamberPerM: 0.78,
+    postCrashMaxUpM: 0.052,
+  },
+  'bmw-m4-f82': {
+    // Performance CS: tight front fender lip & inner brake knuckle clearance
+    maxVisualSteerDeg: 16.5,
+    frontStaticTuckM: 0.022,
+    rearStaticTuckM: 0.014,
+    frontHalfWidthM: 0.142,
+    kingpinTuckRatio: 0.84,
+    kingpinLongShiftM: 0.044,
+    steerCamberGainRad: 0.075,
+    maxBumpTravelM: 0.048,
+    bumpCamberPerM: 0.80,
+    postCrashMaxUpM: 0.048,
+  },
+  'bmw-x7-m60i': {
+    // V8 SUV: keep hub clear of inner brake knuckle while clearing front arch lip
+    maxVisualSteerDeg: 16.5,
+    frontStaticTuckM: 0.020,
+    rearStaticTuckM: 0.012,
+    frontHalfWidthM: 0.148,
+    kingpinTuckRatio: 0.82,
+    kingpinLongShiftM: 0.048,
+    steerCamberGainRad: 0.072,
+    maxBumpTravelM: 0.060,
+    bumpCamberPerM: 0.72,
+    postCrashMaxUpM: 0.058,
+  },
+};
+
+const DEG2RAD = Math.PI / 180;
+
+export function getModelWheelFitment(modelId: CarModelId): ModelWheelFitmentSpec {
+  return WHEEL_FITMENT_BY_MODEL[modelId] ?? WHEEL_FITMENT_BY_MODEL['bmw-m4-gltf'];
+}
+
+export interface ArchSafeWheelPoseInput {
+  modelId: CarModelId;
+  isFront: boolean;
+  side: 1 | -1;
+  radius: number;
+  /** Raw steering angle in radians (+ = left in Three.js). */
+  rawSteerRad: number;
+  /** Raw camber in radians (from tuning / roll / strut damage). */
+  rawCamberRad: number;
+  /** Live suspension compression above static ride height (meters, >= 0 when compressed). */
+  bumpCompressionM: number;
+  /** True when the car has impacted (crash / settled deformation active). */
+  isDeformed: boolean;
+  /** True when this corner's suspension has broken arms. */
+  suspensionCollapsed: boolean;
+}
+
+export interface ArchSafeWheelPose {
+  /** Arch-safe visual steering angle (radians). */
+  steerRad: number;
+  /** Arch-safe camber angle (radians). */
+  camberRad: number;
+  /** Local car-X offset to apply to the wheel hub (negative = inboard for left wheel). */
+  localOffsetX: number;
+  /** Local car-Y clamp delta (<= 0 when compression is limited below arch lip). */
+  clampedBumpM: number;
+  /** Local car-Z offset to keep steered tire centered inside the wheelhouse opening. */
+  localOffsetZ: number;
+}
+
+/**
+ * Computes arch-safe visual wheel pose (steer angle, kingpin inboard tuck, bump clearance,
+ * and dynamic negative camber) so the tire never clips through the fender lip or wheel well.
+ */
+export function computeArchSafeWheelPose(input: ArchSafeWheelPoseInput): ArchSafeWheelPose {
+  const spec = getModelWheelFitment(input.modelId);
+  const maxSteerRad = spec.maxVisualSteerDeg * DEG2RAD;
+
+  // Apply realistic Ackermann-aware visual steering clamp without altering physics turn rate
+  let steerRad = 0;
+  if (input.isFront) {
+    const clampedSteer = Math.max(-maxSteerRad, Math.min(maxSteerRad, input.rawSteerRad));
+    // Outer wheel in a turn steers slightly less than inner wheel (real Ackermann geometry),
+    // which naturally keeps the outer-front tire shoulder further inside the arch!
+    const isOuterWheel = clampedSteer * input.side < 0;
+    steerRad = isOuterWheel ? clampedSteer * 0.90 : clampedSteer;
+  }
+
+  const absSin = Math.abs(Math.sin(steerRad));
+  const cosS = Math.cos(steerRad);
+
+  // Exact steered outer-shoulder lateral excursion beyond straight-ahead tire half-width
+  const steeredSwingM = Math.max(
+    0,
+    spec.frontHalfWidthM * (cosS - 1) + input.radius * absSin
+  );
+
+  // Pull wheel hub cleanly inboard around the kingpin axis as steering lock increases
+  const staticTuck = input.isFront ? spec.frontStaticTuckM : spec.rearStaticTuckM;
+  const kingpinTuck = input.isFront ? steeredSwingM * spec.kingpinTuckRatio : 0;
+
+  // Subtle longitudinal centering when front edge vs rear edge swings toward the arch lip
+  const frontEdgeOut = steerRad * input.side > 0;
+  const localOffsetZ =
+    input.isFront && absSin > 1e-4
+      ? (frontEdgeOut ? -1 : 0.65) * absSin * spec.kingpinLongShiftM
+      : 0;
+
+  // Cap vertical suspension compression so tire crown never slices upward through fender arch
+  const maxAllowedBump = input.isDeformed
+    ? input.suspensionCollapsed
+      ? spec.postCrashMaxUpM + 0.03
+      : spec.postCrashMaxUpM
+    : spec.maxBumpTravelM;
+  const clampedBumpM = Math.min(Math.max(-0.18, input.bumpCompressionM), maxAllowedBump);
+  const posBump = Math.max(0, clampedBumpM);
+
+  // Dynamic negative camber gain under steering & bump compression tucks top outer shoulder in
+  const steerNorm = maxSteerRad > 1e-4 ? Math.abs(steerRad) / maxSteerRad : 0;
+  const dynamicCamber =
+    -input.side *
+    ((input.isFront ? steerNorm * spec.steerCamberGainRad : 0) + posBump * spec.bumpCamberPerM);
+
+  // During crash deformation, tuck intact wheel slightly inboard to clear buckled fender flange
+  const crashTuck = input.isDeformed && !input.suspensionCollapsed ? 0.016 : 0;
+  const localOffsetX = -input.side * (staticTuck + kingpinTuck + crashTuck);
+
+  // Limit extreme camber angles that could poke the top tire shoulder through the upper fender
+  const rawCombinedCamber = input.rawCamberRad + dynamicCamber;
+  const maxCamber = input.suspensionCollapsed ? 0.42 : input.isDeformed ? 0.24 : 0.16;
+  const camberRad = Math.max(-maxCamber, Math.min(maxCamber, rawCombinedCamber));
+
+  return {
+    steerRad,
+    camberRad,
+    localOffsetX,
+    clampedBumpM,
+    localOffsetZ,
+  };
+}
+
+/**
+ * Computes the worst-case outer lateral protrusion (meters from hub straight-ahead centerline)
+ * of a wheel after applying `computeArchSafeWheelPose`. Used in unit tests to prove the tire
+ * stays within the fender arch envelope across all 3 models.
+ */
+export function computeTireOuterProtrusionM(
+  pose: ArchSafeWheelPose,
+  side: 1 | -1,
+  radius: number,
+  halfWidth: number
+): number {
+  const absSin = Math.abs(Math.sin(pose.steerRad));
+  const cosS = Math.cos(pose.steerRad);
+  const lateralOffsetSigned = pose.localOffsetX * side; // negative when tucked inboard
+  // Top-shoulder camber tuck: negative camber (-side) pulls top edge inward by radius * sin(|camber|)
+  const camberInward = -pose.camberRad * side * radius * 0.45;
+  return lateralOffsetSigned + halfWidth * cosS + radius * absSin - camberInward;
+}

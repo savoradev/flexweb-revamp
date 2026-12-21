@@ -28,15 +28,22 @@ self.addEventListener('fetch', (event) => {
   // Cache-First for heavy 3D models (/models/*) and content-hashed bundles (/assets/*)
   if (url.pathname.startsWith('/models/') || url.pathname.startsWith('/assets/')) {
     event.respondWith(
-      caches.open(CACHE_NAME).then(async (cache) => {
-        const cached = await cache.match(req);
-        if (cached) return cached;
-        const fresh = await fetch(req);
-        if (fresh && fresh.ok) {
-          cache.put(req, fresh.clone()).catch(() => {});
-        }
-        return fresh;
-      })
+      caches
+        .open(CACHE_NAME)
+        .then(async (cache) => {
+          const cached = await cache.match(req);
+          if (cached) return cached;
+          try {
+            const fresh = await fetch(req);
+            if (fresh && fresh.ok) {
+              cache.put(req, fresh.clone()).catch(() => {});
+            }
+            return fresh;
+          } catch {
+            return Response.error();
+          }
+        })
+        .catch(() => fetch(req).catch(() => Response.error()))
     );
   }
 });

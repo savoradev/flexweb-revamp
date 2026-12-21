@@ -1574,7 +1574,16 @@ export class VehicleFundamentalsSim {
     );
   }
 
-  resetPose(x = 0, z = 0, yaw = 0, vx = 0, vz = 0, yawRateThree = 0, rideHeightM = 0): void {
+  resetPose(
+    x = 0,
+    z = 0,
+    yaw = 0,
+    vx = 0,
+    vz = 0,
+    yawRateThree = 0,
+    rideHeightM = 0,
+    groundY = 0
+  ): void {
     this.x = x;
     this.z = z;
     this.vx = vx;
@@ -1586,10 +1595,10 @@ export class VehicleFundamentalsSim {
     this.pitchVel = 0;
     this.roll = 0;
     this.rollVel = 0;
-    this.heave = rideHeightM;
+    this.heave = groundY + rideHeightM;
     this.heaveVel = 0;
-    this.prevWheelGroundY = [0, 0, 0, 0];
-    this.wheelGroundY = [0, 0, 0, 0];
+    this.prevWheelGroundY = [groundY, groundY, groundY, groundY];
+    this.wheelGroundY = [groundY, groundY, groundY, groundY];
     this.wheelCompression = [0, 0, 0, 0];
 
     const fx = Math.sin(yaw);
@@ -2230,7 +2239,11 @@ export class VehicleFundamentalsSim {
 
       const targetPitch = clamp(roadPitch + accelPitch, -0.26, 0.26);
       const targetRoll = clamp(roadRoll * (0.68 + 0.26 * swayScale) + cornerRoll, -0.28, 0.28);
-      const targetHeave = clamp(avgGroundY + rideHeightM + accelHeave, -0.09, 0.65);
+      const targetHeave = clamp(
+        avgGroundY + rideHeightM + accelHeave,
+        avgGroundY - 0.14,
+        avgGroundY + 0.65
+      );
 
       const kSus = 185 * springScale;
       const kRoll = kSus * (0.82 + 0.42 * swayScale);
@@ -2254,7 +2267,7 @@ export class VehicleFundamentalsSim {
       this.heaveVel +=
         (kSus * (targetHeave - this.heave) + heaveKick - cHeave * (this.heaveVel - avgRoadVel * 0.45)) *
         h;
-      this.heave = clamp(this.heave + this.heaveVel * h, -0.12, 0.72);
+      this.heave = clamp(this.heave + this.heaveVel * h, avgGroundY - 0.18, avgGroundY + 0.72);
 
       this.wheelCompression[0] = gFL - (this.heave - rideHeightM - this.pitch * Lf + this.roll * fTrackHalf);
       this.wheelCompression[1] = gFR - (this.heave - rideHeightM - this.pitch * Lf - this.roll * fTrackHalf);

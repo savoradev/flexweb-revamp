@@ -1,6 +1,5 @@
 import React, { useRef } from 'react';
 import {
-  Building2,
   Camera,
   ChevronDown,
   ChevronLeft,
@@ -14,6 +13,7 @@ import {
   PlaneLanding,
   RotateCcw,
   Route,
+  Trees,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -32,7 +32,7 @@ interface AirportHUDProps {
   isFullscreen: boolean;
   cameraMode: AirportCameraMode;
   onSwitchToGridMap: () => void;
-  onSwitchToCityMap: () => void;
+  onSwitchToLagoMap: () => void;
   onSwitchToHighwayMap: () => void;
   onChangeStudio: (studio: StudioId) => void;
   onToggleMuted: () => void;
@@ -68,7 +68,7 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
   isFullscreen,
   cameraMode,
   onSwitchToGridMap,
-  onSwitchToCityMap,
+  onSwitchToLagoMap,
   onSwitchToHighwayMap,
   onChangeStudio,
   onToggleMuted,
@@ -261,12 +261,12 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
             </button>
             <button
               type="button"
-              data-testid="map-city-btn"
-              onClick={onSwitchToCityMap}
+              data-testid="map-lago-btn"
+              onClick={onSwitchToLagoMap}
               className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium opacity-70 hover:opacity-100 cursor-pointer"
             >
-              <Building2 className="h-3.5 w-3.5" />
-              <span>City</span>
+              <Trees className="h-3.5 w-3.5" />
+              <span>Lago di Sera</span>
             </button>
             <button
               type="button"

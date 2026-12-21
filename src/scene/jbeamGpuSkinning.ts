@@ -317,6 +317,8 @@ varying float vJBeamSoot;
 varying vec3 vJBeamRestPos;
 varying vec3 vJBeamRestNorm;
 varying float vJBeamCreaseWave;
+varying float vJBeamImpactAngle;
+varying float vJBeamBend;
 
 vec4 jbeamFetchRow0(float idx) {
   return texelFetch(uJBeamTex, ivec2(int(idx + 0.5), 0), 0);
@@ -340,13 +342,12 @@ vec2 jbeamBell(float z, float center, float invHalfW) {
   return vec2(val, dValDu * duDz);
 }
 
-// Smooth C1 sharp-crested automotive sheet-metal ridge fold: returns (ridgeVal, dRidge/dPhase)
-// Creates realistic sharp stamped-aluminum crease peaks & valleys with silky smooth Phong normals!
+// Smooth C2 macro sheet-metal fold: returns (foldVal, dFold/dPhase) with wide smooth curvature (zero vertex aliasing!)
 vec2 jbeamRidge(float phase, float eps) {
   float s = sin(phase);
   float c = cos(phase);
   float r = sqrt(s * s + eps);
-  float val = (1.0 - r) * 2.0 - 1.0; // -1 (valley) to +1 (sharp smooth ridge crest)
+  float val = (1.0 - r) * 2.0 - 1.0;
   float dValDPhase = -2.0 * (s * c) / r;
   return vec2(val, dValDPhase);
 }
@@ -355,8 +356,10 @@ struct JBeamDeformResult {
   vec3 posDelta;
   mat3 normalMat;
   float combined;
+  float bend;
   float soot;
   float creaseWave;
+  float impactAngle;
   bool applied;
 };
 
@@ -365,8 +368,10 @@ JBeamDeformResult jbeamEvaluateDeform() {
   res.posDelta = vec3(0.0);
   res.normalMat = mat3(1.0);
   res.combined = 0.0;
+  res.bend = 0.0;
   res.soot = 0.0;
   res.creaseWave = 0.5;
+  res.impactAngle = 0.0;
   res.applied = false;
 
   if (uJBeamActive <= 0.5) return res;
@@ -392,28 +397,12 @@ JBeamDeformResult jbeamEvaluateDeform() {
   float bend = max(ba.x, bb.x);
   float combined = min(1.38, dmg + bend * 0.65);
   res.combined = combined;
+  res.bend = bend;
 
   // Map vehicle rest coordinate proportionally into canonical M4 JBeam space for creases & soot
   float rx = aRestCarPos.x * uCarScale.x;
   float ry = aRestCarPos.y * uCarScale.y;
   float rz = 2.397 - (2.397 - aRestCarPos.z) * uCarScale.z;
-
-  // Multi-scale diagonal C1 smooth-ridge folds mimicking stamped automotive steel/aluminum buckling!
-  float ph1 = rx * 3.4 + rz * 4.1 + 0.42;
-  float ph2 = rx * 4.3 - rz * 3.6 + ry * 2.2 - 0.25;
-  float ph3 = rx * 7.8 + rz * 8.4 + ry * 3.1;
-  vec2 rdg1 = jbeamRidge(ph1, 0.025);
-  vec2 rdg2 = jbeamRidge(ph2, 0.032);
-  vec2 rdg3 = jbeamRidge(ph3, 0.055);
-
-  float ridgeVal = rdg1.x * 0.52 + rdg2.x * 0.34 + rdg3.x * 0.14;
-  float dRidgeDx = rdg1.y * (3.4 * 0.52) + rdg2.y * (4.3 * 0.34) + rdg3.y * (7.8 * 0.14);
-  float dRidgeDz = rdg1.y * (4.1 * 0.52) - rdg2.y * (3.6 * 0.34) + rdg3.y * (8.4 * 0.14);
-
-  float asymWave = sin(rx * 2.25 + 0.52);
-  float dAsymDx = cos(rx * 2.25 + 0.52) * 2.25;
-  // Crease valley AO factor (deep sharp metallic folds darken slightly in the valleys, brighten on ridge peaks!)
-  res.creaseWave = clamp(0.5 - 0.5 * ridgeVal, 0.0, 1.0);
 
   if (uFireSoot.y > 0.005 && rz > 0.35) {
     float sx = rx * 0.85;
@@ -447,7 +436,8 @@ JBeamDeformResult jbeamEvaluateDeform() {
   vec3 rotatedLever = uPoseRight * lever.x + uPoseUp * lever.y + uPoseFwd * lever.z;
   disp += rotatedLever - lever;
 
-  // Compute exact smooth 3D deformation gradient F = [colX, colY, colZ] across the 8-node hex cell!
+  // Compute continuous trilinear 3D deformation gradient F = [colX, colY, colZ] evaluated AT vertex (u, v, s)!
+  // Blending continuous local partials with cell average eliminates blocky hex-cell boundary creases!
   vec3 p0 = r0 + d0.xyz;
   vec3 p1 = r1 + d1.xyz;
   vec3 p2 = r2 + d2.xyz;
@@ -457,13 +447,56 @@ JBeamDeformResult jbeamEvaluateDeform() {
   vec3 p6 = r6 + d6.xyz;
   vec3 p7 = r7 + d7.xyz;
 
+  float trU = clamp(aNodeW0.y + aNodeW0.w + aNodeW1.y + aNodeW1.w, 0.0, 1.0);
+  float trV = clamp(aNodeW1.x + aNodeW1.y + aNodeW1.z + aNodeW1.w, 0.0, 1.0);
+  float trS = clamp(aNodeW0.x + aNodeW0.y + aNodeW1.x + aNodeW1.y, 0.0, 1.0);
+
   float spanX = max(0.14, 0.25 * ((r1.x - r0.x) + (r3.x - r2.x) + (r5.x - r4.x) + (r7.x - r6.x)));
   float spanY = max(0.14, 0.25 * ((r4.y - r0.y) + (r5.y - r1.y) + (r6.y - r2.y) + (r7.y - r3.y)));
   float spanZ = max(0.14, 0.25 * ((r0.z - r2.z) + (r1.z - r3.z) + (r4.z - r6.z) + (r5.z - r7.z)));
 
-  vec3 colX = (0.25 * ((p1 - p0) + (p3 - p2) + (p5 - p4) + (p7 - p6))) / spanX;
-  vec3 colY = (0.25 * ((p4 - p0) + (p5 - p1) + (p6 - p2) + (p7 - p3))) / spanY;
-  vec3 colZ = (0.25 * ((p0 - p2) + (p1 - p3) + (p4 - p6) + (p5 - p7))) / spanZ;
+  vec3 avgX = 0.25 * ((p1 - p0) + (p3 - p2) + (p5 - p4) + (p7 - p6));
+  vec3 avgY = 0.25 * ((p4 - p0) + (p5 - p1) + (p6 - p2) + (p7 - p3));
+  vec3 avgZ = 0.25 * ((p0 - p2) + (p1 - p3) + (p4 - p6) + (p5 - p7));
+
+  vec3 locX = mix(mix(p3 - p2, p1 - p0, trS), mix(p7 - p6, p5 - p4, trS), trV);
+  vec3 locY = mix(mix(p6 - p2, p7 - p3, trU), mix(p4 - p0, p5 - p1, trU), trS);
+  vec3 locZ = mix(mix(p0 - p2, p1 - p3, trU), mix(p4 - p6, p5 - p7, trU), trV);
+
+  vec3 colX = mix(avgX, locX, 0.68) / spanX;
+  vec3 colY = mix(avgY, locY, 0.68) / spanY;
+  vec3 colZ = mix(avgZ, locZ, 0.68) / spanZ;
+
+  // Derive local impact direction & left-right damage asymmetry directly from live 3D hex cell strain!
+  float shearXZ = dot(colX, colZ);
+  float latDmgGrad = (d1.w + d3.w + d5.w + d7.w) - (d0.w + d2.w + d4.w + d6.w);
+  float longStrain = clamp(1.0 - length(colZ), -0.6, 0.85);
+  float impactAngle = atan(shearXZ * 2.4 + latDmgGrad * 1.15, max(0.28, abs(longStrain) + 0.38));
+  res.impactAngle = impactAngle;
+
+  // Smooth low-frequency C2 macro buckling ONLY in vertex shader (high-frequency creases run per-pixel in fragment!)
+  // This completely eliminates coarse triangular faceting and sawtooth polygon edges on hood, fenders, and doors!
+  float ca = cos(impactAngle + 0.19);
+  float sa = sin(impactAngle + 0.19);
+  float uImp = rx * ca - rz * sa;
+  float vImp = rx * sa + rz * ca;
+  float warpU = uImp + 0.08 * sin(vImp * 2.2 + ry * 2.4 + latDmgGrad * 0.9);
+  float warpV = vImp + 0.07 * cos(uImp * 2.4 - ry * 2.0 - shearXZ * 1.1);
+
+  float ph1 = warpU * 2.25 + warpV * 2.75 + 0.37;
+  float ph2 = warpU * 3.10 - warpV * 2.65 + ry * 1.65 - 0.51;
+  vec2 rdg1 = jbeamRidge(ph1, 0.22);
+  vec2 rdg2 = jbeamRidge(ph2, 0.28);
+
+  float ridgeVal = rdg1.x * 0.64 + rdg2.x * 0.36;
+  float dRidgeDu = rdg1.y * (2.25 * 0.64) + rdg2.y * (3.10 * 0.36);
+  float dRidgeDv = rdg1.y * (2.75 * 0.64) - rdg2.y * (2.65 * 0.36);
+  float dRidgeDx = dRidgeDu * ca + dRidgeDv * sa;
+  float dRidgeDz = -dRidgeDu * sa + dRidgeDv * ca;
+
+  float asymWave = sin(warpU * 1.95 + warpV * 0.95 + 0.64) + 0.28 * cos(warpU * 3.1 - warpV * 1.9);
+  float dAsymDx = (cos(warpU * 1.95 + warpV * 0.95 + 0.64) * 1.95 - 0.28 * sin(warpU * 3.1 - warpV * 1.9) * 3.1) * ca;
+  res.creaseWave = clamp(0.5 - 0.5 * ridgeVal, 0.0, 1.0);
 
   // Hinged panel rotations (physical JBeam drives the hood V-fold; latch pop adds only a subtle unlatched gap once structural bend develops)
   if (pCode == 1 && uHingeAngles.x > 0.005) {
@@ -501,97 +534,118 @@ JBeamDeformResult jbeamEvaluateDeform() {
     }
   }
 
-  // Realistic Euro NCAP multi-scale C1 sheet-metal ridge-buckling (+ exact analytical Jacobian normals!)
-  if (combined > 0.032 && (rz > 0.12 || combined > 0.065 || pCode == 8 || pCode == 9)) {
-    float d2s = combined * min(1.26, combined * 1.48);
+  // Smooth C2 asymmetric automotive sheet-metal buckling (+ exact analytical Jacobian normals & panel/wheelhouse clearance!)
+  if (combined > 0.028 && (rz > 0.12 || rz < -1.45 || combined > 0.06 || pCode == 8 || pCode == 9 || pCode == 12 || pCode == 13)) {
+    float d2s = combined * min(1.22, combined * 1.42);
     float sideSignPanel = (pCode == 2 || pCode == 8 || pCode == 16 || pCode == 18) ? 1.0 : -1.0;
+    float clearGate = smoothstep(0.08, 0.55, combined);
 
     if (pCode == 1) {
-      // Physical JBeam already drives the true hood V-fold! Gate shader crease crisping strictly on real structural plastic bend (bend > 0.16 rad),
-      // so mild bumper taps (bend == 0) NEVER create an artificial hood V-tent while real 50-300 km/h hits show crisp stamped-aluminum creases!
-      float hoodBendGate = smoothstep(0.16, 0.72, bend);
-      float noseEdgeMask = smoothstep(1.82, 2.28, rz);
-      vec2 frontBell = jbeamBell(rz, 2.02, 2.45);
-      vec2 midBell = jbeamBell(rz, 1.46, 2.65);
-      vec2 secondaryBell = jbeamBell(rz, 1.08, 3.35);
-      float kFront = -(0.022 + bend * 0.026) * hoodBendGate;
-      float kMid = (0.014 + bend * 0.022) * hoodBendGate;
-      float kSec = -(0.010 + bend * 0.010) * hoodBendGate;
-      float rAmp = (0.0055 * noseEdgeMask * combined) + (0.016 * hoodBendGate);
+      // Stamped aluminum hood: continuous 3-crest asymmetrical accordion fold + upward skin clearance (zero engine clipping!)
+      float hoodBendGate = smoothstep(0.11, 0.62, bend);
+      float noseEdgeMask = smoothstep(1.80, 2.28, rz);
+      float shiftZ = clamp(latDmgGrad * 0.16 + shearXZ * 0.20, -0.24, 0.24);
+      vec2 frontBell = jbeamBell(rz, 2.02 + shiftZ * 0.42, 2.45);
+      vec2 midBell = jbeamBell(rz, 1.48 + shiftZ, 2.55);
+      vec2 secondaryBell = jbeamBell(rz, 1.04 + shiftZ * 0.58, 3.05);
+      float kFront = -(0.022 + bend * 0.028) * hoodBendGate;
+      float kMid = (0.024 + bend * 0.036) * hoodBendGate;
+      float kSec = -(0.011 + bend * 0.015) * hoodBendGate;
+      float rAmp = (0.0038 * noseEdgeMask * combined) + (0.0105 * hoodBendGate);
+      float skinClearance = 0.016 * clearGate;
       float hoodUp =
+        skinClearance +
         frontBell.x * kFront +
         midBell.x * kMid +
         secondaryBell.x * kSec +
         ridgeVal * rAmp +
-        asymWave * 0.010 * hoodBendGate;
+        asymWave * 0.0068 * hoodBendGate;
       float dHoodDz =
         (frontBell.y * kFront + midBell.y * kMid + secondaryBell.y * kSec + dRidgeDz * rAmp) * uCarScale.z;
-      float dHoodDx = (dRidgeDx * rAmp + dAsymDx * 0.010 * hoodBendGate) * uCarScale.x;
+      float dHoodDx = (dRidgeDx * rAmp + dAsymDx * 0.0068 * hoodBendGate) * uCarScale.x;
       disp += uPoseUp * hoodUp - uPoseFwd * (frontBell.x * (0.012 * noseEdgeMask * combined + 0.032 * hoodBendGate));
       colZ += uPoseUp * dHoodDz;
       colX += uPoseUp * dHoodDx;
     } else if (pCode == 2 || pCode == 3) {
-      // Mangled front fender arch buckling & diagonal crown kinks over the forced-back wheel!
-      vec2 archBell = jbeamBell(rz, 1.46, 1.95);
-      vec2 noseBell = jbeamBell(rz, 1.92, 2.50);
-      float kArch = sideSignPanel * (d2s * 0.032 + bend * 0.042);
-      float kNoseIn = -sideSignPanel * (d2s * 0.022);
-      float rAmpLat = 0.014 * d2s;
-      float rAmpUp = 0.009 * d2s;
+      // Front fender: continuous diagonal crown buckling + strict outward wheelhouse clearance so deformed arch never slices tire!
+      vec2 archBell = jbeamBell(rz, 1.44 + clamp(latDmgGrad * 0.12, -0.14, 0.14), 1.98);
+      vec2 noseBell = jbeamBell(rz, 1.96, 2.55);
+      float wheelArchMask = smoothstep(0.92, 0.42, ry) * archBell.x;
+      float crownMask = smoothstep(0.58, 0.88, ry);
+      float kArch = sideSignPanel * (d2s * 0.026 + bend * 0.038);
+      float kNoseIn = -sideSignPanel * (d2s * 0.016 + bend * 0.014);
+      float wheelClearOut = sideSignPanel * (0.028 * clearGate * wheelArchMask);
+      float rAmpLat = 0.0086 * d2s;
+      float rAmpUp = 0.0065 * d2s;
+      float outerClear = sideSignPanel * 0.013 * clearGate;
+      float crownLift = crownMask * archBell.x * (0.014 * d2s + 0.022 * bend);
       disp +=
-        uPoseRight * (archBell.x * kArch + noseBell.x * kNoseIn + ridgeVal * rAmpLat) +
-        uPoseUp * (ridgeVal * rAmpUp - noseBell.x * d2s * 0.018);
+        uPoseRight * (outerClear + wheelClearOut + archBell.x * kArch + noseBell.x * kNoseIn + ridgeVal * rAmpLat) +
+        uPoseUp * (crownLift + ridgeVal * rAmpUp + wheelArchMask * 0.012 * clearGate - noseBell.x * (d2s * 0.016 + bend * 0.012));
       colZ +=
         (uPoseRight * (archBell.y * kArch + noseBell.y * kNoseIn + dRidgeDz * rAmpLat) +
-          uPoseUp * (dRidgeDz * rAmpUp - noseBell.y * d2s * 0.018)) * uCarScale.z;
+          uPoseUp * (crownMask * archBell.y * (0.014 * d2s + 0.022 * bend) + dRidgeDz * rAmpUp - noseBell.y * (d2s * 0.016 + bend * 0.012))) * uCarScale.z;
       colX += (uPoseRight * (dRidgeDx * rAmpLat) + uPoseUp * (dRidgeDx * rAmpUp)) * uCarScale.x;
     } else if (pCode == 4 || pCode == 5 || pCode == 16 || pCode == 17) {
-      // Front bumper fascia, kidney grille & splitter: JBeam handles physical longitudinal crush; shader adds crisp local
-      // inward cave & folded fascia creases WITHOUT pushing the painted bumper behind the radiator, crash bar, or front wheels!
-      float rAmp = 0.018 * combined + 0.010 * d2s;
-      vec2 centerCave = jbeamBell(abs(rx), 0.14, 1.75);
-      float inwardCave = combined * (0.028 + 0.034 * centerCave.x) + d2s * (0.018 + 0.018 * centerCave.x);
-      disp += uPoseUp * (-(combined * 0.014 + d2s * 0.016 + asymWave * (combined * 0.008 + d2s * 0.010)) + ridgeVal * rAmp * 0.65)
-            - uPoseFwd * inwardCave
-            + uPoseRight * (ridgeVal * rAmp * 0.92);
-      colX += (-uPoseUp * (dAsymDx * (combined * 0.008 + d2s * 0.010) - dRidgeDx * rAmp * 0.65) + uPoseRight * (dRidgeDx * rAmp * 0.92)) * uCarScale.x;
-      colZ += (uPoseUp * (dRidgeDz * rAmp * 0.65) + uPoseRight * (dRidgeDz * rAmp * 0.92)) * uCarScale.z;
+      // Front bumper fascia & grille: smooth continuous macro fold while staying proud of inner radSupport
+      float rAmp = 0.0095 * combined + 0.0062 * d2s;
+      float hitOffsetX = clamp(latDmgGrad * 0.28, -0.45, 0.45);
+      vec2 impactCave = jbeamBell(rx - hitOffsetX, 0.0, 1.85);
+      float inwardCave = combined * (0.024 + 0.028 * impactCave.x) + d2s * (0.016 + 0.016 * impactCave.x);
+      disp += uPoseUp * (-(combined * 0.011 + d2s * 0.012 + asymWave * (combined * 0.0046 + d2s * 0.0054)) + ridgeVal * rAmp * 0.52)
+            - uPoseFwd * (inwardCave - 0.013 * clearGate)
+            + uPoseRight * (ridgeVal * rAmp * 0.72);
+      colX += (-uPoseUp * (dAsymDx * (combined * 0.0046 + d2s * 0.0054) - dRidgeDx * rAmp * 0.52) + uPoseRight * (dRidgeDx * rAmp * 0.72)) * uCarScale.x;
+      colZ += (uPoseUp * (dRidgeDz * rAmp * 0.52) + uPoseRight * (dRidgeDz * rAmp * 0.72)) * uCarScale.z;
     } else if (pCode == 6) {
+      // Radiator support & crash bar: recessed cleanly behind outer bumper & below hood to avoid panel interpenetration
       float frontBias = clamp((rz - 1.45) * 1.17647059, 0.0, 1.0);
       float sgn = rx >= 0.0 ? 1.0 : -1.0;
-      disp += -uPoseFwd * (d2s * (0.042 + 0.068 * frontBias))
+      disp += -uPoseFwd * (0.025 * clearGate + d2s * (0.044 + 0.072 * frontBias))
             - uPoseRight * (sgn * d2s * 0.032 * frontBias)
-            - uPoseUp * (d2s * 0.030);
+            - uPoseUp * (0.026 * clearGate + d2s * 0.034);
     } else if (pCode == 7) {
+      // Engine block & subframe: tuck cleanly downward/rearward beneath folded hood
       float frontBias = clamp((rz - 0.95) * 0.86956522, 0.0, 1.0);
-      float twist = asymWave * d2s * 0.018;
-      disp += -uPoseFwd * (d2s * (0.032 + 0.062 * frontBias))
-            + uPoseRight * (twist * 0.5)
-            - uPoseUp * (d2s * (0.026 + 0.034 * frontBias) + twist * 0.4);
+      float twist = asymWave * d2s * 0.014;
+      disp += -uPoseFwd * (0.022 * clearGate + d2s * (0.034 + 0.064 * frontBias))
+            + uPoseRight * (twist * 0.45)
+            - uPoseUp * (0.028 * clearGate + d2s * (0.030 + 0.038 * frontBias) + twist * 0.35);
     } else if (pCode == 8 || pCode == 9) {
-      // Euro NCAP side-impact door pocket caving inward around B-pillar with upper beltline ridge & lower rocker fold
-      vec2 seamBell = jbeamBell(rz, 0.54, 2.05);
-      vec2 sidePocket = jbeamBell(rz, -0.05, 1.85);
-      float kDoorOut = sideSignPanel * (bend * 0.042 + d2s * 0.022);
-      float kDoorIn = -sideSignPanel * (d2s * 0.054 + bend * 0.034);
-      float rAmp = 0.016 * d2s;
+      // Doors: continuous beltline wave & pocket deformation following frontal/side impact energy
+      vec2 seamBell = jbeamBell(rz, 0.56, 2.08);
+      vec2 sidePocket = jbeamBell(rz, -0.05 + clamp(shearXZ * 0.26, -0.26, 0.26), 1.85);
+      float kDoorOut = sideSignPanel * (bend * 0.040 + d2s * 0.020);
+      float kDoorIn = -sideSignPanel * (d2s * 0.048 + bend * 0.030);
+      float rAmp = 0.0088 * d2s;
       disp +=
-        uPoseRight * (seamBell.x * kDoorOut + sidePocket.x * kDoorIn + ridgeVal * rAmp) +
-        uPoseUp * (ridgeVal * rAmp * 0.45);
+        uPoseRight * (sideSignPanel * 0.007 * clearGate + seamBell.x * kDoorOut + sidePocket.x * kDoorIn + ridgeVal * rAmp) +
+        uPoseUp * (ridgeVal * rAmp * 0.40);
       colZ +=
         (uPoseRight * (seamBell.y * kDoorOut + sidePocket.y * kDoorIn + dRidgeDz * rAmp) +
-          uPoseUp * (dRidgeDz * rAmp * 0.45)) * uCarScale.z;
-      colX += (uPoseRight * (dRidgeDx * rAmp) + uPoseUp * (dRidgeDx * rAmp * 0.45)) * uCarScale.x;
+          uPoseUp * (dRidgeDz * rAmp * 0.40)) * uCarScale.z;
+      colX += (uPoseRight * (dRidgeDx * rAmp) + uPoseUp * (dRidgeDx * rAmp * 0.40)) * uCarScale.x;
     } else if (pCode == 12) {
-      // Dramatic BeamNG roof header & mid-roof longitudinal buckling at high speed
-      vec2 roofBell = jbeamBell(rz, 0.05, 1.72);
-      float kRoof = -(bend * 0.056 + d2s * 0.038) + asymWave * 0.016 * d2s;
-      float rAmp = 0.012 * d2s;
-      disp += uPoseUp * (roofBell.x * kRoof + ridgeVal * rAmp);
-      colZ += uPoseUp * (roofBell.y * kRoof + dRidgeDz * rAmp) * uCarScale.z;
-      colX += uPoseUp * (roofBell.x * dAsymDx * 0.016 * d2s + dRidgeDx * rAmp) * uCarScale.x;
+      // Roof skin: smooth asymmetric oil-canning & windshield-header buckling on 150-200 km/h frontal/pole & rollovers
+      vec2 roofBell = jbeamBell(rz, 0.14 + clamp(shearXZ * 0.20, -0.20, 0.20), 1.82);
+      vec2 headerBell = jbeamBell(rz, 0.62, 2.85);
+      float kRoof = -(bend * 0.068 + d2s * 0.048) + asymWave * 0.012 * d2s;
+      float kHeader = (bend * 0.026 + d2s * 0.018);
+      float rAmp = 0.0078 * d2s;
+      disp += uPoseUp * (roofBell.x * kRoof + headerBell.x * kHeader + ridgeVal * rAmp);
+      colZ += uPoseUp * (roofBell.y * kRoof + headerBell.y * kHeader + dRidgeDz * rAmp) * uCarScale.z;
+      colX += uPoseUp * (roofBell.x * dAsymDx * 0.012 * d2s + dRidgeDx * rAmp) * uCarScale.x;
+    } else if (pCode == 13) {
+      // Trunk lid + attached Performance CS spoiler & mounting stanchions deform together on rear impacts
+      vec2 trunkBell = jbeamBell(rz, -1.96, 2.30);
+      float kTrunkUp = (bend * 0.030 + d2s * 0.022);
+      float rAmp = 0.0065 * d2s;
+      disp += uPoseUp * (trunkBell.x * kTrunkUp + ridgeVal * rAmp)
+            + uPoseFwd * (trunkBell.x * d2s * 0.020);
+      colZ += uPoseUp * (trunkBell.y * kTrunkUp + dRidgeDz * rAmp) * uCarScale.z;
+      colX += uPoseUp * (dRidgeDx * rAmp) * uCarScale.x;
     } else {
-      float rAmp = 0.008 * d2s;
+      float rAmp = 0.0045 * d2s;
       disp += (uPoseRight + uPoseUp) * (ridgeVal * rAmp);
       colZ += (uPoseRight + uPoseUp) * (dRidgeDz * rAmp) * uCarScale.z;
     }
@@ -599,8 +653,8 @@ JBeamDeformResult jbeamEvaluateDeform() {
 
   // Regularize deformation gradient against extreme pancake collapse so smooth normals NEVER invert or go black!
   float detF = dot(colX, cross(colY, colZ));
-  if (detF < 0.22) {
-    float reg = clamp((0.22 - detF) / 0.22, 0.0, 0.62);
+  if (detF < 0.28) {
+    float reg = clamp((0.28 - detF) / 0.28, 0.0, 0.65);
     colX = mix(colX, uPoseRight, reg);
     colY = mix(colY, uPoseUp, reg);
     colZ = mix(colZ, uPoseFwd, reg);
@@ -610,9 +664,9 @@ JBeamDeformResult jbeamEvaluateDeform() {
   vec3 cofX = cross(colY, colZ);
   vec3 cofY = cross(colZ, colX);
   vec3 cofZ = cross(colX, colY);
-  // Gently cap extreme anisotropic normal amplification on 80%+ crushed panels while keeping razor-sharp crease shading
+  // Cap anisotropic normal amplification so coarse deformed triangles keep velvety-smooth shading
   float maxCof = max(0.001, max(length(cofX), max(length(cofY), length(cofZ))));
-  float minCof = maxCof * 0.24;
+  float minCof = maxCof * 0.30;
   if (length(cofX) < minCof && length(cofX) > 1e-4) cofX = normalize(cofX) * minCof;
   if (length(cofY) < minCof && length(cofY) > 1e-4) cofY = normalize(cofY) * minCof;
   if (length(cofZ) < minCof && length(cofZ) > 1e-4) cofZ = normalize(cofZ) * minCof;
@@ -642,10 +696,10 @@ export function patchMaterialForJBeamGpuSkinning(
 ): void {
   const prevCompile = mat.onBeforeCompile;
   const cacheSuffix = isDepthOnly
-    ? 'jbeam-gpu-depth-v5'
+    ? 'jbeam-gpu-depth-v9'
     : isCarPaint
-      ? 'jbeam-gpu-paint-v5'
-      : 'jbeam-gpu-std-v5';
+      ? 'jbeam-gpu-paint-v9'
+      : 'jbeam-gpu-std-v9';
 
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
@@ -683,7 +737,10 @@ export function patchMaterialForJBeamGpuSkinning(
         vJBeamDmg = jbRes.combined;
         vJBeamSoot = jbRes.soot;
         vJBeamRestPos = aRestCarPos;
+        vJBeamRestNorm = vec3(0.0, 1.0, 0.0);
         vJBeamCreaseWave = jbRes.creaseWave;
+        vJBeamImpactAngle = jbRes.impactAngle;
+        vJBeamBend = jbRes.bend;
         if (jbRes.applied) {
           transformed += jbRes.posDelta;
         }
@@ -711,7 +768,7 @@ export function patchMaterialForJBeamGpuSkinning(
       return;
     }
 
-    // Lit materials: evaluate smooth Jacobian ONCE in <beginnormal_vertex> and apply to BOTH smooth objectNormal & transformed!
+    // Lit materials: evaluate smooth trilinear Jacobian ONCE in <beginnormal_vertex> and apply to BOTH smooth objectNormal & transformed!
     const hasBeginNormal = shader.vertexShader.includes('#include <beginnormal_vertex>');
     if (hasBeginNormal) {
       shader.vertexShader = shader.vertexShader
@@ -724,6 +781,8 @@ export function patchMaterialForJBeamGpuSkinning(
           vJBeamRestPos = aRestCarPos;
           vJBeamRestNorm = normalize(objectNormal);
           vJBeamCreaseWave = jbRes.creaseWave;
+          vJBeamImpactAngle = jbRes.impactAngle;
+          vJBeamBend = jbRes.bend;
           if (jbRes.applied) {
             vec3 jbNorm = jbRes.normalMat * objectNormal;
             float jbNLenSq = dot(jbNorm, jbNorm);
@@ -756,6 +815,8 @@ export function patchMaterialForJBeamGpuSkinning(
         vJBeamRestPos = aRestCarPos;
         vJBeamRestNorm = vec3(0.0, 1.0, 0.0);
         vJBeamCreaseWave = jbRes.creaseWave;
+        vJBeamImpactAngle = jbRes.impactAngle;
+        vJBeamBend = jbRes.bend;
         if (jbRes.applied) {
           transformed += jbRes.posDelta;
         }
@@ -766,7 +827,10 @@ export function patchMaterialForJBeamGpuSkinning(
       );
     }
 
-    // Fragment shader: ZERO dFdx/dFdy flat-triangle normal injection! 100% silky-smooth Phong reflections + HD GPU Raindrops!
+    const hasNormalMaps = shader.fragmentShader.includes('#include <normal_fragment_maps>');
+
+    // Fragment shader: ZERO dFdx/dFdy flat-triangle normal injection!
+    // Per-pixel continuous asymmetric sheet-metal creases + silky Phong reflections + HD GPU Raindrops!
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
@@ -782,6 +846,8 @@ export function patchMaterialForJBeamGpuSkinning(
       varying vec3 vJBeamRestPos;
       varying vec3 vJBeamRestNorm;
       varying float vJBeamCreaseWave;
+      varying float vJBeamImpactAngle;
+      varying float vJBeamBend;
       float jbeamSootHash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
       }
@@ -794,6 +860,45 @@ export function patchMaterialForJBeamGpuSkinning(
         float c = jbeamSootHash(i + vec2(0.0, 1.0));
         float d = jbeamSootHash(i + vec2(1.0, 1.0));
         return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+      // Smooth per-pixel continuous asymmetric automotive sheet-metal micro-creases
+      // Returns vec3(gradU, gradV, valleyAO) evaluated at infinite screen resolution (ZERO triangular faceting!)
+      vec3 jbeamEvalSheetCrease(vec3 restPos, vec3 restNorm, float impactAngle, float dmg, float bend) {
+        vec3 an = abs(restNorm);
+        vec2 p2;
+        if (an.y > 0.55) {
+          p2 = vec2(restPos.x, restPos.z);
+        } else if (an.x > an.z) {
+          p2 = vec2(restPos.z, restPos.y * 1.15);
+        } else {
+          p2 = vec2(restPos.x, restPos.y * 1.15);
+        }
+        float ca = cos(impactAngle + 0.23);
+        float sa = sin(impactAngle + 0.23);
+        vec2 rotP = vec2(p2.x * ca - p2.y * sa, p2.x * sa + p2.y * ca);
+        // Smooth organic domain warp so folds flow continuously along stamped panel contours
+        vec2 q = rotP + vec2(
+          0.11 * sin(rotP.y * 2.8 + restPos.y * 2.4 + 0.4),
+          0.10 * cos(rotP.x * 3.1 - restPos.z * 2.0 - 0.7)
+        );
+        // 3 sweeping C2 octaves of directional aluminum/steel crumple folds (no blocky facets, no dimpled foil!)
+        float phA = q.x * 3.8 + q.y * 5.2 + 0.41;
+        float phB = q.x * 6.4 - q.y * 5.6 + restPos.y * 3.2 - 0.63;
+        float phC = q.x * 9.6 + q.y * 8.4 - restPos.x * 3.8 + 1.12;
+
+        float sA = sin(phA); float cA = cos(phA); float rA = sqrt(sA * sA + 0.14);
+        float sB = sin(phB); float cB = cos(phB); float rB = sqrt(sB * sB + 0.18);
+        float sC = sin(phC); float cC = cos(phC); float rC = sqrt(sC * sC + 0.26);
+
+        float val = ((1.0 - rA) * 0.56 + (1.0 - rB) * 0.34 + (1.0 - rC) * 0.10);
+        float dA = -(sA * cA) / rA * 0.56;
+        float dB = -(sB * cB) / rB * 0.34;
+        float dC = -(sC * cC) / rC * 0.10;
+
+        float gU = dA * 3.8 + dB * 6.4 + dC * 9.6;
+        float gV = dA * 5.2 - dB * 5.6 + dC * 8.4;
+        float strength = smoothstep(0.05, 0.54, dmg) * (0.031 + 0.029 * clamp(bend, 0.0, 1.0));
+        return vec3(gU * strength, gV * strength, clamp(1.0 - val * 1.15, 0.0, 1.0));
       }
       // Realistic Sparse Flowing Raindrops (returns vec4(normalOffsetX, normalOffsetY, dropMask, crestSpec))
       vec4 jbeamRainDropLayer(vec2 uv, float t, float scale) {
@@ -872,40 +977,61 @@ export function patchMaterialForJBeamGpuSkinning(
           float tearN = (jbeamSootNoise(vec2(vJBeamRestPos.x * 5.2, vJBeamRestPos.y * 6.4)) - 0.5) * 0.14;
           if (abs(vJBeamRestPos.z - (uChassisSplitZ + tearN)) < 0.085) discard;
         }`
-      )
-      .replace(
-        '#include <normal_fragment_maps>',
-        `#include <normal_fragment_maps>
-        float jbRainMask = 0.0;
-        float jbRainCrest = 0.0;
-        vec2 jbRainGrad = vec2(0.0);
-        if (uRainAmount > 0.01 && vJBeamRestPos.y > 0.14) {
-          vec4 jbRain = jbeamEvalCarRain(vJBeamRestPos, vJBeamRestNorm, uRainTime, uRainSpeedMs);
-          jbRainGrad = jbRain.xy * uRainAmount;
-          jbRainMask = jbRain.z * uRainAmount;
-          jbRainCrest = jbRain.w * uRainAmount;
-          normal = normalize(normal + vec3(jbRainGrad.x, jbRainGrad.y, 0.0) * 0.36);
-        }`
-      )
-      .replace(
-        '#include <clearcoat_normal_fragment_maps>',
-        `#include <clearcoat_normal_fragment_maps>
-        #ifdef USE_CLEARCOAT
-        if (jbRainMask > 0.01) {
-          clearcoatNormal = normalize(clearcoatNormal + vec3(jbRainGrad.x, jbRainGrad.y, 0.0) * 0.52);
-        }
-        #endif`
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-        if (uRainAmount > 0.01) {
-          roughnessFactor = mix(roughnessFactor, 0.025, uRainAmount * 0.72);
-        }`
       );
 
-    if (isCarPaint) {
-      // Pure glossy UE5 metallic micro-flake clearcoat paint with subtle crease-valley depth & engine fire soot (ZERO grey scratches!)
+    if (hasNormalMaps) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+          float jbRainMask = 0.0;
+          float jbRainCrest = 0.0;
+          vec2 jbRainGrad = vec2(0.0);
+          vec2 jbCreaseGrad = vec2(0.0);
+          float jbCreaseAO = 0.5;
+          if (uJBeamActive > 0.5 && vJBeamDmg > 0.05 && vJBeamRestPos.y > 0.12) {
+            vec3 jbCr = jbeamEvalSheetCrease(vJBeamRestPos, vJBeamRestNorm, vJBeamImpactAngle, vJBeamDmg, vJBeamBend);
+            jbCreaseGrad = clamp(jbCr.xy, vec2(-0.20), vec2(0.20));
+            jbCreaseAO = jbCr.z;
+            vec3 jbRefUp = abs(normal.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+            vec3 jbT1 = normalize(cross(jbRefUp, normal));
+            vec3 jbT2 = cross(normal, jbT1);
+            normal = normalize(normal + jbT1 * jbCreaseGrad.x + jbT2 * jbCreaseGrad.y);
+          }
+          if (uRainAmount > 0.01 && vJBeamRestPos.y > 0.14) {
+            vec4 jbRain = jbeamEvalCarRain(vJBeamRestPos, vJBeamRestNorm, uRainTime, uRainSpeedMs);
+            jbRainGrad = jbRain.xy * uRainAmount;
+            jbRainMask = jbRain.z * uRainAmount;
+            jbRainCrest = jbRain.w * uRainAmount;
+            normal = normalize(normal + vec3(jbRainGrad.x, jbRainGrad.y, 0.0) * 0.36);
+          }`
+        )
+        .replace(
+          '#include <clearcoat_normal_fragment_maps>',
+          `#include <clearcoat_normal_fragment_maps>
+          #ifdef USE_CLEARCOAT
+          if (uJBeamActive > 0.5 && vJBeamDmg > 0.05 && vJBeamRestPos.y > 0.12) {
+            vec3 jbCcRef = abs(clearcoatNormal.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+            vec3 jbCcT1 = normalize(cross(jbCcRef, clearcoatNormal));
+            vec3 jbCcT2 = cross(clearcoatNormal, jbCcT1);
+            clearcoatNormal = normalize(clearcoatNormal + jbCcT1 * jbCreaseGrad.x * 0.85 + jbCcT2 * jbCreaseGrad.y * 0.85);
+          }
+          if (jbRainMask > 0.01) {
+            clearcoatNormal = normalize(clearcoatNormal + vec3(jbRainGrad.x, jbRainGrad.y, 0.0) * 0.52);
+          }
+          #endif`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          if (uRainAmount > 0.01) {
+            roughnessFactor = mix(roughnessFactor, 0.025, uRainAmount * 0.72);
+          }`
+        );
+    }
+
+    if (isCarPaint && hasNormalMaps) {
+      // Pure glossy UE5 metallic micro-flake clearcoat paint with subtle per-pixel crease-valley depth & engine fire soot
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -919,8 +1045,9 @@ export function patchMaterialForJBeamGpuSkinning(
           }
           if (uJBeamActive > 0.5) {
             if (vJBeamDmg > 0.08) {
-              float creaseShade = clamp(1.0 - (vJBeamDmg - 0.08) * (0.18 + vJBeamCreaseWave * 0.08), 0.64, 1.0);
-              diffuseColor.rgb *= vec3(creaseShade, creaseShade * 0.99, creaseShade * 0.98);
+              float pxCreaseVal = jbeamEvalSheetCrease(vJBeamRestPos, vJBeamRestNorm, vJBeamImpactAngle, vJBeamDmg, vJBeamBend).z;
+              float creaseShade = clamp(1.0 - (vJBeamDmg - 0.08) * (0.14 + pxCreaseVal * 0.09), 0.68, 1.0);
+              diffuseColor.rgb *= vec3(creaseShade, creaseShade * 0.992, creaseShade * 0.985);
             }
             if (vJBeamSoot > 0.02) {
               float sootN = 0.65 + 0.35 * jbeamSootNoise(vJBeamRestPos.xz * 7.5);
@@ -932,6 +1059,10 @@ export function patchMaterialForJBeamGpuSkinning(
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
+          if (uJBeamActive > 0.5 && vJBeamDmg > 0.32) {
+            float scuffR = smoothstep(0.32, 0.92, vJBeamDmg) * 0.16;
+            roughnessFactor = clamp(roughnessFactor + scuffR, 0.0, 0.92);
+          }
           if (uJBeamActive > 0.5 && vJBeamSoot > 0.02) {
             roughnessFactor = mix(roughnessFactor, 0.94, clamp(vJBeamSoot, 0.0, 0.92));
           }`
@@ -949,15 +1080,18 @@ export function patchMaterialForJBeamGpuSkinning(
             float jbNdv = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
             float jbInv = 1.0 - jbNdv;
             float jbFresnel = jbInv * jbInv * jbInv;
-            outgoingLight *= mix(1.0, 0.88, jbFresnel * 0.45);
+            // Two-stage automotive metallic flop: richer deep pigment at grazing angles & subtle lower-rocker ground AO
+            float jbLowerAO = mix(0.84, 1.0, smoothstep(0.08, 0.46, vJBeamRestPos.y));
+            float jbFlop = mix(1.0, 0.82, jbFresnel * 0.52);
+            outgoingLight *= jbLowerAO * jbFlop;
             float jbLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
-            if (jbLuma > 0.28) {
-              float jbHighlightGate = smoothstep(0.28, 0.95, jbLuma);
-              vec3 jbFlakeCell = floor(vJBeamRestPos * 640.0);
+            if (jbLuma > 0.24) {
+              float jbHighlightGate = smoothstep(0.24, 0.88, jbLuma);
+              vec3 jbFlakeCell = floor(vJBeamRestPos * 840.0);
               float jbFlakeA = fract(sin(dot(jbFlakeCell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
               float jbSootMask = uJBeamActive > 0.5 ? (1.0 - clamp(vJBeamSoot * 1.15, 0.0, 1.0)) : 1.0;
-              float jbGlint = smoothstep(0.86, 0.995, jbFlakeA) * jbHighlightGate * jbSootMask * metalnessFactor;
-              outgoingLight += (diffuseColor.rgb * 1.15 + vec3(0.14, 0.13, 0.11)) * jbGlint * 0.16;
+              float jbGlint = smoothstep(0.88, 0.996, jbFlakeA) * jbHighlightGate * jbSootMask * metalnessFactor;
+              outgoingLight += (diffuseColor.rgb * 1.10 + vec3(0.12, 0.12, 0.11)) * jbGlint * 0.14;
             }
             if (jbRainMask > 0.02) {
               // Transparent refractive clear-water bead: subtle dark lower meniscus + tiny lighting-gated specular glint (ZERO white foam!)
@@ -970,7 +1104,7 @@ export function patchMaterialForJBeamGpuSkinning(
           }
           #include <opaque_fragment>`
         );
-    } else {
+    } else if (hasNormalMaps) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
         `{
