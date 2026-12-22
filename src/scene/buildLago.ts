@@ -565,15 +565,15 @@ export function buildLagoMap(
 
   // 1. Golden-Hour Italian Alpine Sky Dome with Sun Disc & Soft Volumetric Clouds
   const skyUniforms = {
-    uZenith: { value: new THREE.Color('#275c96') },
-    uMidSky: { value: new THREE.Color('#7aa3c8') },
-    uHorizon: { value: new THREE.Color('#e2d2ae') },
+    uZenith: { value: new THREE.Color('#3e71b5') },
+    uMidSky: { value: new THREE.Color('#86aacd') },
+    uHorizon: { value: new THREE.Color('#dfe8f2') },
     uGround: { value: new THREE.Color('#3a483a') },
     uCloudLit: { value: new THREE.Color('#fff5dc') },
     uCloudShade: { value: new THREE.Color('#86939e') },
     uSunColor: { value: new THREE.Color('#ffda92') },
     // Warm golden sun positioned down the Bosco Verde forest corridor so sunbeams glow straight ahead!
-    uSunDir: { value: new THREE.Vector3(-0.22, 0.30, 0.92).normalize() },
+    uSunDir: { value: new THREE.Vector3(-0.22, 0.25, 0.92).normalize() },
     uSunStrength: { value: 1.05 },
     uCloudCoverage: { value: 0.46 },
     uStarStrength: { value: 0.0 },
@@ -643,7 +643,7 @@ export function buildLagoMap(
     uWetness: { value: 0.56 }, // Damp morning alpine mist even in clear Day mode -> vivid reflections!
     uRainTime: { value: 0.0 },
     uIsNight: { value: 0.0 },
-    uSkyHorizon: { value: new THREE.Color('#e0cf9f') },
+    uSkyHorizon: { value: new THREE.Color('#dfe4ea') },
     uSkyZenith: { value: new THREE.Color('#5a7562') }, // Warm forest canopy & sky bounce reflection
   };
 
@@ -965,7 +965,7 @@ export function buildLagoMap(
     uDeepColor: { value: new THREE.Color('#134650') },
     uShallowColor: { value: new THREE.Color('#276a6c') },
     uSkyColor: { value: new THREE.Color('#9ab7c8') },
-    uFogColor: { value: new THREE.Color('#c2b89b') },
+    uFogColor: { value: new THREE.Color('#bacdde') },
     uFogDensity: { value: 0.00175 },
   };
   const waterGeo = new THREE.PlaneGeometry(520, 620, 1, 1);
@@ -1597,8 +1597,8 @@ export function buildLagoMap(
   for (const s of extraShadows) s.g.visible = false;
 
   // 10. Golden-Hour 3-Point Alpine Lighting Rig + 2 Recycled Warm Lakeside Lamp PointLights
-  const keyLightOffset = new THREE.Vector3(-24, 34, 48);
-  const keyLight = new THREE.DirectionalLight('#ffe4b5', 2.85);
+  const keyLightOffset = new THREE.Vector3(-24, 15, 48);
+  const keyLight = new THREE.DirectionalLight('#ffe4b5', 3.0);
   keyLight.position.set(
     LAGO_SPEC.spawnX + keyLightOffset.x,
     LAGO_SPEC.spawnY + keyLightOffset.y,
@@ -1608,17 +1608,17 @@ export function buildLagoMap(
   keyLight.castShadow = !isSoftwareGl;
   keyLight.shadow.mapSize.set(1536, 1536);
   keyLight.shadow.camera.near = 6;
-  keyLight.shadow.camera.far = 140;
-  keyLight.shadow.camera.left = -26;
-  keyLight.shadow.camera.right = 26;
-  keyLight.shadow.camera.top = 26;
-  keyLight.shadow.camera.bottom = -26;
+  keyLight.shadow.camera.far = 175;
+  keyLight.shadow.camera.left = -34;
+  keyLight.shadow.camera.right = 34;
+  keyLight.shadow.camera.top = 34;
+  keyLight.shadow.camera.bottom = -34;
   keyLight.shadow.bias = -0.0005;
-  keyLight.shadow.normalBias = 0.025;
+  keyLight.shadow.normalBias = 0.04;
   scene.add(keyLight);
   scene.add(keyLight.target);
 
-  const hemiLight = new THREE.HemisphereLight('#96bce3', '#3b4931', 0.82);
+  const hemiLight = new THREE.HemisphereLight('#8494a8', '#3b4931', 0.82);
   scene.add(hemiLight);
 
   const rimLight = new THREE.DirectionalLight('#c8def6', 0.68);
@@ -1713,9 +1713,9 @@ export function buildLagoMap(
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.56;
     } else {
       // Iconic Golden-Hour Sun-Drenched Bosco Verde & Lago di Sera look!
-      skyUniforms.uZenith.value.set('#275c96');
-      skyUniforms.uMidSky.value.set('#7aa3c8');
-      skyUniforms.uHorizon.value.set('#e2d2ae');
+      skyUniforms.uZenith.value.set('#3e71b5');
+      skyUniforms.uMidSky.value.set('#86aacd');
+      skyUniforms.uHorizon.value.set('#dfe8f2');
       skyUniforms.uGround.value.set('#3a483a');
       skyUniforms.uCloudLit.value.set('#fff5dc');
       skyUniforms.uCloudShade.value.set('#86939e');
@@ -1723,21 +1723,21 @@ export function buildLagoMap(
       skyUniforms.uStarStrength.value = 0.0;
       skyUniforms.uCloudCoverage.value = 0.46;
 
-      roadUniforms.uSkyHorizon.value.set('#e0cf9f');
+      roadUniforms.uSkyHorizon.value.set('#dfe4ea');
       roadUniforms.uSkyZenith.value.set('#5a7562');
       waterUniforms.uDeepColor.value.set('#134650');
       waterUniforms.uShallowColor.value.set('#276a6c');
       waterUniforms.uSkyColor.value.set('#9ab7c8');
       waterUniforms.uSunColor.value.set('#ffe09e');
-      waterUniforms.uFogColor.value.set('#c4ba9b');
+      waterUniforms.uFogColor.value.set('#bacdde');
       waterUniforms.uFogDensity.value = 0.00165;
 
-      scene.background = new THREE.Color('#c4ba9b');
-      scene.fog = new THREE.FogExp2('#c4ba9b', 0.00165);
+      scene.background = new THREE.Color('#bacdde');
+      scene.fog = new THREE.FogExp2('#bacdde', 0.00165);
 
       keyLight.color.set('#ffe4b5');
-      keyLight.intensity = 2.85;
-      hemiLight.color.set('#96bce3');
+      keyLight.intensity = 3.0;
+      hemiLight.color.set('#8494a8');
       hemiLight.groundColor.set('#3b4931');
       hemiLight.intensity = 0.82;
       rimLight.intensity = 0.68;
