@@ -237,7 +237,7 @@ export type WeatherId = 'clear' | 'rain';
 
 export type GraphicsQualityId = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
 
-export type ResolutionScaleId = 'auto' | '0.5' | '0.75' | '1' | '1.25' | '1.5';
+export type ResolutionScaleId = 'auto' | '0.5' | '0.75' | '1' | '1.25' | '1.5' | '2';
 
 export const GRAPHICS_QUALITY_PRESETS: ReadonlyArray<{ id: GraphicsQualityId; label: string }> = [
   { id: 'auto', label: 'Auto' },
@@ -254,6 +254,7 @@ export const RESOLUTION_SCALE_PRESETS: ReadonlyArray<{ id: ResolutionScaleId; la
   { id: '1', label: '100%' },
   { id: '1.25', label: '125%' },
   { id: '1.5', label: '150%' },
+  { id: '2', label: '200%' },
 ];
 export type CameraPresetId =
   | 'grid100'

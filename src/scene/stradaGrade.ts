@@ -24,12 +24,24 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
  *
  * Quality gating is owned by the caller: `low` quality renders direct
  * (no composer), software GL gets grade-only (no bloom).
+ *
+ * MSAA: rendering through the composer bypasses the canvas' native
+ * antialias, so the composer's render targets must carry their own
+ * samples — the default EffectComposer target has 0, which left every
+ * edge stair-stepped even at Ultra + 150% resolution (Hugo's preview
+ * review 2026-12-22). Caller sets samples per quality tier
+ * (medium 2 / auto+high 4 / ultra 8, clamped to the GPU's MAX_SAMPLES).
  */
 export class StradaGradePipeline {
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
   private readonly gradePass: ShaderPass;
   private bloomEnabled = true;
+  private width: number;
+  private height: number;
+  private pixelRatio: number;
+  private samples: number;
+  private readonly maxSamples: number;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -38,7 +50,20 @@ export class StradaGradePipeline {
     width: number,
     height: number
   ) {
-    this.composer = new EffectComposer(renderer);
+    this.width = width;
+    this.height = height;
+    this.pixelRatio = renderer.getPixelRatio();
+    const gl = renderer.getContext();
+    this.maxSamples =
+      typeof WebGL2RenderingContext !== 'undefined' &&
+      gl instanceof WebGL2RenderingContext
+        ? gl.getParameter(gl.MAX_SAMPLES)
+        : 0;
+    this.samples = this.clampSamples(4);
+    this.composer = new EffectComposer(
+      renderer,
+      this.createRenderTarget(this.samples)
+    );
     this.composer.addPass(new RenderPass(scene, camera));
 
     this.bloomPass = new UnrealBloomPass(
@@ -139,11 +164,44 @@ export class StradaGradePipeline {
   }
 
   public setSize(width: number, height: number): void {
+    this.width = width;
+    this.height = height;
     this.composer.setSize(width, height);
   }
 
   public setPixelRatio(pixelRatio: number): void {
+    this.pixelRatio = pixelRatio;
     this.composer.setPixelRatio(pixelRatio);
+  }
+
+  /**
+   * MSAA samples for the composer's render targets (0 = off, software GL).
+   * Changing samples needs fresh framebuffers, so the composer buffers are
+   * reset with a new target; passes and their sizes are untouched.
+   */
+  public setSamples(samples: number): void {
+    const next = this.clampSamples(samples);
+    if (next === this.samples) return;
+    this.samples = next;
+    this.composer.reset(this.createRenderTarget(next));
+  }
+
+  public get currentSamples(): number {
+    return this.samples;
+  }
+
+  private clampSamples(samples: number): number {
+    return Math.max(0, Math.min(Math.floor(samples), this.maxSamples));
+  }
+
+  private createRenderTarget(samples: number): THREE.WebGLRenderTarget {
+    const target = new THREE.WebGLRenderTarget(
+      Math.max(1, Math.round(this.width * this.pixelRatio)),
+      Math.max(1, Math.round(this.height * this.pixelRatio)),
+      { type: THREE.HalfFloatType, samples }
+    );
+    target.texture.name = 'StradaGrade.rt';
+    return target;
   }
 
   public render(timeSec: number): void {

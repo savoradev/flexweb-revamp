@@ -3002,6 +3002,17 @@ export class BMWSceneController {
       this.gradePipeline.setBloomEnabled(
         !this.isSoftwareGl && q !== 'low' && q !== 'medium'
       );
+      // The composer bypasses the canvas' native AA: give its render
+      // targets MSAA per tier ('low' renders direct and keeps native AA).
+      this.gradePipeline.setSamples(
+        this.isSoftwareGl
+          ? 0
+          : q === 'medium'
+            ? 2
+            : q === 'ultra'
+              ? 8
+              : 4
+      );
       this.gradePipeline.setPixelRatio(this.currentPixelRatio);
       this.gradePipeline.setSize(
         Math.max(1, this.container.clientWidth),
