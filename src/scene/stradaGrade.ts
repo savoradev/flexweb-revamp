@@ -14,8 +14,13 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
  * recipe values apply directly:
  *   contrast 1.087 around 0.345, saturation 0.944, cooled shadows,
  *   soft shoulder above 0.746, vignette ~-21% in the corners, grain ±0.0037.
- * Bloom is a soft UnrealBloom (threshold ~0.85 in linear HDR ≈ recipe 0.684
- * display, strength 0.3 ≈ +10% on highlights, red taillights included).
+ * Bloom is a soft UnrealBloom restricted to true HDR sources (sun disc,
+ * DRL/headlights, brake and lamp emissives, specular glints): threshold
+ * 1.35 linear, strength 0.16, radius 0.35. A lower threshold (0.85, first
+ * version) caught whole white bodywork and the light Grid ground under the
+ * 2.55 sun + hemi/rim/env, blowing out bright maps — Hugo's preview review
+ * 2026-12-22. Diffuse white paint sits around ~0.85-1.0 linear here, so
+ * 1.35 keeps it (and sky/clouds) out while emissives at 2-8 still bloom.
  *
  * Quality gating is owned by the caller: `low` quality renders direct
  * (no composer), software GL gets grade-only (no bloom).
@@ -38,9 +43,9 @@ export class StradaGradePipeline {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.3, // strength ≈ recipe +10% highlights
-      0.55, // radius
-      0.85 // threshold (linear HDR, before ACES)
+      0.16, // strength: gentle halo, HDR sources only
+      0.35, // radius: tight, no wide wash over bright maps
+      1.35 // threshold (linear HDR, before ACES): above white diffuse
     );
     this.composer.addPass(this.bloomPass);
 
@@ -90,14 +95,17 @@ export class StradaGradePipeline {
           float luma = dot(graded, vec3(0.2126, 0.7152, 0.0722));
           graded = mix(vec3(luma), graded, uSaturation);
 
-          // Soft shoulder above 0.746. ACES already rolled highlights off,
-          // so this stays gentle (0.85 slope) to avoid double-crushing.
+          // Soft shoulder above 0.746 (0.65 slope). ACES already rolled
+          // highlights off, but the first version's 0.85 slope let the
+          // contrast push white paint and bright ground to clipping.
           vec3 over = max(graded - 0.746, 0.0);
-          graded = graded - over * 0.15;
+          graded = graded - over * 0.35;
 
-          // Vignette: 1.033 - 0.479 * d² (≈ -21% in the corners).
+          // Vignette: 1.0 - 0.42 * d² (≈ -21% in the corners, centre
+          // untouched — the recipe's 1.033 base brightened the centre
+          // where the car sits).
           vec2 p = vUv - 0.5;
-          graded *= 1.033 - 0.479 * dot(p, p);
+          graded *= 1.0 - 0.42 * dot(p, p);
 
           // Fine grain ±0.0037, animated per frame.
           float grain = hash12(vUv * vec2(1920.0, 1080.0) + fract(uTime) * 271.0) - 0.5;
