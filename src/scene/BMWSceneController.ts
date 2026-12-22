@@ -37,6 +37,7 @@ import { HIGHWAY_SPEC } from './highwayLayout';
 import { ExternalObstacle, SmartTrafficManager } from './trafficAI';
 import { TrafficCarRenderer } from './trafficRenderer';
 import { GpuRainSystem } from './rainSystem';
+import { StradaGradePipeline } from './stradaGrade';
 import {
   computeChaseCameraRig,
   computeHighSpeedRoadShake,
@@ -288,6 +289,8 @@ export class BMWSceneController {
   private lastTelemetryEmitMs = 0;
   private hudVisible = true;
   private graphicsQuality: GraphicsQualityId = 'auto';
+  private gradePipeline: StradaGradePipeline | null = null;
+  private postEnabled = true;
   private resolutionScale: ResolutionScaleId = 'auto';
   private maxPixelRatio = 1.25;
   private currentPixelRatio = 1.25;
@@ -424,6 +427,20 @@ export class BMWSceneController {
     this.controls.addEventListener('change', () => {
       this.requestRender();
     });
+
+    // STRADA-style final grade + soft bloom (see stradaGrade.ts). Quality
+    // gating happens in applyQualityAndResolution: 'low' renders direct,
+    // software GL / medium run grade-only without bloom.
+    this.gradePipeline = new StradaGradePipeline(
+      this.renderer,
+      this.scene,
+      this.camera,
+      width,
+      height
+    );
+    this.gradePipeline.setPixelRatio(this.currentPixelRatio);
+    this.gradePipeline.setBloomEnabled(!this.isSoftwareGl);
+    this.gradePipeline.setStrength(initialState.studio === 'daylight' ? 1.0 : 0.55);
 
     // Build textures, PBR materials (primary + 2nd BMW opponent), 100m Grid Map & Euro NCAP/IIHS Barriers
     this.textures = createProceduralTextures(this.maxAniso);
@@ -1939,6 +1956,7 @@ export class BMWSceneController {
       this.envRenderTarget = cachedEnv;
       this.scene.environment = this.envRenderTarget.texture;
       this.studio.applyTheme(getStudioTheme(next.studio), this.scene, this.renderer);
+      this.gradePipeline?.setStrength(next.studio === 'daylight' ? 1.0 : 0.55);
       this.rainSystem.applyTheme(next.studio);
       this.trafficRenderer?.setNightMode(next.studio !== 'daylight');
       this.studio.setWeather?.(this.weather);
@@ -2975,6 +2993,32 @@ export class BMWSceneController {
       this.currentPixelRatio = this.maxPixelRatio;
     }
     this.renderer.setPixelRatio(this.currentPixelRatio);
+
+    // 3. STRADA grade / bloom gating per quality tier: 'low' skips the
+    // composer entirely, medium + software GL keep the cheap grade pass
+    // only, auto/high/ultra get bloom + grade.
+    this.postEnabled = q !== 'low';
+    if (this.gradePipeline) {
+      this.gradePipeline.setBloomEnabled(
+        !this.isSoftwareGl && q !== 'low' && q !== 'medium'
+      );
+      // The composer bypasses the canvas' native AA: give its render
+      // targets MSAA per tier ('low' renders direct and keeps native AA).
+      this.gradePipeline.setSamples(
+        this.isSoftwareGl
+          ? 0
+          : q === 'medium'
+            ? 2
+            : q === 'ultra'
+              ? 8
+              : 4
+      );
+      this.gradePipeline.setPixelRatio(this.currentPixelRatio);
+      this.gradePipeline.setSize(
+        Math.max(1, this.container.clientWidth),
+        Math.max(1, this.container.clientHeight)
+      );
+    }
     this.shadowDirty = true;
     this.requestRender();
   }
@@ -3004,6 +3048,7 @@ export class BMWSceneController {
     this.camera.fov = this.computeResponsiveFov(this.targetFov, this.camera.aspect);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.gradePipeline?.setSize(width, height);
     this.shadowDirty = true;
     this.requestRender();
   }
@@ -3024,7 +3069,11 @@ export class BMWSceneController {
         this.shadowDirty = false;
       }
     }
-    this.renderer.render(this.scene, this.camera);
+    if (this.postEnabled && this.gradePipeline) {
+      this.gradePipeline.render(performance.now() / 1000);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   private afterDraw(cb: () => void): void {
@@ -3054,6 +3103,8 @@ export class BMWSceneController {
   public setWeather(weather: WeatherId): void {
     this.weather = weather;
     const isRain = weather === 'rain';
+    // STRADA recipe: saturation 0.944 clear, -0.091 under rain.
+    this.gradePipeline?.setSaturation(isRain ? 0.853 : 0.944);
     this.rainSystem.setEnabled(isRain);
     this.rainSystem.applyTheme(this.state.studio);
     this.studio.setWeather?.(weather);
@@ -3578,6 +3629,7 @@ export class BMWSceneController {
           if (nextDpr !== this.currentPixelRatio) {
             this.currentPixelRatio = nextDpr;
             this.renderer.setPixelRatio(nextDpr);
+            this.gradePipeline?.setPixelRatio(nextDpr);
             this.lastDprAdjustMs = now;
           }
         }
@@ -3657,6 +3709,8 @@ export class BMWSceneController {
     }
     this.envRenderTargetCache.clear();
     this.cloudRenderTarget.dispose();
+    this.gradePipeline?.dispose();
+    this.gradePipeline = null;
     this.renderer.dispose();
 
     if (this.renderer.domElement.parentElement === this.container) {
