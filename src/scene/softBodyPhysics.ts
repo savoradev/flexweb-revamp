@@ -205,6 +205,7 @@ export interface PhysicsBeam {
   broken: boolean;
   lastStrain: number; // Live strain for BeamNG-style node/beam visualizer
   plasticDeform: number; // |restLen - initLen| / initLen
+  minRestLen: number; // Shortest plastic rest length reached (folded metal never unfolds)
 }
 
 export interface PhysicsBendingJoint {
@@ -1161,14 +1162,14 @@ export class SoftBodyCarPhysics {
       const role = b.role;
       const springbackFrac = role === 'cabinCage' || role === 'roofPillar' ? 0.045 : 0.025;
       const maxTensRatio =
-        role === 'cabinCage' ||
-        role === 'roofPillar' ||
-        role === 'rearFrame' ||
-        role === 'frontRail' ||
-        role === 'engineMount' ||
-        role === 'firewall'
-          ? 1.18
-          : 1.55;
+        role === 'cabinCage' || role === 'roofPillar'
+          ? 1.14 // boron cell yields progressively once the nose is exhausted (no cabin wall)
+          : role === 'rearFrame' ||
+              role === 'frontRail' ||
+              role === 'engineMount' ||
+              role === 'firewall'
+            ? 1.18
+            : 1.55;
       const minStackFrac =
         role === 'crashCan' || role === 'radCore'
           ? 0.12
@@ -1177,7 +1178,7 @@ export class SoftBodyCarPhysics {
             : role === 'engineBlock'
               ? 0.42
               : role === 'cabinCage' || role === 'firewall' || role === 'roofPillar'
-                ? 0.34
+                ? 0.26
                 : role === 'rearFrame'
                   ? 0.16
                   : 0.14;
@@ -1413,8 +1414,15 @@ export class SoftBodyCarPhysics {
       }
     }
     // Longitudinal flank/sill/cant-rail spans for zero-tunneling Euro NCAP Oblique Side Pole wrap!
+    // Contact surface only: outer left flank (ix=4), its inner door layer
+    // (ix=3) and the left roof rail (iy=2, ix=3). Projecting every column
+    // span stacked multiple positional corrections on shared nodes and
+    // teleported the flank ~60 cm inward in a single frame; the structure
+    // behind the flank must absorb through beams, not contact projection.
     for (let iy = 0; iy < 3; iy++) {
       for (let ix = 0; ix < 5; ix++) {
+        const isContactSpan = iy === 2 ? ix === 3 : ix >= 3;
+        if (!isContactSpan) continue;
         for (let iz = 0; iz < JBEAM_Z_STATIONS.length - 1; iz++) {
           const a = this.gridIndex[iy]?.[iz]?.[ix];
           const b = this.gridIndex[iy]?.[iz + 1]?.[ix];
@@ -1619,6 +1627,7 @@ export class SoftBodyCarPhysics {
       broken: false,
       lastStrain: 0,
       plasticDeform: 0,
+      minRestLen: dist,
     });
     if (bIdx === 0) {
       const b0 = this.beams[0];
@@ -1823,7 +1832,7 @@ export class SoftBodyCarPhysics {
 
       if (iz === 0) {
         if (iy === 0) {
-          return { role: 'crashCan' as BeamRole, k: 560_000, d: 820, fc: 18_000, ft: 26_000, hard: 0.95, brk: 1.65 };
+          return { role: 'crashCan' as BeamRole, k: 560_000, d: 1_150, fc: 24_000, ft: 32_000, hard: 0.55, brk: 1.65 };
         }
         return isOuter
           ? { role: 'fenderSkin' as BeamRole, k: 360_000, d: 560, fc: 11_000, ft: 16_000, hard: 0.65, brk: 1.25 }
@@ -1832,7 +1841,7 @@ export class SoftBodyCarPhysics {
 
       if (iz === 1) {
         if (iy === 0) {
-          return { role: 'frontRail' as BeamRole, k: 640_000, d: 880, fc: 38_000, ft: 52_000, hard: 1.15, brk: 1.95 };
+          return { role: 'frontRail' as BeamRole, k: 640_000, d: 1_250, fc: 46_000, ft: 60_000, hard: 0.60, brk: 1.95 };
         }
         return isOuter
           ? { role: 'fenderSkin' as BeamRole, k: 400_000, d: 580, fc: 20_000, ft: 28_000, hard: 0.78, brk: 1.25 }
@@ -1841,7 +1850,7 @@ export class SoftBodyCarPhysics {
 
       if (iz === 2) {
         if (iy === 0) {
-          return { role: 'frontRail' as BeamRole, k: 700_000, d: 920, fc: 62_000, ft: 84_000, hard: 1.20, brk: 2.15 };
+          return { role: 'frontRail' as BeamRole, k: 700_000, d: 1_300, fc: 56_000, ft: 74_000, hard: 0.60, brk: 2.15 };
         }
         return isOuter
           ? { role: 'fenderSkin' as BeamRole, k: 430_000, d: 600, fc: 31_000, ft: 42_000, hard: 0.85, brk: 1.25 }
@@ -1850,7 +1859,7 @@ export class SoftBodyCarPhysics {
 
       if (iz === 3) {
         if (iy === 0) {
-          return { role: 'engineMount' as BeamRole, k: 740_000, d: 960, fc: 88_000, ft: 118_000, hard: 1.18, brk: 2.35 };
+          return { role: 'engineMount' as BeamRole, k: 740_000, d: 1_250, fc: 74_000, ft: 100_000, hard: 0.70, brk: 2.35 };
         }
         return isOuter
           ? { role: 'fenderSkin' as BeamRole, k: 460_000, d: 640, fc: 42_000, ft: 58_000, hard: 0.88, brk: 1.30 }
@@ -1859,11 +1868,11 @@ export class SoftBodyCarPhysics {
 
       if (iz === 4 || iz === 5) {
         // Boron-steel cabin cell: rock-solid at 50-64 km/h Euro NCAP, yields & collapses permanently at 110-220 km/h BeamNG extreme impacts!
-        const cabFc = iz === 4 ? 32_000 : 44_000;
-        return { role: 'cabinCage' as BeamRole, k: 720_000, d: 1_120, fc: cabFc, ft: cabFc * 1.25, hard: 0.72, brk: 2.5 };
+        const cabFc = iz === 4 ? 64_000 : 86_000;
+        return { role: 'cabinCage' as BeamRole, k: 720_000, d: 1_380, fc: cabFc, ft: cabFc * 1.25, hard: 0.42, brk: 2.5 };
       }
 
-      return { role: 'rearFrame' as BeamRole, k: 560_000, d: 860, fc: 46_000, ft: 64_000, hard: 0.55, brk: 1.45 };
+      return { role: 'rearFrame' as BeamRole, k: 560_000, d: 980, fc: 40_000, ft: 56_000, hard: 0.45, brk: 1.45 };
     };
 
     // 3A. Longitudinal beams along Z (assign front bumper/grille/hood-latch breakGroups on iz=0!)
@@ -1907,11 +1916,11 @@ export class SoftBodyCarPhysics {
           if (isFrontFenderSeam) {
             this.addBeam(this.gridIndex[iy][iz][ix], this.gridIndex[iy][iz][ix + 1], 'fenderBrace', 34_000, 260, 2_200, 1_800, 0.12, 1.25);
           } else if (isFront) {
-            this.addBeam(this.gridIndex[iy][iz][ix], this.gridIndex[iy][iz][ix + 1], 'crossBrace', 440_000, 720, 62_000, 78_000, 0.72, 2.1);
+            this.addBeam(this.gridIndex[iy][iz][ix], this.gridIndex[iy][iz][ix + 1], 'crossBrace', 440_000, 720, 27_000, 36_000, 0.45, 2.1);
           } else if (iz >= 4 && iz <= 6 && (ix === 0 || ix === 3)) {
             // Outer cabin door-pocket & rocker lateral crumple resistance (realistic Euro NCAP side MDB/pole/T-bone intrusion!)
-            const sideFc = iy === 1 ? 24_000 : 40_000;
-            this.addBeam(this.gridIndex[iy][iz][ix], this.gridIndex[iy][iz][ix + 1], 'cabinCage', 520_000, 860, sideFc, sideFc * 1.35, 0.78, 2.5);
+            const sideFc = iy === 1 ? 18_000 : 32_000;
+            this.addBeam(this.gridIndex[iy][iz][ix], this.gridIndex[iy][iz][ix + 1], 'cabinCage', 520_000, 860, sideFc, sideFc * 1.35, 0.50, 2.5);
           } else {
             this.addBeam(this.gridIndex[iy][iz][ix], this.gridIndex[iy][iz][ix + 1], 'cabinCage', 660_000, 960, 135_000, 165_000, 0.90, 2.5);
           }
@@ -1944,7 +1953,7 @@ export class SoftBodyCarPhysics {
     for (let iz = 0; iz < JBEAM_Z_STATIONS.length - 1; iz++) {
       const isFront = iz <= 3;
       const isCabin = iz >= 4 && iz <= 6;
-      const fcLowDiag = iz === 0 ? 13_500 : iz === 1 ? 28_000 : iz === 2 ? 46_000 : iz === 3 ? 62_000 : iz === 4 ? 34_000 : isCabin ? 52_000 : 88_000;
+      const fcLowDiag = iz === 0 ? 13_500 : iz === 1 ? 28_000 : iz === 2 ? 46_000 : iz === 3 ? 62_000 : iz === 4 ? 27_000 : isCabin ? 42_000 : 72_000;
 
       for (let ix = 0; ix < 4; ix++) {
         const kLow = isFront ? 380_000 : isCabin ? 540_000 : 480_000;
@@ -1956,7 +1965,7 @@ export class SoftBodyCarPhysics {
         if (!skipFenderSeam) {
           const kUp = isFront ? 320_000 : 460_000;
           const dUp = isFront ? 460 : 800;
-          const fcUp = isFront ? fcLowDiag * 0.70 : iz === 4 ? 32_000 : 48_000;
+          const fcUp = isFront ? fcLowDiag * 0.70 : iz === 4 ? 26_000 : 40_000;
           this.addBeam(this.gridIndex[1][iz][ix], this.gridIndex[1][iz + 1][ix + 1], isFront ? 'hoodSkin' : 'cabinCage', kUp, dUp, fcUp, fcUp * 1.25, 0.72, 1.9);
           this.addBeam(this.gridIndex[1][iz][ix + 1], this.gridIndex[1][iz + 1][ix], isFront ? 'hoodSkin' : 'cabinCage', kUp, dUp, fcUp, fcUp * 1.25, 0.72, 1.9);
         }
@@ -1990,7 +1999,7 @@ export class SoftBodyCarPhysics {
         const isDoorPocket = iz >= 4 && iz <= 6 && (ix === 0 || ix === 3);
         const kCross = iz <= 3 ? 310_000 : isDoorPocket ? 420_000 : isCabin ? 540_000 : 450_000;
         const dCross = iz <= 3 ? 560 : 860;
-        const fcCross = iz <= 3 ? 48_000 : isDoorPocket ? 30_000 : 115_000;
+        const fcCross = iz <= 3 ? 48_000 : isDoorPocket ? 24_000 : 115_000;
         this.addBeam(this.gridIndex[0][iz][ix], this.gridIndex[1][iz][ix + 1], iz <= 3 ? 'crossBrace' : 'cabinCage', kCross, dCross, fcCross, fcCross * 1.2, 0.72, 2.1);
         this.addBeam(this.gridIndex[0][iz][ix + 1], this.gridIndex[1][iz][ix], iz <= 3 ? 'crossBrace' : 'cabinCage', kCross, dCross, fcCross, fcCross * 1.2, 0.72, 2.1);
       }
@@ -2000,37 +2009,37 @@ export class SoftBodyCarPhysics {
     // Stays pristine at 50-64 km/h Euro NCAP & 100 km/h pole; plastically buckles & crushes at 150-200 km/h!
     for (let iz = 4; iz <= 7; iz++) {
       const isFrontPillar = iz === 4 || iz === 5;
-      const roofFc = isFrontPillar ? 19_000 : 25_000;
-      const roofFt = isFrontPillar ? 28_500 : 39_000;
-      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[2][iz][2], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.85, 2.0);
-      this.addBeam(this.gridIndex[2][iz][2], this.gridIndex[2][iz][3], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.85, 2.0);
+      const roofFc = isFrontPillar ? 27_000 : 34_000;
+      const roofFt = isFrontPillar ? 38_000 : 48_000;
+      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[2][iz][2], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.55, 2.0);
+      this.addBeam(this.gridIndex[2][iz][2], this.gridIndex[2][iz][3], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.55, 2.0);
 
-      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz][0], 'roofPillar', 380_000, 2_050, roofFc * 1.05, roofFt * 1.08, 0.85, 2.0);
-      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz][1], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.85, 2.0);
-      this.addBeam(this.gridIndex[2][iz][2], this.gridIndex[1][iz][2], 'roofPillar', 330_000, 1_850, roofFc * 0.88, roofFt * 0.9, 0.85, 2.0);
-      this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz][3], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.85, 2.0);
-      this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz][4], 'roofPillar', 380_000, 2_050, roofFc * 1.05, roofFt * 1.08, 0.85, 2.0);
+      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz][0], 'roofPillar', 380_000, 2_050, roofFc * 1.05, roofFt * 1.08, 0.55, 2.0);
+      this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz][1], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.55, 2.0);
+      this.addBeam(this.gridIndex[2][iz][2], this.gridIndex[1][iz][2], 'roofPillar', 330_000, 1_850, roofFc * 0.88, roofFt * 0.9, 0.55, 2.0);
+      this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz][3], 'roofPillar', 360_000, 1_950, roofFc, roofFt, 0.55, 2.0);
+      this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz][4], 'roofPillar', 380_000, 2_050, roofFc * 1.05, roofFt * 1.08, 0.55, 2.0);
 
       if (iz < 7) {
-        const cantFc = iz === 4 ? 22_000 : iz === 5 ? 30_000 : 38_000;
+        const cantFc = iz === 4 ? 34_000 : iz === 5 ? 44_000 : 52_000;
         for (const ix of [1, 2, 3]) {
-          this.addBeam(this.gridIndex[2][iz][ix], this.gridIndex[2][iz + 1][ix], 'roofPillar', 390_000, 2_100, cantFc, cantFc * 1.2, 0.86, 2.0);
+          this.addBeam(this.gridIndex[2][iz][ix], this.gridIndex[2][iz + 1][ix], 'roofPillar', 390_000, 2_100, cantFc, cantFc * 1.2, 0.55, 2.0);
         }
-        this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[2][iz + 1][3], 'roofPillar', 320_000, 1_800, cantFc * 0.82, cantFc, 0.84, 2.0);
-        this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[2][iz + 1][1], 'roofPillar', 320_000, 1_800, cantFc * 0.82, cantFc, 0.84, 2.0);
+        this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[2][iz + 1][3], 'roofPillar', 320_000, 1_800, cantFc * 0.82, cantFc, 0.55, 2.0);
+        this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[2][iz + 1][1], 'roofPillar', 320_000, 1_800, cantFc * 0.82, cantFc, 0.55, 2.0);
 
-        this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz + 1][0], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.85, 2.0);
-        this.addBeam(this.gridIndex[1][iz][0], this.gridIndex[2][iz + 1][1], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.85, 2.0);
-        this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz + 1][4], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.85, 2.0);
-        this.addBeam(this.gridIndex[1][iz][4], this.gridIndex[2][iz + 1][3], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.85, 2.0);
+        this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[1][iz + 1][0], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.55, 2.0);
+        this.addBeam(this.gridIndex[1][iz][0], this.gridIndex[2][iz + 1][1], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.55, 2.0);
+        this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz + 1][4], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.55, 2.0);
+        this.addBeam(this.gridIndex[1][iz][4], this.gridIndex[2][iz + 1][3], 'roofPillar', 370_000, 1_950, cantFc, cantFc * 1.15, 0.55, 2.0);
       }
     }
 
     // 3G. Long-Span Anti-Accordion Spine Beams across boron-steel cabin & rear
     for (let iz = 4; iz <= 6; iz++) {
-      const spineFc = iz === 4 ? 28_000 : 46_000;
+      const spineFc = iz === 4 ? 22_000 : 36_000;
       for (const ix of [1, 2, 3]) {
-        this.addBeam(this.gridIndex[0][iz][ix], this.gridIndex[0][iz + 2][ix], 'cabinCage', 450_000, 2_250, spineFc, spineFc * 1.2, 0.72, 2.5);
+        this.addBeam(this.gridIndex[0][iz][ix], this.gridIndex[0][iz + 2][ix], 'cabinCage', 450_000, 2_400, spineFc, spineFc * 1.2, 0.45, 2.5);
       }
     }
 
@@ -2083,9 +2092,9 @@ export class SoftBodyCarPhysics {
       );
 
       // Mid-Firewall (iy=3, iz=4) tied into Boron-Steel Cabin Cell (yields when engine punches firewall at 130-220 km/h!)
-      this.addBeam(this.gridIndex[3][4][ix], this.gridIndex[0][4][ix], 'firewall', 540_000, 1_150, 115_000, 145_000, 1.05, 2.5);
-      this.addBeam(this.gridIndex[3][4][ix], this.gridIndex[1][4][ix], 'firewall', 520_000, 1_100, 105_000, 135_000, 1.05, 2.5);
-      this.addBeam(this.gridIndex[3][4][ix], this.gridIndex[0][5][ix], 'cabinCage', 500_000, 1_100, 125_000, 155_000, 1.05, 2.5);
+      this.addBeam(this.gridIndex[3][4][ix], this.gridIndex[0][4][ix], 'firewall', 540_000, 1_300, 88_000, 112_000, 0.60, 2.5);
+      this.addBeam(this.gridIndex[3][4][ix], this.gridIndex[1][4][ix], 'firewall', 520_000, 1_250, 82_000, 106_000, 0.60, 2.5);
+      this.addBeam(this.gridIndex[3][4][ix], this.gridIndex[0][5][ix], 'cabinCage', 500_000, 1_250, 96_000, 122_000, 0.60, 2.5);
     }
 
     // Transverse radiator core, forged M strut tower brace, rear engine crossmember & firewall bar
@@ -2093,7 +2102,7 @@ export class SoftBodyCarPhysics {
       const role: BeamRole = iz === 1 ? 'radCore' : iz === 2 ? 'strutBrace' : iz === 3 ? 'engineMount' : 'firewall';
       const k = iz === 1 ? 210_000 : iz === 2 ? 320_000 : iz === 3 ? 280_000 : 540_000;
       const d = iz === 1 ? 460 : iz === 2 ? 620 : iz === 3 ? 580 : 1_050;
-      const fc = iz === 1 ? 12_000 : iz === 2 ? 26_000 : iz === 3 ? 32_000 : 165_000;
+      const fc = iz === 1 ? 12_000 : iz === 2 ? 26_000 : iz === 3 ? 32_000 : 118_000;
       this.addBeam(this.gridIndex[3][iz][1], this.gridIndex[3][iz][2], role, k, d, fc, fc * 1.2, 0.95, 1.9);
       this.addBeam(this.gridIndex[3][iz][2], this.gridIndex[3][iz][3], role, k, d, fc, fc * 1.2, 0.95, 1.9);
       // Full-span BMW M strut tower brace across top of engine bay
@@ -2146,6 +2155,18 @@ export class SoftBodyCarPhysics {
         }
       }
     }
+
+    // 3H2. B-pillar ring (Euro NCAP side pole): one floor crossmember at the
+    // B-pillar station + direct B-pillar struts + roof crossmember, so a
+    // narrow pole engages sill -> floor -> opposite sill and the roof rail
+    // instead of spearing the door alone. A fuller ring (crossmembers at
+    // every station, long-span sill/door beams) was tried and removed: it
+    // made T-bone flanks too rigid (dent 14->8cm) and held a missing-wheel
+    // corner off the tarmac.
+    this.addBeam(this.gridIndex[0][6][0], this.gridIndex[0][6][4], 'cabinCage', 350_000, 900, 40_000, 52_000, 0.50, 2.5);
+    this.addBeam(this.gridIndex[0][6][4], this.gridIndex[2][6][3], 'roofPillar', 320_000, 900, 40_000, 52_000, 0.55, 2.2);
+    this.addBeam(this.gridIndex[0][6][0], this.gridIndex[2][6][1], 'roofPillar', 320_000, 900, 40_000, 52_000, 0.55, 2.2);
+    this.addBeam(this.gridIndex[2][6][1], this.gridIndex[2][6][3], 'roofPillar', 300_000, 850, 36_000, 48_000, 0.55, 2.2);
 
     // 3I. Physical 4-Corner Wheel Hub JBeam Sub-Structures (Wishbone A-Arms, MacPherson Struts, Tie-Rods & Halfshafts!)
     // Allows real BeamNG suspension bending, control-arm collapse & axle snapping on blocks, pillars, ramp landings & small overlap!
@@ -2622,6 +2643,7 @@ export class SoftBodyCarPhysics {
       b.broken = false;
       b.lastStrain = 0;
       b.plasticDeform = 0;
+      b.minRestLen = b.initLen;
       b.stressMPa = 0;
       b.peakStressMPa = 0;
       b.stressRatio = 0;
@@ -5106,7 +5128,21 @@ export class SoftBodyCarPhysics {
           if (zUp > frontZ) frontZ = zUp;
         }
       }
-      const distToObstacle = obstacleEntryZ - frontZ;
+      let distToObstacle = obstacleEntryZ - frontZ;
+      if (isSidePole) {
+        // Measure approach distance at the actual flank contact point (the
+        // sill span crossing the pole axis), not the foremost rotated node.
+        // Using max node Z let the rigid approach overshoot ~30 cm into the
+        // pole before live physics started, and the contact projection then
+        // crushed the flank ~60 cm in a single frame.
+        const flankA = this.getNode(0, 4, 4);
+        const flankB = this.getNode(0, 5, 4);
+        const spanX = flankB.x - flankA.x;
+        const crossT = Math.abs(spanX) > 1e-4 ? clamp((this.laneOffsetX - flankA.x) / spanX, 0, 1) : 0.5;
+        const crossZ = flankA.z + crossT * (flankB.z - flankA.z);
+        const poleFrontZ = wallZ + BARRIER_SPEC.poleRadius - (BARRIER_SPEC.poleRadius + 0.045);
+        distToObstacle = poleFrontZ - crossZ;
+      }
 
       if (distToObstacle > 0.025) {
         const launchAccel = Math.max(12.5, (targetMs * targetMs) / 68);
@@ -5444,7 +5480,7 @@ export class SoftBodyCarPhysics {
       if (n.iy === 0 && uprightWeight > 0.01) {
         if (wheelMask !== 0 && this.isNodeMissingWheelByCode(nSupCode[i], wheelMask)) {
           if (impactAgePre > 0.18 && n.y > 0.085) {
-            const dropF = Math.min(2_400, (n.y - 0.085) * 19_000);
+            const dropF = Math.min(4_200, (n.y - 0.085) * 30_000); // unsupported corner falls to the tarmac
             n.fy -= (dropF + n.vy * 420) * uprightWeight;
           }
           if (n.y <= 0.135) {
@@ -5486,7 +5522,7 @@ export class SoftBodyCarPhysics {
 
         if (n.y <= n.ry + 0.05) {
           const latDrag = isLateralMode
-            ? isAxleZone ? 4.4 : 2.5
+            ? isAxleZone ? 7.5 : 4.5
             : impactType === 'full'
               ? 4.2
               : onRampLaunchGlobal
@@ -5559,13 +5595,26 @@ export class SoftBodyCarPhysics {
         if (targetRest < b.restLen) {
           const deltaL = b.restLen - targetRest;
           b.restLen = targetRest;
+          if (targetRest < b.minRestLen) b.minRestLen = targetRest;
           const dmgInc = Math.min(0.20, deltaL * invInitLen * 1.85);
           na.damage = Math.min(1, na.damage + dmgInc);
           nb.damage = Math.min(1, nb.damage + dmgInc);
         }
         fElastic = clamp(stiffness * (dist - b.restLen), -maxCompF, maxTensF);
       } else if (fElastic > maxTensF) {
-        const targetRest = Math.min(initLen * bc.maxTensRatio, dist - maxTensF * bc.invStiffness * bc.springbackFrac);
+        let targetRest = Math.min(initLen * bc.maxTensRatio, dist - maxTensF * bc.invStiffness * bc.springbackFrac);
+        // Euro NCAP permanent-set ratchet: sheet metal folded in compression
+        // does not unfold when the wreck rebounds. Tensile yield may stretch a
+        // beam that was never crushed, but a crushed beam keeps its fold
+        // (3% springback allowance). Suspension links are exempt: they must
+        // recover so a surviving corner keeps working after a light hit.
+        const isSuspRole =
+          b.role === 'suspLowerArm' || b.role === 'suspStrut' ||
+          b.role === 'suspTieRod' || b.role === 'suspHalfshaft' ||
+          b.role === 'cabinCage' || b.role === 'roofPillar';
+        if (!isSuspRole && b.minRestLen < initLen * 0.97) {
+          targetRest = Math.min(targetRest, b.minRestLen * 1.03);
+        }
         if (targetRest > b.restLen) {
           const deltaL = targetRest - b.restLen;
           b.restLen = targetRest;
@@ -5581,7 +5630,7 @@ export class SoftBodyCarPhysics {
       let stackUpForce = 0;
       if (dist < bc.minStackDist) {
         const pen = bc.minStackDist - dist;
-        stackUpForce = -pen * (stiffness * 0.62) + Math.min(0, relVel) * (b.damping * 8.5);
+        stackUpForce = -pen * (stiffness * 0.30) + Math.min(0, relVel) * (b.damping * 5.0);
       }
 
       const forceMag = clamp(fElastic + b.damping * relVel + stackUpForce, -680_000, 680_000);
@@ -5691,7 +5740,7 @@ export class SoftBodyCarPhysics {
         if (mElastic > maxMoment || mElastic < -maxMoment) {
           const signM = mElastic > 0 ? 1 : -1;
           const invEff = j.collapsed ? jc.invEffStiffCollapsed : jc.invEffStiffIntact;
-          const targetRestAngle = clamp(theta - signM * maxMoment * invEff * 0.10, 0.32, Math.PI);
+          const targetRestAngle = clamp(theta - signM * maxMoment * invEff * 0.03, 0.32, Math.PI); // folded hinge keeps its crease (Euro NCAP permanent set)
           const dAngle = Math.abs(targetRestAngle - j.restAngle);
           j.restAngle = targetRestAngle;
           j.plasticBendRad = Math.abs(j.restAngle - j.initAngle);
@@ -5817,7 +5866,11 @@ export class SoftBodyCarPhysics {
       if (impactAgePre >= 0.015 && impactAgePre <= 0.095 && this.carForwardSpeedMs > 2.0) {
         const pitchTorqueScale =
           impactType === 'full' ? 1.0 : impactType === 'pole' ? 0.84 : impactType === 'offset40' ? 0.56 : 0.36;
-        const rearLiftPulse = clamp((this.targetSpeedKmh - 35) / 85, 0, 1.3) * pitchTorqueScale * 130;
+        const rearLiftPulse =
+          clamp((this.targetSpeedKmh - 35) / 85, 0, 1.3) *
+          pitchTorqueScale *
+          130 *
+          clamp((this.targetSpeedKmh - 58) / 75, 0.38, 1); // planted rear at Euro NCAP speeds, lift only in extremes
         const rearLiftPulse60 = rearLiftPulse * 0.60;
         const r7 = this.rearRow7Nodes;
         const r8 = this.rearRow8Nodes;
@@ -5928,8 +5981,8 @@ export class SoftBodyCarPhysics {
       const ny = dy * invD;
       const nz = dz * invD;
       const relV = (nb.vx - na.vx) * nx + (nb.vy - na.vy) * ny + (nb.vz - na.vz) * nz;
-      const baseAlpha = postEntryT * (0.045 + b.plasticDeform * 0.12);
-      const alpha = clamp(baseAlpha * (relV > 0 ? 1.45 : 0.65), 0, 0.22);
+      const baseAlpha = postEntryT * (0.055 + b.plasticDeform * 0.22);
+      const alpha = clamp(baseAlpha * (relV > 0 ? 1.5 : 0.65), 0, 0.26);
       if (alpha < 0.005) continue;
       const invSum = na.invMass + nb.invMass;
       if (invSum <= 1e-9) continue;
@@ -6121,7 +6174,7 @@ export class SoftBodyCarPhysics {
       const n = nodes[i];
       if (n.z >= mdbMinZ && n.z <= mdbMaxZ && n.y >= 0.12 && n.y <= mdbMaxY && n.x >= honeyFaceX && n.x <= mdbMaxX) {
         const pen = n.x - honeyFaceX;
-        const honeyYield = this.mdb.crushM < 0.42 ? 0.22 : 0.0;
+        const honeyYield = this.mdb.crushM < 0.42 ? 0.12 : 0.0;
         n.x -= pen * (1 - honeyYield);
         this.mdb.x += pen * 0.035;
         const vRel = this.mdb.vx - n.vx;
@@ -6220,8 +6273,14 @@ export class SoftBodyCarPhysics {
           const wSum = wA + wB;
           if (wSum > 1e-8) {
             const invWSum = 1 / wSum;
-            const corrA = pen * wA * invWSum;
-            const corrB = pen * wB * invWSum;
+            // Side pole: cap the positional correction per substep. The
+            // crossedBehind penetration can be tens of cm for a long flank
+            // span; projecting it all at once teleported the flank ~60 cm
+            // inward in one frame. Bounded correction lets beam forces and
+            // whole-car deceleration absorb over the impact duration.
+            const penCapped = impactType === 'side-pole' ? Math.min(pen, 0.0065) : pen;
+            const corrA = penCapped * wA * invWSum;
+            const corrB = penCapped * wB * invWSum;
             na.x += unx * corrA; na.z += unz * corrA;
             nb.x += unx * corrB; nb.z += unz * corrB;
 
@@ -6231,7 +6290,7 @@ export class SoftBodyCarPhysics {
             const denom = oneMinusT * oneMinusT * na.invMass + useT * useT * nb.invMass;
             if (vn < 0 && denom > 1e-8) {
               const invDenom = 1 / denom;
-              const j = -1.02 * vn * invDenom;
+              const j = -(impactType === 'side-pole' ? 0.94 : 1.02) * vn * invDenom;
               const jA = j * oneMinusT * na.invMass;
               const jB = j * useT * nb.invMass;
               na.vx += jA * unx; na.vz += jA * unz;
@@ -6240,7 +6299,7 @@ export class SoftBodyCarPhysics {
               const tx = -unz;
               const tz = unx;
               const vt = vPx * tx + vPz * tz;
-              const jt = -0.52 * vt * invDenom;
+              const jt = -(impactType === 'side-pole' ? 0.20 : 0.52) * vt * invDenom;
               const jtA = jt * oneMinusT * na.invMass;
               const jtB = jt * useT * nb.invMass;
               na.vx += jtA * tx; na.vz += jtA * tz;
@@ -7909,16 +7968,16 @@ export class SoftBodyCarPhysics {
 
     const doorJammedL =
       !this.brokenGroups.has('door_L_hinge') &&
-      (this.nAPillarL.damage > 0.16 ||
+      (this.nAPillarL.damage > 0.28 ||
         this.doorLNode.damage > 0.20 ||
-        this.nFireC.damage > 0.30 ||
-        this.nRoofC.damage > 0.22);
+        this.nFireC.damage > 0.85 ||
+        this.nRoofC.damage > 0.80);
     const doorJammedR =
       !this.brokenGroups.has('door_R_hinge') &&
-      (this.nAPillarR.damage > 0.16 ||
+      (this.nAPillarR.damage > 0.28 ||
         this.doorRNode.damage > 0.20 ||
-        this.nFireC.damage > 0.30 ||
-        this.nRoofC.damage > 0.22);
+        this.nFireC.damage > 0.85 ||
+        this.nRoofC.damage > 0.80);
 
     return {
       steeringPullRad,
