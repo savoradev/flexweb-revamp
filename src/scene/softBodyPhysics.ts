@@ -1596,12 +1596,12 @@ export class SoftBodyCarPhysics {
     const yieldStressMPa = effDeformComp / areaMm2;
     const defaultStrength =
       role === 'crashCan' || role === 'radCore' || role === 'fenderBrace' || role === 'hoodSupport'
-        ? effDeformTens * 3.4
+        ? effDeformTens * 4.8
         : role === 'rearFrame'
           ? 420_000
           : role === 'cabinCage' || role === 'roofPillar' || role === 'engineBlock'
             ? 1_400_000
-            : effDeformTens * 4.5;
+            : effDeformTens * 7.0;
     const bIdx = this.beams.length;
     this.beams.push({
       a: aId,
@@ -1868,12 +1868,18 @@ export class SoftBodyCarPhysics {
 
       if (iz === 4 || iz === 5) {
         // Boron-steel cabin cell: rock-solid at 50-64 km/h Euro NCAP, yields & collapses permanently at 110-220 km/h BeamNG extreme impacts!
-        const cabFc = iz === 4 ? (ix === 2 ? 52_000 : 20_000) : ix === 2 ? 46_000 : 28_000; // center tunnel spine resists center pole // center tunnel/firewall spine stays stronger (pole)
+        const cabFc = iz === 4 ? (ix === 2 ? 52_000 : 20_000) : ix === 2 ? 40_000 : 23_000; // center tunnel spine resists center pole // center tunnel/firewall spine stays stronger (pole)
         return { role: 'cabinCage' as BeamRole, k: 720_000, d: iz === 4 ? 1_100 : 850, fc: cabFc, ft: cabFc * 1.25, hard: iz === 4 ? 0.55 : 0.55, brk: 2.5 };
       }
 
-      const rearFc = iz === 6 ? 22_000 : 17_000;
-      return { role: 'rearFrame' as BeamRole, k: 560_000, d: 650, fc: rearFc, ft: rearFc * 1.35, hard: 0.55, brk: 1.45 };
+      // Continuous longitudinal load path (Hugo 2026-12-22): the low front
+      // push must travel rails -> sills/floor/tunnel -> rear frame and fold
+      // cabin then rear, not disintegrate against a cabin "wall". Rear
+      // thresholds sit below cabin ones so the rear mass compresses the
+      // whole shell from ~160 km/h; hardening + high break strain make it
+      // buckle and stay connected instead of snapping off.
+      const rearFc = iz === 6 ? 10_000 : 7_500;
+      return { role: 'rearFrame' as BeamRole, k: 560_000, d: 650, fc: rearFc, ft: rearFc * 1.35, hard: 0.80, brk: 2.2 };
     };
 
     // 3A. Longitudinal beams along Z (assign front bumper/grille/hood-latch breakGroups on iz=0!)
@@ -1923,7 +1929,8 @@ export class SoftBodyCarPhysics {
             const sideFc = iz === 4 ? (iy === 1 ? 20_000 : 38_000) : iz === 6 ? (iy === 1 ? 30_000 : 54_000) : iy === 1 ? 25_000 : 44_000;
             this.addBeam(this.gridIndex[iy][iz][ix], this.gridIndex[iy][iz][ix + 1], 'cabinCage', 520_000, 860, sideFc, sideFc * 1.35, 0.50, 2.5);
           } else {
-            this.addBeam(this.gridIndex[iy][iz][ix], this.gridIndex[iy][iz][ix + 1], 'cabinCage', 660_000, 760, 88_000, 110_000, 0.55, 2.5);
+            const crossFc = iz >= 7 ? 38_000 : 88_000;
+            this.addBeam(this.gridIndex[iy][iz][ix], this.gridIndex[iy][iz][ix + 1], 'cabinCage', 660_000, 760, crossFc, crossFc * 1.25, 0.55, 2.5);
           }
         }
       }
@@ -1945,7 +1952,8 @@ export class SoftBodyCarPhysics {
         } else if (iz === 0) {
           this.addBeam(this.gridIndex[0][iz][ix], this.gridIndex[1][iz][ix], 'crashCan', 360_000, 620, 46_000, 58_000, 0.72, 2.0);
         } else {
-          this.addBeam(this.gridIndex[0][iz][ix], this.gridIndex[1][iz][ix], 'cabinCage', 640_000, 760, 88_000, 110_000, 0.55, 2.5);
+          const vertFc = iz >= 7 ? 38_000 : 88_000;
+          this.addBeam(this.gridIndex[0][iz][ix], this.gridIndex[1][iz][ix], 'cabinCage', 640_000, 760, vertFc, vertFc * 1.25, 0.55, 2.5);
         }
       }
     }
@@ -1954,7 +1962,7 @@ export class SoftBodyCarPhysics {
     for (let iz = 0; iz < JBEAM_Z_STATIONS.length - 1; iz++) {
       const isFront = iz <= 3;
       const isCabin = iz >= 4 && iz <= 6;
-      const fcLowDiag = iz === 0 ? 13_500 : iz === 1 ? 28_000 : iz === 2 ? 46_000 : iz === 3 ? 44_000 : iz === 4 ? 13_000 : isCabin ? 17_000 : 22_000;
+      const fcLowDiag = iz === 0 ? 13_500 : iz === 1 ? 28_000 : iz === 2 ? 46_000 : iz === 3 ? 44_000 : iz === 4 ? 13_000 : iz === 5 ? 14_000 : iz === 6 ? 9_000 : 7_500;
 
       for (let ix = 0; ix < 4; ix++) {
         const kLow = isFront ? 380_000 : isCabin ? 540_000 : 480_000;
@@ -1966,7 +1974,7 @@ export class SoftBodyCarPhysics {
         if (!skipFenderSeam) {
           const kUp = isFront ? 320_000 : 460_000;
           const dUp = isFront ? 460 : 500;
-          const fcUp = isFront ? fcLowDiag * 0.70 : iz === 4 ? 15_000 : isCabin ? 20_000 : 24_000;
+          const fcUp = isFront ? fcLowDiag * 0.70 : iz === 4 ? 15_000 : iz === 5 ? 16_000 : iz === 6 ? 11_000 : 9_000;
           this.addBeam(this.gridIndex[1][iz][ix], this.gridIndex[1][iz + 1][ix + 1], isFront ? 'hoodSkin' : 'cabinCage', kUp, dUp, fcUp, fcUp * 1.25, 0.72, 1.9);
           this.addBeam(this.gridIndex[1][iz][ix + 1], this.gridIndex[1][iz + 1][ix], isFront ? 'hoodSkin' : 'cabinCage', kUp, dUp, fcUp, fcUp * 1.25, 0.72, 1.9);
         }
@@ -2000,7 +2008,7 @@ export class SoftBodyCarPhysics {
         const isDoorPocket = iz >= 4 && iz <= 6 && (ix === 0 || ix === 3);
         const kCross = iz <= 3 ? 310_000 : isDoorPocket ? 420_000 : isCabin ? 540_000 : 450_000;
         const dCross = iz <= 3 ? 560 : 860;
-        const fcCross = iz <= 3 ? 48_000 : isDoorPocket ? 24_000 : 76_000;
+        const fcCross = iz <= 3 ? 48_000 : isDoorPocket ? 24_000 : iz >= 7 ? 34_000 : 76_000;
         this.addBeam(this.gridIndex[0][iz][ix], this.gridIndex[1][iz][ix + 1], iz <= 3 ? 'crossBrace' : 'cabinCage', kCross, dCross, fcCross, fcCross * 1.2, 0.72, 2.1);
         this.addBeam(this.gridIndex[0][iz][ix + 1], this.gridIndex[1][iz][ix], iz <= 3 ? 'crossBrace' : 'cabinCage', kCross, dCross, fcCross, fcCross * 1.2, 0.72, 2.1);
       }
@@ -2010,7 +2018,7 @@ export class SoftBodyCarPhysics {
     // Stays pristine at 50-64 km/h Euro NCAP & 100 km/h pole; plastically buckles & crushes at 150-200 km/h!
     for (let iz = 4; iz <= 7; iz++) {
       const isFrontPillar = iz === 4 || iz === 5;
-      const roofFc = isFrontPillar ? 11_000 : 17_000;
+      const roofFc = isFrontPillar ? 11_000 : 12_000;
       const roofFt = isFrontPillar ? 16_000 : 34_000;
       this.addBeam(this.gridIndex[2][iz][1], this.gridIndex[2][iz][2], 'roofPillar', 360_000, 850, roofFc, roofFt, 0.55, 2.0);
       this.addBeam(this.gridIndex[2][iz][2], this.gridIndex[2][iz][3], 'roofPillar', 360_000, 850, roofFc, roofFt, 0.55, 2.0);
@@ -2022,7 +2030,7 @@ export class SoftBodyCarPhysics {
       this.addBeam(this.gridIndex[2][iz][3], this.gridIndex[1][iz][4], 'roofPillar', 380_000, 900, roofFc * 1.05, roofFt * 1.08, 0.55, 2.0);
 
       if (iz < 7) {
-        const cantFc = iz === 4 ? 11_000 : iz === 5 ? 16_000 : 22_000;
+        const cantFc = iz === 4 ? 11_000 : iz === 5 ? 13_000 : 10_000;
         for (const ix of [1, 2, 3]) {
           this.addBeam(this.gridIndex[2][iz][ix], this.gridIndex[2][iz + 1][ix], 'roofPillar', 390_000, 900, cantFc, cantFc * 1.2, 0.55, 2.0);
         }
@@ -2038,7 +2046,7 @@ export class SoftBodyCarPhysics {
 
     // 3G. Long-Span Anti-Accordion Spine Beams across boron-steel cabin & rear
     for (let iz = 4; iz <= 6; iz++) {
-      const spineFc = iz === 4 ? 11_000 : 14_000;
+      const spineFc = iz === 4 ? 11_000 : iz === 5 ? 12_000 : 9_000;
       for (const ix of [1, 2, 3]) {
         this.addBeam(this.gridIndex[0][iz][ix], this.gridIndex[0][iz + 2][ix], 'cabinCage', 450_000, 1_000, spineFc, spineFc * 1.2, 0.45, 2.5);
       }
@@ -5571,7 +5579,7 @@ export class SoftBodyCarPhysics {
                 : isAxleZone ? 8.5 : 4.5;
           n.fx -= n.vx * n.mass * latDrag * uprightWeight;
           if (!onRampLaunchGlobal && impactAgePre > 0.14 && throttleVal < 0.05) {
-            const longDrag = isAxleZone ? 3.2 : 1.85;
+            const longDrag = (isAxleZone ? 4.2 : 2.6) * (impactAgePre > 1.0 ? 3.0 : 1.0);
             n.fz -= n.vz * n.mass * longDrag * uprightWeight;
           }
         }
@@ -6504,7 +6512,7 @@ export class SoftBodyCarPhysics {
     }
 
     const isRearDropRamp = isAnyRamp || impactType === 'step-drop';
-    if (!isAirborneRamp && !brokenGroups.has('bumper_R') && impactAge > 0.14 && (rearZoneDmg > 0.26 * dmgScale || (rolledOver && rearZoneDmg > 0.14 * dmgScale) || (isRearDropRamp && this.hasGroundSlamAfterRoll && rearZoneDmg > 0.15 * dmgScale))) {
+    if (!isAirborneRamp && !brokenGroups.has('bumper_R') && impactAge > 0.14 && (rearZoneDmg > 0.58 * dmgScale || (rolledOver && rearZoneDmg > 0.14 * dmgScale) || (isRearDropRamp && this.hasGroundSlamAfterRoll && rearZoneDmg > 0.15 * dmgScale))) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('bumper_R', nRearC.x, Math.max(0.32, nRearC.y), nRearC.z, nRearC.vx * 0.6 - 0.9 * impScale, Math.max(0.2, nRearC.vy * 0.35 + 0.5 * impScale), nRearC.vz * 0.5 - 0.75 * impScale, 1.6, -1.9, 1.2, intensity);
     }
@@ -6516,7 +6524,7 @@ export class SoftBodyCarPhysics {
     }
     const shouldHoodTearOff =
       brokenGroups.has('hood_latch') &&
-      ((this.targetSpeedKmh >= 92 && noseCrush > 0.72 && hoodNode.damage > 0.42) ||
+      ((this.targetSpeedKmh >= 230 && noseCrush > 1.05 && hoodNode.damage > 0.62) ||
         (impactType === 'pillars' && hoodNode.damage > 0.48) ||
         (impactType === 'ramp' && rolledOver && this.maxRollDeg > 135 && hoodNode.damage > 0.28));
     if (!isAirborneRamp && !brokenGroups.has('hood_hinge') && impactAge > 0.14 && shouldHoodTearOff) {
@@ -6526,11 +6534,11 @@ export class SoftBodyCarPhysics {
 
     const nFendL = this.nFendL;
     const nFendR = this.nFendR;
-    if (!isAirborneRamp && !brokenGroups.has('fender_L') && impactAge > 0.14 && ((impactType === 'small25' && this.targetSpeedKmh >= 70 && nFendL.damage > 0.36) || (this.targetSpeedKmh >= 105 && nFendL.damage > 0.50) || (impactType === 'pillars' && nFendL.damage > 0.50) || (rolledOver && nFendL.damage > 0.44))) {
+    if (!isAirborneRamp && !brokenGroups.has('fender_L') && impactAge > 0.14 && ((impactType === 'small25' && this.targetSpeedKmh >= 70 && nFendL.damage > 0.36) || (this.targetSpeedKmh >= 230 && nFendL.damage > 0.68) || (impactType === 'pillars' && nFendL.damage > 0.50) || (rolledOver && nFendL.damage > 0.44))) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('fender_L', nFendL.x, nFendL.y, nFendL.z, nFendL.vx * 0.55 + 1.15 * impScale, Math.max(0.25, nFendL.vy * 0.4 + 0.5 * impScale), nFendL.vz * 0.5 - 0.65, 1.5, 1.9, -1.6, intensity);
     }
-    if (!isAirborneRamp && !brokenGroups.has('fender_R') && impactAge > 0.14 && ((this.targetSpeedKmh >= 115 && nFendR.damage > 0.52 && impactType !== 'small25') || (impactType === 'pillars' && nFendR.damage > 0.50) || (rolledOver && nFendR.damage > 0.44))) {
+    if (!isAirborneRamp && !brokenGroups.has('fender_R') && impactAge > 0.14 && ((this.targetSpeedKmh >= 230 && nFendR.damage > 0.68 && impactType !== 'small25') || (impactType === 'pillars' && nFendR.damage > 0.50) || (rolledOver && nFendR.damage > 0.44))) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('fender_R', nFendR.x, nFendR.y, nFendR.z, nFendR.vx * 0.55 - 1.15 * impScale, Math.max(0.25, nFendR.vy * 0.4 + 0.5 * impScale), nFendR.vz * 0.5 - 0.65, -1.5, -1.9, 1.6, intensity);
     }
@@ -6557,12 +6565,12 @@ export class SoftBodyCarPhysics {
     const brkFR = this.countBrokenSuspFast(1);
     const brkRL = this.countBrokenSuspFast(2);
     const brkRR = this.countBrokenSuspFast(3);
-    const wheelSnapL = brkFL >= 2 || (impactType === 'blocks' && leftHubDmg > 0.42) || (impactType === 'wedge' && leftHubDmg > 0.42) || (impactType === 'pillars' && leftHubDmg > 0.48) || (impactType === 'small25' && this.targetSpeedKmh >= 60 && leftHubDmg > 0.45) || (impactType === 'offset40' && this.targetSpeedKmh >= 95 && leftHubDmg > 0.62) || (this.targetSpeedKmh >= 145 && leftHubDmg > 0.62);
+    const wheelSnapL = brkFL >= 2 || (impactType === 'blocks' && leftHubDmg > 0.42) || (impactType === 'wedge' && leftHubDmg > 0.42) || (impactType === 'pillars' && leftHubDmg > 0.48) || (impactType === 'small25' && this.targetSpeedKmh >= 60 && leftHubDmg > 0.45) || (impactType === 'offset40' && this.targetSpeedKmh >= 95 && leftHubDmg > 0.62) || (this.targetSpeedKmh >= 215 && leftHubDmg > 0.78);
     if (!isAirborneRamp && !brokenGroups.has('wheel_FL') && impactAge > 0.055 && wheelSnapL) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('wheel_FL', wNodeFL.x, Math.max(BMW_DIMS.frontWheelRadius + 0.02, wNodeFL.y), wNodeFL.z, wNodeFL.vx * 0.5 + 1.15 + impScale * 0.55, Math.max(0.35, wNodeFL.vy * 0.35 + 0.55 * impScale), wNodeFL.vz * 0.45 - 0.75 * impScale, -5.2 * impScale, 1.6, -1.4, intensity);
     }
-    const wheelSnapR = brkFR >= 2 || (impactType === 'blocks' && rightHubDmg > 0.42) || (impactType === 'wedge' && rightHubDmg > 0.42) || (impactType === 'pillars' && rightHubDmg > 0.48) || (impactType !== 'small25' && impactType !== 'offset40' && this.targetSpeedKmh >= 155 && rightHubDmg > 0.65);
+    const wheelSnapR = brkFR >= 2 || (impactType === 'blocks' && rightHubDmg > 0.42) || (impactType === 'wedge' && rightHubDmg > 0.42) || (impactType === 'pillars' && rightHubDmg > 0.48) || (impactType !== 'small25' && impactType !== 'offset40' && this.targetSpeedKmh >= 215 && rightHubDmg > 0.78);
     if (!isAirborneRamp && !brokenGroups.has('wheel_FR') && impactAge > 0.06 && wheelSnapR) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('wheel_FR', wNodeFR.x, Math.max(BMW_DIMS.frontWheelRadius + 0.02, wNodeFR.y), wNodeFR.z, wNodeFR.vx * 0.5 - (1.15 + impScale * 0.55), Math.max(0.35, wNodeFR.vy * 0.35 + 0.55 * impScale), wNodeFR.vz * 0.45 - 0.75 * impScale, -5.0 * impScale, -1.6, 1.4, intensity);
@@ -6585,7 +6593,7 @@ export class SoftBodyCarPhysics {
       (impactType === 'full' || impactType === 'pole') &&
       !rolledOver &&
       !this.chassisSplit.active &&
-      this.targetSpeedKmh >= 135;
+      this.targetSpeedKmh >= 80;
     if (!isAirborneRamp && !isLateralMode && !frontalDoorsJammed && !brokenGroups.has('door_L_latch') && impactAge > 0.07 && (doorSideDmgL > 0.18 || nAPillarL.damage > 0.22 || (rolledOver && doorSideDmgL > 0.14) || (impactType === 'offset40' && this.targetSpeedKmh >= 64) || impactType === 'small25')) {
       this.triggerBreakGroup('door_L_latch', nMirrorL.x, nMirrorL.y, nMirrorL.z - 0.5, 0, 0, 0, 0, 0, 0, intensity);
       this.hingedPanels.doorL.angVel = 3.2 * Math.min(1.3, intensity);
@@ -6594,32 +6602,32 @@ export class SoftBodyCarPhysics {
       this.triggerBreakGroup('door_R_latch', nMirrorR.x, nMirrorR.y, nMirrorR.z - 0.5, 0, 0, 0, 0, 0, 0, intensity);
       this.hingedPanels.doorR.angVel = 3.0 * Math.min(1.3, intensity);
     }
-    if (!isAirborneRamp && !brokenGroups.has('trunk_latch') && impactAge > 0.08 && (rearZoneDmg > 0.16 * dmgScale || (isRearDropRamp && this.hasGroundSlamAfterRoll && (rearZoneDmg > 0.10 * dmgScale || this.maxRollDeg > 55)) || this.peakG > 52 * dmgScale)) {
+    if (!isAirborneRamp && !brokenGroups.has('trunk_latch') && impactAge > 0.08 && (rearZoneDmg > 0.34 * dmgScale || (isRearDropRamp && this.hasGroundSlamAfterRoll && (rearZoneDmg > 0.10 * dmgScale || this.maxRollDeg > 55)) || this.peakG > 95 * dmgScale)) {
       this.triggerBreakGroup('trunk_latch', nRearC.x, nRearC.y, nRearC.z, 0, 0, 0, 0, 0, 0, intensity);
       this.hingedPanels.trunk.angVel = 4.2 * Math.min(1.4, intensity);
     }
 
-    const doorLShear = !struckDoorsPinnedInward && !frontalDoorsJammed && ((doorSideDmgL > 0.30 && nAPillarL.damage > 0.26) || doorSideDmgL > 0.42 || (impactType === 'pillars' && doorSideDmgL > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 140 && doorSideDmgL > 0.24));
+    const doorLShear = !struckDoorsPinnedInward && !frontalDoorsJammed && ((doorSideDmgL > 0.58 && nAPillarL.damage > 0.52) || doorSideDmgL > 0.78 || (impactType === 'pillars' && doorSideDmgL > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 140 && doorSideDmgL > 0.24));
     if (!isAirborneRamp && !brokenGroups.has('door_L_hinge') && impactAge > 0.16 && doorLShear) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('door_L_hinge', doorLNode.x, doorLNode.y, doorLNode.z, doorLNode.vx * 0.6 + 1.05 * impScale, Math.max(0.2, doorLNode.vy * 0.4 + 0.45 * impScale), doorLNode.vz * 0.55 - 0.45, 1.1, 1.7, -1.4, intensity);
     }
-    const doorRShear = !frontalDoorsJammed && ((doorSideDmgR > 0.32 && nAPillarR.damage > 0.28) || doorSideDmgR > 0.44 || (impactType === 'pillars' && doorSideDmgR > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 170 && doorSideDmgR > 0.24));
+    const doorRShear = !frontalDoorsJammed && ((doorSideDmgR > 0.58 && nAPillarR.damage > 0.52) || doorSideDmgR > 0.78 || (impactType === 'pillars' && doorSideDmgR > 0.32) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 170 && doorSideDmgR > 0.24));
     if (!isAirborneRamp && !brokenGroups.has('door_R_hinge') && impactAge > 0.19 && doorRShear) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('door_R_hinge', doorRNode.x, doorRNode.y, doorRNode.z, doorRNode.vx * 0.6 - 1.05 * impScale, Math.max(0.2, doorRNode.vy * 0.4 + 0.45 * impScale), doorRNode.vz * 0.55 - 0.45, -1.1, -1.7, 1.4, intensity);
     }
-    const doorRLShear = !struckDoorsPinnedInward && (doorRearSideDmgL > 0.36 || (impactType === 'pillars' && doorRearSideDmgL > 0.28) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 150 && doorRearSideDmgL > 0.22));
+    const doorRLShear = !struckDoorsPinnedInward && !frontalDoorsJammed && (doorRearSideDmgL > 0.66 || (impactType === 'pillars' && doorRearSideDmgL > 0.28) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 150 && doorRearSideDmgL > 0.22));
     if (!isAirborneRamp && !brokenGroups.has('door_RL_hinge') && impactAge > 0.20 && doorRLShear) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('door_RL_hinge', doorRLNode.x, doorRLNode.y, doorRLNode.z, doorRLNode.vx * 0.6 + 1.0 * impScale, Math.max(0.2, doorRLNode.vy * 0.4 + 0.42 * impScale), doorRLNode.vz * 0.55 - 0.55, 1.0, 1.6, -1.3, intensity);
     }
-    const doorRRShear = doorRearSideDmgR > 0.36 || (impactType === 'pillars' && doorRearSideDmgR > 0.28) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 180 && doorRearSideDmgR > 0.22);
+    const doorRRShear = !frontalDoorsJammed && (doorRearSideDmgR > 0.66 || (impactType === 'pillars' && doorRearSideDmgR > 0.28) || (impactType === 'ramp' && rolledOver && this.maxRollDeg > 180 && doorRearSideDmgR > 0.22));
     if (!isAirborneRamp && !brokenGroups.has('door_RR_hinge') && impactAge > 0.23 && doorRRShear) {
       const impScale = Math.min(1.25, intensity);
       this.triggerBreakGroup('door_RR_hinge', doorRRNode.x, doorRRNode.y, doorRRNode.z, doorRRNode.vx * 0.6 - 1.0 * impScale, Math.max(0.2, doorRRNode.vy * 0.4 + 0.42 * impScale), doorRRNode.vz * 0.55 - 0.55, -1.0, -1.6, 1.3, intensity);
     }
-    if (!isAirborneRamp && !brokenGroups.has('trunk_hinge') && impactAge > 0.25 && (rearZoneDmg > 0.42 * dmgScale || (isRearDropRamp && rolledOver && this.maxRollDeg > 160 && rearZoneDmg > 0.18 * dmgScale))) {
+    if (!isAirborneRamp && !brokenGroups.has('trunk_hinge') && impactAge > 0.25 && (rearZoneDmg > 0.92 * dmgScale || (isRearDropRamp && rolledOver && this.maxRollDeg > 160 && rearZoneDmg > 0.18 * dmgScale))) {
       const impScale = Math.min(1.25, intensity);
       const latSign = this.cabinYawRad >= 0 ? 1 : -1;
       this.triggerBreakGroup('trunk_hinge', nRearC.x, nRearC.y + 0.14, nRearC.z - 0.12, nRearC.vx * 0.35 + latSign * 0.75, Math.max(1.15, nRearC.vy * 0.35 + 1.45 * impScale), nRearC.vz * 0.35 - 1.35, 3.4, -1.8 * latSign, 1.5 * latSign, intensity);
