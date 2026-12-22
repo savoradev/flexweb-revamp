@@ -1255,7 +1255,7 @@ export class CarMeshDeformer {
             }
           }
 
-          if (combined > 0.035 && (rz > 0.25 || combined > 0.14)) {
+          if (combined > 0.035 && (rz > 0.25 || combined > 0.14 || pCode === PANEL_ROOF)) {
             const d2 = combined * Math.min(1.05, combined * 1.35);
             const i4 = i * 4;
             const broadWave = cData[i4 + 1] * d2;
@@ -1322,7 +1322,7 @@ export class CarMeshDeformer {
             } else if (pCode === PANEL_ROOF) {
               const uRoof = Math.max(0, 1 - Math.abs(rz - 0.08) * 1.92307692);
               const headerKink = uRoof * uRoof * (3 - 2 * uRoof);
-              const roofDelta = headerKink * (bend * 0.042 + d2 * 0.024);
+              const roofDelta = -headerKink * (bend * 0.055 + d2 * 0.038); // cave in, matching GPU path
               dx += pux * roofDelta;
               dy += puy * roofDelta;
               dz += puz * roofDelta;

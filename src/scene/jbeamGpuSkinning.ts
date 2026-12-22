@@ -629,8 +629,8 @@ JBeamDeformResult jbeamEvaluateDeform() {
       // Roof skin: smooth asymmetric oil-canning & windshield-header buckling on 150-200 km/h frontal/pole & rollovers
       vec2 roofBell = jbeamBell(rz, 0.14 + clamp(shearXZ * 0.20, -0.20, 0.20), 1.82);
       vec2 headerBell = jbeamBell(rz, 0.62, 2.85);
-      float kRoof = -(bend * 0.068 + d2s * 0.048) + asymWave * 0.012 * d2s;
-      float kHeader = (bend * 0.026 + d2s * 0.018);
+      float kRoof = -(bend * 0.090 + d2s * 0.065) + asymWave * 0.012 * d2s;
+      float kHeader = -(bend * 0.030 + d2s * 0.020);
       float rAmp = 0.0078 * d2s;
       disp += uPoseUp * (roofBell.x * kRoof + headerBell.x * kHeader + ridgeVal * rAmp);
       colZ += uPoseUp * (roofBell.y * kRoof + headerBell.y * kHeader + dRidgeDz * rAmp) * uCarScale.z;

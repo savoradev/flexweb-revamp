@@ -129,3 +129,86 @@ test('High-speed absorption ladder: crush and intrusion grow continuously, no ca
     for (const n of rows[5].sim.nodes) assert.ok(Number.isFinite(n.x + n.y + n.z));
   }
 });
+
+/**
+ * Visible cabin/chassis deformation (Hugo's 2026-12-22 preview review:
+ * "toujours pareil pour la cabine"). Internal node metrics, frame-invariant:
+ * beltline shortening firewall->B-pillar per side, A-pillar kink angle change,
+ * windshield diagonal shortening, telemetry roof crush. The cabin shell must
+ * stay pristine at Euro NCAP speeds, start folding at 100, and be visibly
+ * crushed at 130/160/200 — not translate as a rigid hat.
+ */
+function cabinShape(sim: SoftBodyCarPhysics) {
+  const node = (iy: number, iz: number, ix: number) =>
+    sim.nodes.find((n) => n.iy === iy && n.iz === iz && n.ix === ix)!;
+  const dist = (a: (typeof sim.nodes)[number], b: (typeof sim.nodes)[number]) =>
+    Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const rest = (a: (typeof sim.nodes)[number], b: (typeof sim.nodes)[number]) =>
+    Math.hypot(a.rx - b.rx, a.ry - b.ry, a.rz - b.rz);
+  const shorten = (a: (typeof sim.nodes)[number], b: (typeof sim.nodes)[number]) =>
+    (rest(a, b) - dist(a, b)) * 100;
+  const angle = (
+    p: (typeof sim.nodes)[number],
+    a: (typeof sim.nodes)[number],
+    b: (typeof sim.nodes)[number],
+    useRest: boolean
+  ) => {
+    const P = useRest ? [p.rx, p.ry, p.rz] : [p.x, p.y, p.z];
+    const A = useRest ? [a.rx, a.ry, a.rz] : [a.x, a.y, a.z];
+    const B = useRest ? [b.rx, b.ry, b.rz] : [b.x, b.y, b.z];
+    const u = [A[0] - P[0], A[1] - P[1], A[2] - P[2]];
+    const v = [B[0] - P[0], B[1] - P[1], B[2] - P[2]];
+    const dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    const cos = Math.max(-1, Math.min(1, dot / (Math.hypot(...u) * Math.hypot(...v))));
+    return (Math.acos(cos) * 180) / Math.PI;
+  };
+  const kink = (side: 0 | 4, roofIx: 1 | 3) => {
+    const belt = node(1, 4, side);
+    const base = node(0, 4, side);
+    const top = node(2, 5, roofIx);
+    return Math.abs(angle(belt, base, top, false) - angle(belt, base, top, true));
+  };
+  return {
+    beltL: shorten(node(1, 4, 4), node(1, 6, 4)),
+    beltR: shorten(node(1, 4, 0), node(1, 6, 0)),
+    sillL: shorten(node(0, 4, 4), node(0, 6, 4)),
+    kinkDeg: Math.max(kink(4, 3), kink(0, 1)),
+    diagWs: shorten(node(1, 4, 4), node(2, 5, 1)),
+  };
+}
+
+test('Visible cabin fold ladder full-width: intact 64, starts 100, crushed 130/160/200', () => {
+  const rows = [64, 100, 130, 160, 200].map((v) => {
+    const r = run(v, 'full', 300);
+    return { v, ...cabinShape(r.sim), roofCrush: r.final.roofCrushCm, crush: r.final.frontalCrushCm, sim: r.sim };
+  });
+  const beltAvg = rows.map((r) => (r.beltL + r.beltR) / 2);
+  assert.ok(beltAvg[0] <= 2 && rows[0].kinkDeg <= 2 && rows[0].roofCrush <= 4,
+    `64 cabin pristine belt=${beltAvg[0].toFixed(1)} kink=${rows[0].kinkDeg.toFixed(1)} roof=${rows[0].roofCrush.toFixed(1)}`);
+  assert.ok(rows[1].kinkDeg >= 1.5 && rows[1].sillL >= 3,
+    `100 fold starts kink=${rows[1].kinkDeg.toFixed(1)} sill=${rows[1].sillL.toFixed(1)}`);
+  assert.ok(beltAvg[2] >= 3.5 && rows[2].kinkDeg >= 6 && rows[2].roofCrush >= 4.5,
+    `130 cabin visibly folded belt=${beltAvg[2].toFixed(1)} kink=${rows[2].kinkDeg.toFixed(1)} roof=${rows[2].roofCrush.toFixed(1)}`);
+  assert.ok(beltAvg[3] >= 15 && rows[3].kinkDeg >= 9 && rows[3].roofCrush >= 8,
+    `160 cabin crushed belt=${beltAvg[3].toFixed(1)} kink=${rows[3].kinkDeg.toFixed(1)} roof=${rows[3].roofCrush.toFixed(1)}`);
+  assert.ok(beltAvg[4] >= 28 && rows[4].roofCrush >= 9 && rows[4].crush <= 230,
+    `200 cabin frankly crushed, not speared belt=${beltAvg[4].toFixed(1)} roof=${rows[4].roofCrush.toFixed(1)} crush=${rows[4].crush.toFixed(0)}`);
+  for (let i = 2; i < rows.length; i++) {
+    assert.ok(beltAvg[i] >= beltAvg[i - 1] - 1, `belt fold monotone ${rows[i - 1].v}->${rows[i].v}`);
+  }
+  for (const n of rows[4].sim.nodes) assert.ok(Number.isFinite(n.x + n.y + n.z));
+  // Repair fully restores after a 160 cabin-crushing crash.
+  rows[3].sim.reset();
+  for (let f = 0; f < 120; f++) rows[3].sim.step(1 / 60);
+  const t = rows[3].sim.getTelemetry();
+  assert.equal(t.brokenBeams, 0);
+  assert.ok(t.frontalCrushCm <= 1 && t.roofCrushCm <= 2, `repair after 160 crush=${t.frontalCrushCm.toFixed(1)} roof=${t.roofCrushCm.toFixed(1)}`);
+});
+
+test('Visible cabin fold offset 130: struck side folds, far side stays clean', () => {
+  const r = run(130, 'offset40', 300);
+  const s = cabinShape(r.sim);
+  assert.ok(s.beltL >= 15, `struck beltline folded ${s.beltL.toFixed(1)}cm`);
+  assert.ok(s.beltL >= s.beltR + 10, `asymmetry L=${s.beltL.toFixed(1)} R=${s.beltR.toFixed(1)}`);
+  assert.ok(s.diagWs >= 10, `windshield frame trapezoid ${s.diagWs.toFixed(1)}cm`);
+});
