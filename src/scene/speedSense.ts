@@ -51,7 +51,8 @@ export function computeRealTimeFrameDt(
 /**
  * Computes racing-grade BeamNG / Forza dynamic chase camera parameters:
  * - Low, tight framing close to the tarmac so road grain & lane dashes rush past cleanly
- * - Wide dynamic FOV expansion (55° at standstill -> 80° at 280 km/h) for natural peripheral flow
+ * - Restrained dynamic FOV (55° at standstill -> 70° at 280 km/h): real chase
+ *   footage sits at 55-65° vertical; beyond ~72° the car shrinks and edges stretch
  * - Longitudinal G-force elastic pull-back under acceleration and subtle push-in under braking
  */
 export function computeChaseCameraRig(
@@ -69,7 +70,7 @@ export function computeChaseCameraRig(
   const camH = lerp(2.02, 1.74, speedFrac);
   const lookAheadZ = lerp(4.4, 8.2, speedFrac);
   const lookAtYOffset = lerp(0.06, -0.02, speedFrac);
-  const fov = 55 + 25 * fovCurve;
+  const fov = 55 + 15 * fovCurve;
 
   return {
     distBack,
@@ -89,7 +90,9 @@ export function computeOnboardSpeedFov(
 ): number {
   const speedFrac = clamp(speedKmh / 280, 0, 1);
   const curve = Math.pow(speedFrac, 0.85);
-  return mode === 'cockpit' ? 58 + 16 * curve : 54 + 18 * curve;
+  // Cockpit 58->64° max (real POV 65-75° is horizontal-ish; vertical stays tighter),
+  // hood 54->64°: speed reads from peripheral flow, not fisheye stretch.
+  return mode === 'cockpit' ? 58 + 6 * curve : 54 + 10 * curve;
 }
 
 /**

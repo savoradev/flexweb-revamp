@@ -1255,7 +1255,7 @@ export class CarMeshDeformer {
             }
           }
 
-          if (combined > 0.035 && (rz > 0.25 || combined > 0.14)) {
+          if (combined > 0.035 && (rz > 0.25 || combined > 0.14 || pCode === PANEL_ROOF)) {
             const d2 = combined * Math.min(1.05, combined * 1.35);
             const i4 = i * 4;
             const broadWave = cData[i4 + 1] * d2;
@@ -1322,7 +1322,7 @@ export class CarMeshDeformer {
             } else if (pCode === PANEL_ROOF) {
               const uRoof = Math.max(0, 1 - Math.abs(rz - 0.08) * 1.92307692);
               const headerKink = uRoof * uRoof * (3 - 2 * uRoof);
-              const roofDelta = headerKink * (bend * 0.042 + d2 * 0.024);
+              const roofDelta = -headerKink * (bend * 0.055 + d2 * 0.038); // cave in, matching GPU path
               dx += pux * roofDelta;
               dy += puy * roofDelta;
               dz += puz * roofDelta;
@@ -2342,7 +2342,7 @@ export class CrashEffectsSystem {
   private fireSpawnAccum = 0;
   private fireFlickerPhase = 0;
 
-  private readonly dustCount = 28;
+  private readonly dustCount = 46;
   private readonly dustParticles: SteamParticle[] = [];
   private readonly dustPositions: Float32Array;
   private readonly dustSizes: Float32Array;
@@ -3159,6 +3159,29 @@ export class CrashEffectsSystem {
       dp.vrot = (this.rand() - 0.5) * 1.2;
       dp.age = 0;
       dp.life = 1.25 + this.rand() * 0.95;
+    }
+
+    // 3B. Airbag talc dust cloud inside the cabin (Euro NCAP signature:
+    // pale powder burst at peak crush, drifting behind the windshield).
+    // Reuses the dust pool; slower, higher and longer-lived than ground dust.
+    let aSpawned = 0;
+    const aTarget = Math.min(14, Math.round(6 + scale * 6));
+    for (let i = 0; i < this.dustCount && aSpawned < aTarget; i++) {
+      const dp = this.dustParticles[i];
+      if (dp.active) continue;
+      aSpawned++;
+      dp.active = true;
+      dp.x = event.x + (this.rand() - 0.5) * 1.15;
+      dp.y = 0.92 + this.rand() * 0.42;
+      dp.z = event.z - 1.55 - this.rand() * 0.85;
+      dp.vx = (this.rand() - 0.5) * 0.9;
+      dp.vy = 0.10 + this.rand() * 0.35;
+      dp.vz = -(0.25 + this.rand() * 0.7);
+      dp.size = 0.46 + this.rand() * 0.42;
+      dp.rot = this.rand() * Math.PI * 2;
+      dp.vrot = (this.rand() - 0.5) * 0.7;
+      dp.age = 0;
+      dp.life = 2.1 + this.rand() * 1.1;
     }
   }
 

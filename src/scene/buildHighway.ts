@@ -119,7 +119,8 @@ export function buildHighwayMap(
     uTime: { value: 0 },
   };
 
-  const skyGeo = new THREE.SphereGeometry(520, 32, 20);
+  // 470 m < camera far (650) even at max orbit distance, like the Lago dome fix
+  const skyGeo = new THREE.SphereGeometry(470, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -271,7 +272,7 @@ export function buildHighwayMap(
     bumpMap: roadBmp,
     bumpScale: 0.02,
     roughness: 0.90,
-    metalness: 0.03,
+    metalness: 0.0,
     envMapIntensity: 0.55,
   });
   patchRoadWithRain(roadMat);
@@ -762,7 +763,7 @@ export function buildHighwayMap(
   const hemiLight = new THREE.HemisphereLight('#a6cdf8', '#485046', 0.65);
   scene.add(hemiLight);
 
-  const rimLight = new THREE.DirectionalLight('#b9d6f8', 0.62);
+  const rimLight = new THREE.DirectionalLight('#b9d6f8', 0.14);
   rimLight.position.set(-28, 18, 34);
   scene.add(rimLight);
 
@@ -882,7 +883,7 @@ export function buildHighwayMap(
       hemiLight.groundColor.set(isNight ? '#262422' : '#40483c');
       hemiLight.intensity = isNight ? 0.58 : isSunset ? 0.54 : isRain ? 0.62 : 0.58;
       rimLight.color.set(isNight ? '#ffdfa8' : currentTheme.rimColor);
-      rimLight.intensity = isNight ? 0.52 : currentTheme.rimIntensity * (isRain ? 0.5 : 0.68);
+      rimLight.intensity = isNight ? 0.30 : currentTheme.rimIntensity * (isRain ? 0.5 : 0.68);
       if (renderer) {
         renderer.toneMappingExposure = currentTheme.exposure * (isNight ? 1.1 : isRain ? 0.94 : 1.0);
       }

@@ -28,6 +28,12 @@ import {
 export interface StudioRig {
   group: THREE.Group;
   applyTheme: (theme: StudioTheme, scene: THREE.Scene, renderer: THREE.WebGLRenderer) => void;
+  /**
+   * Per-map base for scene.environmentIntensity. The controller multiplies this
+   * by the graphics-quality factor; without it the Grid theme value (1.72)
+   * silently overwrote Lago's tuned 1.05 on any quality change.
+   */
+  environmentIntensityBase?: (theme: StudioTheme) => number;
   setWeather?: (weather: WeatherId) => void;
   setShadowQuality: (enabled: boolean, mapSize: number) => void;
   setImpactType: (type: ImpactType) => void;
@@ -221,10 +227,13 @@ export function bakeSeamlessCloudTexture(
  * Generates a razor-sharp BeamNG.drive outdoor sky + sunlit cumulus cloud + dark-tarmac horizon HDR PMREM cubemap.
  * Samples the pre-baked 1024×1024 seamless cloud atlas so clearcoat car reflections match the live skybox 1:1!
  */
+export type EnvironmentVariant = 'grid' | 'lago';
+
 export function createAutomotiveStudioEnvironment(
   renderer: THREE.WebGLRenderer,
   themeId: StudioId = 'daylight',
-  sharedCloudTex?: THREE.Texture
+  sharedCloudTex?: THREE.Texture,
+  variant: EnvironmentVariant = 'grid'
 ): THREE.WebGLRenderTarget {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
@@ -234,6 +243,7 @@ export function createAutomotiveStudioEnvironment(
 
   const isDay = themeId === 'daylight';
   const isDark = themeId === 'dark';
+  const isLago = variant === 'lago';
 
   const domeGeo = new THREE.SphereGeometry(28, 36, 24);
   const domeMat = new THREE.ShaderMaterial({
@@ -262,9 +272,15 @@ export function createAutomotiveStudioEnvironment(
       uGroundFar: {
         value: new THREE.Color(isDay ? '#22272f' : isDark ? '#0a0f16' : '#020306'),
       },
-      uCloudBoost: { value: isDay ? 2.65 : isDark ? 0.40 : 0.16 },
-      uHorizonBoost: { value: isDay ? 1.48 : isDark ? 0.30 : 0.12 },
-      uSunBoost: { value: isDay ? 18.0 : isDark ? 0.15 : 0.05 },
+      uCloudBoost: { value: isDay ? (isLago ? 1.75 : 2.65) : isDark ? 0.40 : 0.16 },
+      uHorizonBoost: { value: isDay ? (isLago ? 1.0 : 1.48) : isDark ? 0.30 : 0.12 },
+      uSunBoost: { value: isDay ? (isLago ? 12.0 : 18.0) : isDark ? 0.15 : 0.05 },
+      uSunDir: {
+        value: isLago
+          ? new THREE.Vector3(-24, 15, 48).normalize()
+          : new THREE.Vector3(0.56, 0.44, -0.70).normalize(),
+      },
+      uIsLago: { value: isLago ? 1.0 : 0.0 },
     },
     vertexShader: `
       varying vec3 vDir;
@@ -285,13 +301,15 @@ export function createAutomotiveStudioEnvironment(
       uniform float uCloudBoost;
       uniform float uHorizonBoost;
       uniform float uSunBoost;
+      uniform vec3 uSunDir;
+      uniform float uIsLago;
       varying vec3 vDir;
 
       void main() {
         vec3 d = normalize(vDir);
         float y = d.y;
-        // Golden-daylight raking sun (~26 deg elevation, aligned 1:1 with keyLightOffset)
-        vec3 sunDir = normalize(vec3(0.56, 0.44, -0.70));
+        // Sun aligned 1:1 with the map key light (Grid ~26 deg, Lago ~15.6 deg)
+        vec3 sunDir = normalize(uSunDir);
         float sunDot = max(0.0, dot(d, sunDir));
         vec3 col;
 
@@ -322,13 +340,29 @@ export function createAutomotiveStudioEnvironment(
           col = mix(col, cloudCol, clamp(density * horizonMask, 0.0, 0.98));
           col = mix(col, uCloudLit * (uCloudBoost * 0.92), cirrus * horizonMask * (1.0 - density * 0.65));
 
-          // Razor-sharp warm-white horizon reflection strip (UE5/Forza beltline liquid-metal contrast!)
+          // Horizon reflection strip: full bright beltline on Grid; on Lago it
+          // dims toward the forest side and stays bright over the lake.
           float hBand = exp(-abs(y - 0.018) * 42.0);
-          col += uHorizon * (0.95 * uHorizonBoost) * hBand;
+          float hSide = 1.0;
+          if (uIsLago > 0.5) {
+            vec2 hFlat = normalize(d.xz + vec2(1e-5));
+            hSide = mix(0.32, 1.0, smoothstep(-0.25, 0.75, dot(hFlat, normalize(vec2(0.61, 0.79)))));
+          }
+          col += uHorizon * (0.95 * uHorizonBoost) * hBand * hSide;
 
           // Compact high-energy HDR golden solar disc & warm Mie glow (lights up hood creases & arches!)
           col += vec3(1.0, 0.94, 0.82) * pow(sunDot, 320.0) * uSunBoost;
           col += vec3(1.0, 0.88, 0.72) * pow(sunDot, 22.0) * (uSunBoost * 0.11);
+        } else if (uIsLago > 0.5) {
+          // Lago lower hemisphere: bright lake reflection sector toward the water
+          // (+x/+z quadrant) against a dark forest sector opposite, so clearcoat
+          // reflections read as lake-on-one-side / trees-on-the-other like the map.
+          vec2 flatDir = normalize(d.xz + vec2(1e-5));
+          float lakeSide = smoothstep(-0.25, 0.75, dot(flatDir, normalize(vec2(0.61, 0.79))));
+          vec3 forestCol = mix(vec3(0.020, 0.038, 0.024), vec3(0.045, 0.075, 0.048), smoothstep(0.0, 0.35, -y));
+          vec3 lakeCol = mix(vec3(0.30, 0.42, 0.50), vec3(0.10, 0.20, 0.26), smoothstep(0.0, 0.30, -y));
+          col = mix(forestCol, lakeCol, lakeSide);
+          col *= mix(1.0, 0.16, 1.0 - clamp(uSunBoost / 12.0, 0.0, 1.0));
         } else {
           // Razor-sharp horizon-to-dark-tarmac break below y = 0 (key to UE5 photorealistic automotive reflections!)
           float gt = smoothstep(0.0, 0.18, -y);
@@ -346,8 +380,10 @@ export function createAutomotiveStudioEnvironment(
   const dome = new THREE.Mesh(domeGeo, domeMat);
   envScene.add(dome);
 
-  // Ultra-tight sigma (0.006) preserves mirror-crisp cloud silhouettes & sharp horizon breaks on clearcoat paint!
-  const rt = pmrem.fromScene(envScene, 0.006);
+  // Grid keeps the ultra-tight sigma (0.006) mirror-crisp studio reflections.
+  // Lago uses a softer sigma: real clearcoat reflections of sky/lake/forest are
+  // broad and slightly blurred by orange peel, never razor-sharp cumulus mirrors.
+  const rt = pmrem.fromScene(envScene, isLago ? 0.035 : 0.006);
 
   domeGeo.dispose();
   domeMat.dispose();
@@ -1794,7 +1830,7 @@ export function buildAutomotiveStudio(
     map: textures.contactShadow,
     color: new THREE.Color('#000000'),
     transparent: true,
-    opacity: 0.90,
+    opacity: 0.60,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -2,
@@ -1813,7 +1849,7 @@ export function buildAutomotiveStudio(
     map: textures.wheelShadow,
     color: new THREE.Color('#000000'),
     transparent: true,
-    opacity: 0.94,
+    opacity: 0.72,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -3,
@@ -1868,8 +1904,8 @@ export function buildAutomotiveStudio(
     extraCarShadowMats.push(smat);
   }
 
-  let baseMainShadowOpacity = 0.90;
-  let baseWheelShadowOpacity = 0.94;
+  let baseMainShadowOpacity = 0.60;
+  let baseWheelShadowOpacity = 0.72;
   let footprintScaleX = 1.0;
   let footprintScaleZ = 1.0;
 
@@ -2025,7 +2061,7 @@ export function buildAutomotiveStudio(
   hemiLight.position.set(0, 30, 0);
   scene.add(hemiLight);
 
-  const rimLight = new THREE.DirectionalLight('#bfd8f8', 0.58);
+  const rimLight = new THREE.DirectionalLight('#bfd8f8', 0.20);
   rimLight.position.set(-15, 11, 20);
   scene.add(rimLight);
 
@@ -2130,8 +2166,9 @@ export function buildAutomotiveStudio(
         item.mat.envMapIntensity = theme.id === 'daylight' ? 0.2 : 0.02;
       }
 
-      baseMainShadowOpacity = theme.isLightUI ? 0.90 : theme.id === 'dark' ? 0.90 : 0.72;
-      baseWheelShadowOpacity = theme.isLightUI ? 0.94 : theme.id === 'dark' ? 0.94 : 0.78;
+      // Day: sun shadow does the work, blob is only contact AO. Night: blob anchors the car.
+      baseMainShadowOpacity = theme.isLightUI ? 0.60 : theme.id === 'dark' ? 0.65 : 0.55;
+      baseWheelShadowOpacity = theme.isLightUI ? 0.72 : theme.id === 'dark' ? 0.74 : 0.66;
       mainShadowMat.color.set('#000000');
       wheelShadowMat.color.set('#000000');
       secondMainShadowMat.color.set('#000000');

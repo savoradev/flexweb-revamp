@@ -37,6 +37,7 @@ import { HIGHWAY_SPEC } from './highwayLayout';
 import { ExternalObstacle, SmartTrafficManager } from './trafficAI';
 import { TrafficCarRenderer } from './trafficRenderer';
 import { GpuRainSystem } from './rainSystem';
+import { StradaGradePipeline } from './stradaGrade';
 import {
   computeChaseCameraRig,
   computeHighSpeedRoadShake,
@@ -193,7 +194,8 @@ export class BMWSceneController {
   private controls: OrbitControls;
   private cloudRenderTarget: THREE.WebGLRenderTarget;
   private envRenderTarget: THREE.WebGLRenderTarget;
-  private envRenderTargetCache = new Map<StudioId, THREE.WebGLRenderTarget>();
+  private envRenderTargetCache = new Map<string, THREE.WebGLRenderTarget>();
+  private appliedAnisotropy = 0;
 
   private textures: ReturnType<typeof createProceduralTextures>;
   private materials: ReturnType<typeof createCarMaterials>;
@@ -288,6 +290,8 @@ export class BMWSceneController {
   private lastTelemetryEmitMs = 0;
   private hudVisible = true;
   private graphicsQuality: GraphicsQualityId = 'auto';
+  private gradePipeline: StradaGradePipeline | null = null;
+  private postEnabled = true;
   private resolutionScale: ResolutionScaleId = 'auto';
   private maxPixelRatio = 1.25;
   private currentPixelRatio = 1.25;
@@ -364,28 +368,35 @@ export class BMWSceneController {
 
     this.scene = new THREE.Scene();
 
-    // 4x AF preserves crisp tarmac/paint detail while cutting GPU texture bandwidth up to 4x during video recording
-    this.maxAniso = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
+    // 8x AF baseline (auto/high): road markings stay crisp at grazing angles.
+    // applyQualityAndResolution retunes existing textures per tier (2/4/8/16).
+    this.maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
 
     // One-time GPU bake (<3ms) of seamless 1024x1024 volumetric cumulus/cirrus atlas shared by BOTH skybox & PMREM reflections!
     this.cloudRenderTarget = bakeSeamlessCloudTexture(this.renderer, this.maxAniso);
 
     // High-contrast outdoor sky + sunlit clouds + dark-tarmac horizon PMREM reflections (cached per theme -> 0ms Day/Night switch!)
+    const envVariant = this.mapMode === 'lago' ? 'lago' : 'grid';
     this.envRenderTarget = createAutomotiveStudioEnvironment(
       this.renderer,
       initialState.studio,
-      this.cloudRenderTarget.texture
+      this.cloudRenderTarget.texture,
+      envVariant
     );
-    this.envRenderTargetCache.set(initialState.studio, this.envRenderTarget);
+    this.envRenderTargetCache.set(
+      `${envVariant}:${initialState.studio}`,
+      this.envRenderTarget
+    );
     // Pre-cache the opposite primary lighting mode (daylight <-> midnight) once at startup on GPU so first Day/Night click is 0ms!
     if (!this.isSoftwareGl) {
       const altStudio: StudioId = initialState.studio === 'midnight' ? 'daylight' : 'midnight';
       this.envRenderTargetCache.set(
-        altStudio,
+        `${envVariant}:${altStudio}`,
         createAutomotiveStudioEnvironment(
           this.renderer,
           altStudio,
-          this.cloudRenderTarget.texture
+          this.cloudRenderTarget.texture,
+          envVariant
         )
       );
     }
@@ -424,6 +435,20 @@ export class BMWSceneController {
     this.controls.addEventListener('change', () => {
       this.requestRender();
     });
+
+    // STRADA-style final grade + soft bloom (see stradaGrade.ts). Quality
+    // gating happens in applyQualityAndResolution: 'low' renders direct,
+    // software GL / medium run grade-only without bloom.
+    this.gradePipeline = new StradaGradePipeline(
+      this.renderer,
+      this.scene,
+      this.camera,
+      width,
+      height
+    );
+    this.gradePipeline.setPixelRatio(this.currentPixelRatio);
+    this.gradePipeline.setBloomEnabled(!this.isSoftwareGl);
+    this.gradePipeline.setStrength(initialState.studio === 'daylight' ? 1.0 : 0.55);
 
     // Build textures, PBR materials (primary + 2nd BMW opponent), 100m Grid Map & Euro NCAP/IIHS Barriers
     this.textures = createProceduralTextures(this.maxAniso);
@@ -662,6 +687,9 @@ export class BMWSceneController {
     this.materials.applyLightMode(initialState.lightMode);
     this.syncOpponentAppearance();
     this.studio.applyTheme(getStudioTheme(initialState.studio), this.scene, this.renderer);
+    // Apply the (auto) quality tier at startup too: shadow size, env factor,
+    // anisotropy and bloom gating previously only kicked in on a manual change.
+    this.applyQualityAndResolution();
     this.studio.setImpactType(this.impactType);
     this.updateVehicleLighting();
 
@@ -1927,18 +1955,22 @@ export class BMWSceneController {
       }
     }
     if (prev.studio !== next.studio) {
-      let cachedEnv = this.envRenderTargetCache.get(next.studio);
+      const envVariant = this.mapMode === 'lago' ? 'lago' : 'grid';
+      let cachedEnv = this.envRenderTargetCache.get(`${envVariant}:${next.studio}`);
       if (!cachedEnv) {
         cachedEnv = createAutomotiveStudioEnvironment(
           this.renderer,
           next.studio,
-          this.cloudRenderTarget.texture
+          this.cloudRenderTarget.texture,
+          envVariant
         );
-        this.envRenderTargetCache.set(next.studio, cachedEnv);
+        this.envRenderTargetCache.set(`${envVariant}:${next.studio}`, cachedEnv);
       }
       this.envRenderTarget = cachedEnv;
       this.scene.environment = this.envRenderTarget.texture;
       this.studio.applyTheme(getStudioTheme(next.studio), this.scene, this.renderer);
+      this.applyQualityAndResolution();
+      this.gradePipeline?.setStrength(next.studio === 'daylight' ? 1.0 : 0.55);
       this.rainSystem.applyTheme(next.studio);
       this.trafficRenderer?.setNightMode(next.studio !== 'daylight');
       this.studio.setWeather?.(this.weather);
@@ -2358,22 +2390,54 @@ export class BMWSceneController {
     const ey = mode === 'cockpit' ? 0.41 : 0.73; // relative to cabinCenterY (~0.65)
     const ez = mode === 'cockpit' ? -0.34 : 0.35;
 
-    const tx = mode === 'cockpit' ? 0.24 : 0.0;
+    let tx = mode === 'cockpit' ? 0.24 : 0.0;
     const ty = mode === 'cockpit' ? 0.21 : 0.07;
     const tz = mode === 'cockpit' ? 2.8 : 6.2;
+
+    // Look into the turn like a real driver: gaze shifts toward the steering
+    // direction, proportional to steer angle and fading in with speed.
+    if (mode === 'cockpit' && this.physics.phase === 'driving') {
+      const speedKmh = Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6;
+      const speedGate = THREE.MathUtils.clamp((speedKmh - 15) / 60, 0, 1);
+      const steer = THREE.MathUtils.clamp(this.physics.driveSteerRad, -0.5, 0.5);
+      tx += steer * 0.55 * speedGate;
+    }
+
+    // Partial roll compensation (cockpit only): a real driver's head
+    // counter-rolls ~30-50% of body roll, so the horizon tilts less than the
+    // cabin. Fades out beyond ~20 deg roll so rollovers still track fully.
+    // Hood cam stays bolted to the body, like a real hood mount.
+    let rx = p.rx, ry = p.ry, rz = p.rz;
+    let ux = p.ux, uy = p.uy, uz = p.uz;
+    if (mode === 'cockpit') {
+      const roll = Math.atan2(p.ry, p.uy);
+      const comp =
+        0.4 * THREE.MathUtils.clamp(1 - (Math.abs(roll) - 0.35) / 0.35, 0, 1);
+      if (comp > 0.001 && Math.abs(roll) > 0.001) {
+        const a = comp * roll;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        rx = p.rx * ca - p.ux * sa;
+        ry = p.ry * ca - p.uy * sa;
+        rz = p.rz * ca - p.uz * sa;
+        ux = p.ux * ca + p.rx * sa;
+        uy = p.uy * ca + p.ry * sa;
+        uz = p.uz * ca + p.rz * sa;
+      }
+    }
 
     const cx = this.physics.cabinCenterX;
     const cy = this.physics.cabinCenterY;
     const cz = this.physics.cabinCenterZ;
     _targetCamPos.set(
-      cx + p.rx * ex + p.ux * ey + p.fx * ez,
-      cy + p.ry * ex + p.uy * ey + p.fy * ez,
-      cz + p.rz * ex + p.uz * ey + p.fz * ez
+      cx + rx * ex + ux * ey + p.fx * ez,
+      cy + ry * ex + uy * ey + p.fy * ez,
+      cz + rz * ex + uz * ey + p.fz * ez
     );
     _targetLookAt.set(
-      cx + p.rx * tx + p.ux * ty + p.fx * tz,
-      cy + p.ry * tx + p.uy * ty + p.fy * tz,
-      cz + p.rz * tx + p.uz * ty + p.fz * tz
+      cx + rx * tx + ux * ty + p.fx * tz,
+      cy + ry * tx + uy * ty + p.fy * tz,
+      cz + rz * tx + uz * ty + p.fz * tz
     );
 
     if (lerpAlpha >= 0.99) {
@@ -2926,8 +2990,14 @@ export class BMWSceneController {
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const q = this.graphicsQuality;
 
-    // 1. Shadow quality & PBR environment intensity per Graphics Quality tier
+    // 1. Shadow quality & PBR environment intensity per Graphics Quality tier.
+    // Environment intensity = per-map base x quality factor. The base comes
+    // from the map rig when it defines one (Lago day 1.05 / night 0.26);
+    // previously the Grid theme value (1.72) overwrote Lago on any quality
+    // change, a +64% jump Hugo never asked for.
     const theme = getStudioTheme(this.state.studio);
+    const envBase =
+      this.studio.environmentIntensityBase?.(theme) ?? theme.envIntensity;
     const desiredShadowType = THREE.PCFShadowMap;
     if (this.renderer.shadowMap.type !== desiredShadowType) {
       this.renderer.shadowMap.type = desiredShadowType;
@@ -2935,24 +3005,58 @@ export class BMWSceneController {
     if (q === 'low') {
       this.renderer.shadowMap.enabled = false;
       this.studio.setShadowQuality(false, 512);
-      this.scene.environmentIntensity = theme.envIntensity * 0.78;
+      this.scene.environmentIntensity = envBase * 0.78;
     } else if (q === 'medium') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 1024);
-      this.scene.environmentIntensity = theme.envIntensity * 0.92;
+      this.scene.environmentIntensity = envBase * 0.92;
     } else if (q === 'ultra') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 2048);
-      this.scene.environmentIntensity = theme.envIntensity * 1.06;
+      this.scene.environmentIntensity = envBase * 1.06;
     } else if (q === 'high') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 1536);
-      this.scene.environmentIntensity = theme.envIntensity;
+      this.scene.environmentIntensity = envBase;
     } else {
       // 'auto': balanced 1024 shadow map + 4-tap PCF for smooth 60 FPS even during screen recording
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 1024);
-      this.scene.environmentIntensity = theme.envIntensity;
+      this.scene.environmentIntensity = envBase;
+    }
+
+    // 1b. Anisotropic filtering per tier (road grain/markings at grazing
+    // angles are where AF reads as "real"): low 2, medium 4, auto/high 8,
+    // ultra 16. Retunes textures already in the scene; future loads use
+    // this.maxAniso. Guarded so resolution-only changes skip the traverse.
+    const targetAniso = Math.min(
+      q === 'low' ? 2 : q === 'medium' ? 4 : q === 'ultra' ? 16 : 8,
+      this.renderer.capabilities.getMaxAnisotropy()
+    );
+    this.maxAniso = targetAniso;
+    if (targetAniso !== this.appliedAnisotropy) {
+      this.appliedAnisotropy = targetAniso;
+      const seen = new Set<THREE.Texture>();
+      this.scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        const mats = Array.isArray(mesh.material)
+          ? mesh.material
+          : mesh.material
+            ? [mesh.material]
+            : [];
+        for (const mat of mats) {
+          const m = mat as THREE.MeshStandardMaterial;
+          for (const tex of [m.map, m.roughnessMap, m.bumpMap, m.normalMap]) {
+            if (tex && !seen.has(tex)) {
+              seen.add(tex);
+              if (tex.anisotropy !== targetAniso) {
+                tex.anisotropy = targetAniso;
+                tex.needsUpdate = true;
+              }
+            }
+          }
+        }
+      });
     }
 
     // 2. Resolution / Pixel Ratio (manual override or quality-based auto cap)
@@ -2975,6 +3079,32 @@ export class BMWSceneController {
       this.currentPixelRatio = this.maxPixelRatio;
     }
     this.renderer.setPixelRatio(this.currentPixelRatio);
+
+    // 3. STRADA grade / bloom gating per quality tier: 'low' skips the
+    // composer entirely, medium + software GL keep the cheap grade pass
+    // only, auto/high/ultra get bloom + grade.
+    this.postEnabled = q !== 'low';
+    if (this.gradePipeline) {
+      this.gradePipeline.setBloomEnabled(
+        !this.isSoftwareGl && q !== 'low' && q !== 'medium'
+      );
+      // The composer bypasses the canvas' native AA: give its render
+      // targets MSAA per tier ('low' renders direct and keeps native AA).
+      this.gradePipeline.setSamples(
+        this.isSoftwareGl
+          ? 0
+          : q === 'medium'
+            ? 2
+            : q === 'ultra'
+              ? 8
+              : 4
+      );
+      this.gradePipeline.setPixelRatio(this.currentPixelRatio);
+      this.gradePipeline.setSize(
+        Math.max(1, this.container.clientWidth),
+        Math.max(1, this.container.clientHeight)
+      );
+    }
     this.shadowDirty = true;
     this.requestRender();
   }
@@ -3004,6 +3134,7 @@ export class BMWSceneController {
     this.camera.fov = this.computeResponsiveFov(this.targetFov, this.camera.aspect);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.gradePipeline?.setSize(width, height);
     this.shadowDirty = true;
     this.requestRender();
   }
@@ -3024,7 +3155,11 @@ export class BMWSceneController {
         this.shadowDirty = false;
       }
     }
-    this.renderer.render(this.scene, this.camera);
+    if (this.postEnabled && this.gradePipeline) {
+      this.gradePipeline.render(performance.now() / 1000);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   private afterDraw(cb: () => void): void {
@@ -3054,6 +3189,8 @@ export class BMWSceneController {
   public setWeather(weather: WeatherId): void {
     this.weather = weather;
     const isRain = weather === 'rain';
+    // STRADA recipe: saturation 0.944 clear, -0.091 under rain.
+    this.gradePipeline?.setSaturation(isRain ? 0.853 : 0.944);
     this.rainSystem.setEnabled(isRain);
     this.rainSystem.applyTheme(this.state.studio);
     this.studio.setWeather?.(weather);
@@ -3578,6 +3715,7 @@ export class BMWSceneController {
           if (nextDpr !== this.currentPixelRatio) {
             this.currentPixelRatio = nextDpr;
             this.renderer.setPixelRatio(nextDpr);
+            this.gradePipeline?.setPixelRatio(nextDpr);
             this.lastDprAdjustMs = now;
           }
         }
@@ -3657,6 +3795,8 @@ export class BMWSceneController {
     }
     this.envRenderTargetCache.clear();
     this.cloudRenderTarget.dispose();
+    this.gradePipeline?.dispose();
+    this.gradePipeline = null;
     this.renderer.dispose();
 
     if (this.renderer.domElement.parentElement === this.container) {

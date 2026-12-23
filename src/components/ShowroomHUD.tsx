@@ -554,7 +554,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                     </div>
                   </div>
 
-                  {/* Resolution Scale: Auto / 50% / 75% / 100% / 125% / 150% */}
+                  {/* Resolution Scale: Auto / 50% / 75% / 100% / 125% / 150% / 200% */}
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between">
                       <span className={`text-[11px] font-medium ${mutedText}`}>Resolution</span>
@@ -563,7 +563,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                           resolutionScale}
                       </span>
                     </div>
-                    <div className={`grid grid-cols-3 gap-1 rounded-lg p-0.5 ${subtleBg}`}>
+                    <div className={`grid grid-cols-4 gap-1 rounded-lg p-0.5 ${subtleBg}`}>
                       {RESOLUTION_SCALE_PRESETS.map((preset) => {
                         const active = resolutionScale === preset.id;
                         return (

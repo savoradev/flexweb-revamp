@@ -707,7 +707,7 @@ function applyDriverFacingDashboardUVs(mesh: THREE.Mesh): void {
 function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.30): THREE.MeshPhysicalMaterial {
   const sideGlass = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#16242e'),
-    metalness: 0.06,
+    metalness: 0.0,
     roughness: 0.016,
     ior: 1.52,
     reflectivity: 1.0,
@@ -717,7 +717,7 @@ function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.30)
     transparent: true,
     opacity: Math.min(0.32, opacity),
     depthWrite: false,
-    envMapIntensity: 1.90,
+    envMapIntensity: 1.10,
     side: THREE.DoubleSide,
   });
   applyAutomotiveGlassFresnel(sideGlass, 0.24, 0.66);
@@ -738,10 +738,11 @@ function createPerformanceTireMaterial(
   const rStr = Math.max(0.25, tireRadius).toFixed(4);
   const wStr = Math.max(0.09, tireHalfW).toFixed(4);
   const tireMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#252a33'),
-    roughness: 0.78,
-    metalness: 0.05,
-    envMapIntensity: 0.68,
+    // Dusty warm-dark rubber (shader below paints the tread/sidewall tones)
+    color: new THREE.Color('#211e1b'),
+    roughness: 0.90,
+    metalness: 0.0,
+    envMapIntensity: 0.3,
   });
   tireMat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
@@ -781,7 +782,7 @@ function createPerformanceTireMaterial(
         float sipeGroove = smoothstep(0.84, 0.96, sin(sipePhase)) * smoothstep(0.10, 0.28, abs(tU));
         float centerSipe = smoothstep(0.88, 0.98, sin(tAng * 44.0 - tU * 9.0)) * (1.0 - smoothstep(0.12, 0.22, abs(tU)));
         float treadCut = clamp(max(longGroove, max(sipeGroove * 0.78, centerSipe * 0.65)), 0.0, 1.0);
-        vec3 treadRubber = mix(vec3(0.072, 0.080, 0.095), vec3(0.015, 0.017, 0.021), treadCut);
+        vec3 treadRubber = mix(vec3(0.058, 0.054, 0.049), vec3(0.013, 0.012, 0.011), treadCut);
 
         // 2. Molded tire sidewall: rim-protector bead, concentric satin ribs, shoulder lugs & embossed markings
         float beadRing = smoothstep(0.018, 0.005, abs(tRad - 0.73)) + smoothstep(0.016, 0.004, abs(tRad - 0.78));
@@ -791,10 +792,10 @@ function createPerformanceTireMaterial(
         // Subtle radial embossed sidewall markings in 4 quadrants around the velvet band
         float quadArc = smoothstep(0.12, 0.45, abs(sin(tAng * 2.0)));
         float letterTicks = smoothstep(0.55, 0.92, sin(tAng * 124.0)) * smoothstep(0.825, 0.842, tRad) * (1.0 - smoothstep(0.865, 0.882, tRad)) * quadArc;
-        vec3 sideRubber = vec3(0.048, 0.055, 0.066);
-        sideRubber = mix(sideRubber, vec3(0.028, 0.032, 0.040), velvetBand * 0.65);
-        sideRubber += vec3(0.034, 0.038, 0.046) * clamp(beadRing * 0.75 + shoulderRib * 0.75 + shoulderLug * 0.55, 0.0, 1.0);
-        sideRubber += vec3(0.060, 0.066, 0.076) * letterTicks;
+        vec3 sideRubber = vec3(0.042, 0.040, 0.037);
+        sideRubber = mix(sideRubber, vec3(0.026, 0.024, 0.022), velvetBand * 0.65);
+        sideRubber += vec3(0.030, 0.028, 0.025) * clamp(beadRing * 0.75 + shoulderRib * 0.75 + shoulderLug * 0.55, 0.0, 1.0);
+        sideRubber += vec3(0.052, 0.049, 0.045) * letterTicks;
 
         diffuseColor.rgb = mix(treadRubber, sideRubber, isSidewall);`
       )
@@ -823,7 +824,7 @@ function createPerformanceTireMaterial(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float isSwR = smoothstep(0.46, 0.68, abs(normalize(vTireLocalNorm).x));
-        roughnessFactor = mix(0.86, 0.72, isSwR);`
+        roughnessFactor = mix(0.92, 0.88, isSwR);`
       );
   };
   tireMat.customProgramCacheKey = () => `perf-tire-sculpted-${rStr}-${wStr}`;
@@ -1592,8 +1593,8 @@ export async function loadAdaptedGltfBMW(
   const sharedAlumMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#cfd8e4'),
     metalness: 0.90,
-    roughness: 0.17,
-    envMapIntensity: 1.50,
+    roughness: 0.23,
+    envMapIntensity: 1.15,
   });
   const sharedAlcantaraMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#232934'),

@@ -343,14 +343,15 @@ test('Dynamic racing chase/onboard FOV, road micro-rumble, and highway traffic s
   const cruise100 = computeChaseCameraRig(100, 0.25, true);
   const fast240 = computeChaseCameraRig(240, 0.45, true);
 
-  // Tight, wide racing chase camera opening dramatically with speed
+  // Real-footage chase FOV: opens with speed but stays inside 55-72° vertical
   assert.ok(idle.fov >= 54 && idle.fov <= 56);
-  assert.ok(cruise100.fov > idle.fov + 9, `100 km/h FOV must noticeably open (${cruise100.fov.toFixed(1)}°)`);
-  assert.ok(fast240.fov > cruise100.fov + 8 && fast240.fov <= 81, `240 km/h FOV must feel blazing (${fast240.fov.toFixed(1)}°)`);
+  assert.ok(cruise100.fov > idle.fov + 5, `100 km/h FOV must noticeably open (${cruise100.fov.toFixed(1)}°)`);
+  assert.ok(fast240.fov > cruise100.fov + 5 && fast240.fov <= 72, `240 km/h FOV must stay realistic (${fast240.fov.toFixed(1)}°)`);
   assert.ok(fast240.camH < idle.camH, 'Chase camera should drop closer to tarmac at high speed');
   assert.ok(
-    computeOnboardSpeedFov('cockpit', 220) > computeOnboardSpeedFov('cockpit', 0) + 10,
-    'Cockpit FOV must dynamically expand with speed'
+    computeOnboardSpeedFov('cockpit', 220) > computeOnboardSpeedFov('cockpit', 0) + 4 &&
+      computeOnboardSpeedFov('cockpit', 280) <= 66,
+    'Cockpit FOV must expand modestly with speed, capped like real POV footage'
   );
 
   // Road micro-shake is dead-still below 65 km/h and rises smoothly at highway speeds
