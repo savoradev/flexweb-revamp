@@ -895,10 +895,18 @@ export class CarMeshDeformer {
     rec.posAttr.needsUpdate = true;
   }
 
-  public update(physics: SoftBodyCarPhysics, recomputeNormals = true): void {
+  /**
+   * @param force Replay playback / live-state restore: the node positions
+   * were rewritten externally (recorded frames, then the live snapshot),
+   * so neither the rigid-travel fast path nor the settled-finalized
+   * early-out may skip the upload — otherwise only the wheels (positioned
+   * separately per frame) replay while the body stays frozen as the wreck.
+   */
+  public update(physics: SoftBodyCarPhysics, recomputeNormals = true, force = false): void {
     // Fast O(1) rigid travel during idle, 100 m run-up, interactive Free-Drive, AND any pre-contact frames!
     if (
       this.bodyAssembly &&
+      !(force && physics.hasImpacted) &&
       ((physics.phase !== 'impact' && physics.phase !== 'settled') || !physics.hasImpacted)
     ) {
       if (this.hasVertexDeformed) {
@@ -923,7 +931,7 @@ export class CarMeshDeformer {
       this.bodyAssembly.quaternion.identity();
     }
 
-    if (physics.phase === 'settled' && this.settledFinalized) {
+    if (!force && physics.phase === 'settled' && this.settledFinalized) {
       return;
     }
 
@@ -932,11 +940,10 @@ export class CarMeshDeformer {
     const isSettled = physics.phase === 'settled';
     const isImpactPhase = physics.phase === 'impact' || isSettled;
     this.impactFrameCounter++;
-    if (isSettled) {
-      this.settledFinalized = true;
-    } else {
-      this.settledFinalized = false;
-    }
+    // A forced upload (replay frame / restore) must not re-arm the
+    // settled early-out: the next replay frame rewrites the nodes again,
+    // and after restore one plain live update re-finalizes the wreck.
+    this.settledFinalized = isSettled && !force;
 
     physics.fillNodeStateBuffers(this.nodeDisp, this.nodeDmg, this.nodeBend, this.nodeAbrasion);
 

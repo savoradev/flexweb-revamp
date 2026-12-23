@@ -1824,6 +1824,9 @@ export class BMWSceneController {
     this.replayActive = true;
     this.replayTimeSec = this.replayBuffer.startTimeSec();
     this.onReplayStateChange?.(true, this.replayAvailableSec());
+    // Show the first recorded frame immediately (intact approach pose),
+    // not one frame of live wreck before the next animation tick.
+    this.stepReplayPlayback(0);
     this.requestRender();
     return true;
   }
@@ -1846,7 +1849,10 @@ export class BMWSceneController {
       this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec);
     }
     this.activeEntry?.rig.hazardLights.setState(this.state.hazardsOn);
-    const telemetry = this.syncVisualsFromPhysics(0.001, true);
+    // Force the body upload: playback rewrote the skinning state with
+    // recorded frames, the settled early-out must not keep them on screen.
+    const telemetry = this.syncVisualsFromPhysics(0.001, true, true, true);
+    this.shadowDirty = true;
     this.emitTelemetry(true, telemetry);
     this.onReplayStateChange?.(false, this.replayAvailableSec());
     this.requestRender();
@@ -1953,7 +1959,11 @@ export class BMWSceneController {
     }
     const blinkOn = Math.floor(this.replayTimeSec * 2.6) % 2 === 0;
     this.activeEntry?.rig.hazardLights.setState(meta.hazardsOn && blinkOn);
-    const telemetry = this.syncVisualsFromPhysics(dt);
+    // Force the body upload every replay frame: live phase is usually
+    // 'settled' with the deformer finalized, which used to freeze the
+    // body as the wreck while only the wheels replayed.
+    const telemetry = this.syncVisualsFromPhysics(dt, false, true, true);
+    this.shadowDirty = true;
     telemetry.speedKmh = meta.speedKmh;
     telemetry.rpm = meta.rpm;
     this.emitTelemetry(false, telemetry);
@@ -2902,9 +2912,10 @@ export class BMWSceneController {
     isOpponent: boolean,
     simDt: number,
     forceNormals: boolean,
-    updateAnchors: boolean
+    updateAnchors: boolean,
+    forceDeformer = false
   ): CrashTelemetry {
-    entry.deformer.update(phys, forceNormals || true);
+    entry.deformer.update(phys, forceNormals || true, forceDeformer);
     if (updateAnchors) {
       entry.rigidAnchors.update(phys, simDt);
     }
@@ -3186,7 +3197,8 @@ export class BMWSceneController {
   private syncVisualsFromPhysics(
     simDt: number,
     forceNormals = false,
-    updateAnchors = true
+    updateAnchors = true,
+    forceDeformer = false
   ): CrashTelemetry {
     if (!this.activeEntry) {
       return this.physics.getTelemetry();
@@ -3198,7 +3210,8 @@ export class BMWSceneController {
       false,
       simDt,
       forceNormals,
-      updateAnchors
+      updateAnchors,
+      forceDeformer
     );
 
     if (this.isCarToCarMode(this.physics.impactType) && this.opponentEntry) {
