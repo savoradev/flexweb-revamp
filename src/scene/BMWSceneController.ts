@@ -2757,6 +2757,15 @@ export class BMWSceneController {
           ? Math.sin(frontWheelPhase) * frontWobble * 0.55
           : 0;
       entry.rig.steeringWheel.rotation.z = -(phys.driveSteerRad + mechState.steeringPullRad + steerShimmy) * 4.5;
+      // Column follows the firewall/dashboard nodes into the cabin.
+      const sw = entry.rig.steeringWheel;
+      if (!sw.userData.restPos) sw.userData.restPos = sw.position.clone();
+      const colOff = phys.getSteeringColumnOffset();
+      sw.position.set(
+        sw.userData.restPos.x + colOff.x,
+        sw.userData.restPos.y + colOff.y,
+        sw.userData.restPos.z + colOff.z
+      );
     }
 
     const telemetry = phys.getTelemetry();
