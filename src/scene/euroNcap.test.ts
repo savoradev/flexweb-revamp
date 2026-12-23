@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SoftBodyCarPhysics } from './softBodyPhysics';
+import { GRID_MAP_SPEC, PERMANENT_OBSTACLE_LANES } from './carConfig';
 import type { ImpactType } from './carConfig';
 
 /**
@@ -385,4 +386,65 @@ test('Hugo 64 km/h capture: nothing tears off, dashboard/pedals/column pushed in
       assert.ok(peakDash <= 10, `offset40 64 dashboard peak contained ${peakDash.toFixed(1)}cm`);
     }
   }
+});
+
+test('High-speed sheet-metal guard: no stretched wings in launch or free-drive crashes', () => {
+  // Hugo 2026-12-23 captures: free-drive high-speed crash stretched the
+  // body into multi-metre flat sheets. Before the fix these cases peaked
+  // at beam stretch ratios 4.7-6.8 (0.43-0.50 m beams at 2.1-2.6 m).
+  const peakStretch = (sim: SoftBodyCarPhysics) => {
+    let ratio = 0;
+    let vel = 0;
+    for (const b of sim.beams) {
+      if (b.broken || b.initLen < 0.12) continue;
+      const a = sim.nodes[b.a];
+      const c = sim.nodes[b.b];
+      const len = Math.hypot(a.x - c.x, a.y - c.y, a.z - c.z);
+      ratio = Math.max(ratio, len / b.initLen);
+    }
+    for (const n of sim.nodes) vel = Math.max(vel, Math.hypot(n.vx, n.vy, n.vz));
+    return { ratio, vel };
+  };
+
+  for (const [speed, type, seed] of [
+    [250, 'offset40', 7],
+    [250, 'small25', 1],
+    [200, 'blocks', 1],
+    [300, 'offset40', 1],
+  ] as Array<[number, ImpactType, number]>) {
+    const sim = new SoftBodyCarPhysics();
+    sim.launchCrash(speed, 1.0, type, seed);
+    let peakRatio = 0;
+    let peakVel = 0;
+    for (let f = 0; f < 360; f++) {
+      sim.step(1 / 60);
+      const m = peakStretch(sim);
+      peakRatio = Math.max(peakRatio, m.ratio);
+      peakVel = Math.max(peakVel, m.vel);
+    }
+    assert.ok(peakRatio <= 2.75, `${type} ${speed} peak beam stretch ${peakRatio.toFixed(2)}x`);
+    assert.ok(
+      peakVel <= (speed / 3.6) * 1.45 + 16,
+      `${type} ${speed} peak node velocity ${peakVel.toFixed(0)}m/s`
+    );
+  }
+
+  // Free-drive handoff at a low frame rate: the exact intermittent case
+  // from the captures (20 FPS, slight yaw into the offset barrier).
+  const sim = new SoftBodyCarPhysics();
+  const laneX = PERMANENT_OBSTACLE_LANES['offset40'] ?? 0;
+  sim.enableWorldObstacles = true;
+  sim.spawnAt(laneX, GRID_MAP_SPEC.wallFrontZ - 150, 0.12);
+  sim.setDrivingControls({ throttle: 1, brake: 0, steer: 0, handbrake: false });
+  let peakRatio = 0;
+  let impactFrames = 0;
+  for (let f = 0; f < 600 && impactFrames < 240; f++) {
+    sim.step(1 / 20);
+    if (sim.hasImpacted) {
+      impactFrames++;
+      peakRatio = Math.max(peakRatio, peakStretch(sim).ratio);
+    }
+  }
+  assert.ok(impactFrames >= 240, 'free-drive car reached the barrier');
+  assert.ok(peakRatio <= 2.75, `free-drive 20fps peak beam stretch ${peakRatio.toFixed(2)}x`);
 });

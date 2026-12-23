@@ -5199,7 +5199,23 @@ export class SoftBodyCarPhysics {
 
     // 0. BeamNG Free-Drive Mode (interactive WASD/ZQSD steering + instant 1000Hz impact handoff)
     if (this.phase === 'driving') {
-      const enteredImpact = this.stepFreeDrive(clampedDt, wallZ);
+      // Swept free-drive handoff: at 200+ km/h one render frame travels
+      // >1 m, so detecting the obstacle only after the full frame spawned
+      // the soft body already buried inside the block; the contact
+      // projection then catapulted nodes and stretched panels into sheets.
+      // Advance in <=10 cm slices and test for contact after each slice.
+      const driveSpeedMs = Math.hypot(this.driveVx, this.driveVz);
+      const chunks = this.enableWorldObstacles
+        ? Math.max(1, Math.min(32, Math.ceil((driveSpeedMs * clampedDt) / 0.1)))
+        : 1;
+      const chunkDt = clampedDt / chunks;
+      let enteredImpact = false;
+      for (let c = 0; c < chunks; c++) {
+        if (this.stepFreeDrive(chunkDt, wallZ)) {
+          enteredImpact = true;
+          break;
+        }
+      }
       if (!enteredImpact) return;
     }
 
@@ -5690,7 +5706,24 @@ export class SoftBodyCarPhysics {
       const totalStrain = (dist - initLen) * invInitLen;
       b.lastStrain = totalStrain;
 
-      if (totalStrain > b.breakStrain || totalStrain < -b.breakStrain) {
+      // Tensile tear: sheet metal and structure rip long before the old
+      // breakStrain 2.5 (= 3.5x length) let panels stretch into wings.
+      // Compression keeps the calibrated breakStrain (accordion crush).
+      let tensileBreakStrain = b.breakStrain;
+      if (totalStrain > 0.85 && this.targetSpeedKmh >= 120) {
+        const role = b.role;
+        const tearCap =
+          role === 'suspLowerArm' || role === 'suspStrut' ||
+          role === 'suspTieRod' || role === 'suspHalfshaft'
+            ? 1.9
+            : role === 'hoodSkin' || role === 'fenderSkin' ||
+                role === 'crashCan' || role === 'radCore' ||
+                role === 'fenderBrace' || role === 'hoodSupport'
+              ? 1.35
+              : 1.65;
+        if (tearCap < tensileBreakStrain) tensileBreakStrain = tearCap;
+      }
+      if (totalStrain > tensileBreakStrain || totalStrain < -b.breakStrain) {
         b.broken = true;
         b.stressMPa = 0;
         b.stressRatio = 1.5;
@@ -6065,9 +6098,16 @@ export class SoftBodyCarPhysics {
         }
       }
 
-      n.vx = clamp(n.vx, -110, 110);
-      n.vy = clamp(n.vy, -110, 110);
-      n.vz = clamp(n.vz, -110, 110);
+      // No node may leave faster than the crash that created it: the old
+      // per-axis 110 m/s clamp allowed 190 m/s (684 km/h) catapults.
+      const nodeSpeedCap = this.targetSpeedKmh < 120 ? 110 : Math.max(56, (this.targetSpeedKmh / 3.6) * 1.45 + 15);
+      const nodeSpeedSq = n.vx * n.vx + n.vy * n.vy + n.vz * n.vz;
+      if (nodeSpeedSq > nodeSpeedCap * nodeSpeedCap) {
+        const vScale = nodeSpeedCap / Math.sqrt(nodeSpeedSq);
+        n.vx *= vScale;
+        n.vy *= vScale;
+        n.vz *= vScale;
+      }
       n.prevX = n.x;
       n.prevZ = n.z;
       n.x += n.vx * h;
@@ -6491,6 +6531,59 @@ export class SoftBodyCarPhysics {
     }
   }
 
+  /**
+   * Extreme-stretch guard for every impact type (side-pole keeps its
+   * stricter 1.18x projection): an intact beam may fold, crush and tear,
+   * but it may never exceed 2.2-2.6x its rest length. Without this, a node
+   * caught by contact projection stretched its panel into a multi-metre
+   * sheet while the beam force alone took frames to pull it back.
+   * Positional correction + removal of separating velocity is purely
+   * dissipative, so it cannot add energy to the wreck.
+   */
+  private stepExtremeInextensibility(): void {
+    const beams = this.beams;
+    const bCaches = this.beamCaches;
+    // Three Gauss-Seidel passes: correcting one beam can re-stretch a
+    // neighbour corrected earlier in the same pass.
+    for (let iter = 0; iter < 3; iter++) {
+    for (let bi = 0; bi < beams.length; bi++) {
+      const b = beams[bi];
+      if (b.broken) continue;
+      const bc = bCaches[bi];
+      const na = bc.na;
+      const nb = bc.nb;
+      const dx = nb.x - na.x;
+      const dy = nb.y - na.y;
+      const dz = nb.z - na.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      const extremeRatio = this.targetSpeedKmh >= 160 ? 2.2 : 2.6;
+      const maxL = b.initLen * extremeRatio;
+      if (dSq <= maxL * maxL || dSq <= 1e-10) continue;
+      const wSum = na.invMass + nb.invMass;
+      if (wSum <= 1e-8) continue;
+      const d = Math.sqrt(dSq);
+      const excess = d - maxL;
+      const invD = 1 / d;
+      const nx = dx * invD;
+      const ny = dy * invD;
+      const nz = dz * invD;
+      const invWSum = 1 / wSum;
+      const cA = excess * na.invMass * invWSum;
+      const cB = excess * nb.invMass * invWSum;
+      na.x += nx * cA; na.y += ny * cA; na.z += nz * cA;
+      nb.x -= nx * cB; nb.y -= ny * cB; nb.z -= nz * cB;
+      const relV = (nb.vx - na.vx) * nx + (nb.vy - na.vy) * ny + (nb.vz - na.vz) * nz;
+      if (relV > 0) {
+        const j = relV * invWSum;
+        const jA = j * na.invMass;
+        const jB = j * nb.invMass;
+        na.vx += jA * nx; na.vy += jA * ny; na.vz += jA * nz;
+        nb.vx -= jB * nx; nb.vy -= jB * ny; nb.vz -= jB * nz;
+      }
+    }
+    }
+  }
+
   private stepBreakGroups(evalDt: number, impactAge: number, impactType: ImpactType, isLateralMode: boolean): void {
     const brokenGroups = this.brokenGroups;
     const intensity = clamp(this.targetSpeedKmh / 95, 0.4, 2.0);
@@ -6872,6 +6965,9 @@ export class SoftBodyCarPhysics {
     }
     if (!isOpenWorldMap && (impactType === 'pole' || impactType === 'side-pole')) {
       this.stepPoleConstraints(wallZ, impactType);
+    }
+    if (impactType !== 'side-pole' && this.targetSpeedKmh >= 120) {
+      this.stepExtremeInextensibility();
     }
 
     if (this.substepWallHit) {

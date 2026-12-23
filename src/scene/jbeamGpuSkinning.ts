@@ -330,6 +330,15 @@ vec4 jbeamFetchRow2(float idx) {
   return texelFetch(uJBeamTex, ivec2(int(idx + 0.5), 2), 0);
 }
 
+// Sheet-metal guard: a cage corner whose displacement deviates wildly from
+// its cell mean is a torn/ejected node; following it stretched triangles
+// into multi-metre wings. Clamp the deviation so the panel folds or tears
+// visually instead of stretching. Normal crush gradients stay well under.
+vec3 jbeamClampDispDev(vec3 dev) {
+  float len = length(dev);
+  return len > 1.25 ? dev * (1.25 / len) : dev;
+}
+
 // Smooth C1 Hermite bell & its exact derivative with respect to z (zero polygon faceting!)
 vec2 jbeamBell(float z, float center, float invHalfW) {
   float d = (z - center) * invHalfW;
@@ -387,6 +396,16 @@ JBeamDeformResult jbeamEvaluateDeform() {
   vec4 d5 = jbeamFetchRow0(aNodeIdx1.y);
   vec4 d6 = jbeamFetchRow0(aNodeIdx1.z);
   vec4 d7 = jbeamFetchRow0(aNodeIdx1.w);
+
+  vec3 dMean = 0.125 * (d0.xyz + d1.xyz + d2.xyz + d3.xyz + d4.xyz + d5.xyz + d6.xyz + d7.xyz);
+  d0.xyz = dMean + jbeamClampDispDev(d0.xyz - dMean);
+  d1.xyz = dMean + jbeamClampDispDev(d1.xyz - dMean);
+  d2.xyz = dMean + jbeamClampDispDev(d2.xyz - dMean);
+  d3.xyz = dMean + jbeamClampDispDev(d3.xyz - dMean);
+  d4.xyz = dMean + jbeamClampDispDev(d4.xyz - dMean);
+  d5.xyz = dMean + jbeamClampDispDev(d5.xyz - dMean);
+  d6.xyz = dMean + jbeamClampDispDev(d6.xyz - dMean);
+  d7.xyz = dMean + jbeamClampDispDev(d7.xyz - dMean);
 
   vec4 da = jbeamFetchRow0(aJBeamMeta.y);
   vec4 db = jbeamFetchRow0(aJBeamMeta.z);
@@ -696,10 +715,10 @@ export function patchMaterialForJBeamGpuSkinning(
 ): void {
   const prevCompile = mat.onBeforeCompile;
   const cacheSuffix = isDepthOnly
-    ? 'jbeam-gpu-depth-v9'
+    ? 'jbeam-gpu-depth-v10'
     : isCarPaint
-      ? 'jbeam-gpu-paint-v9'
-      : 'jbeam-gpu-std-v9';
+      ? 'jbeam-gpu-paint-v10'
+      : 'jbeam-gpu-std-v10';
 
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
