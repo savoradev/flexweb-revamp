@@ -377,5 +377,12 @@ test('Hugo 64 km/h capture: nothing tears off, dashboard/pedals/column pushed in
       assert.ok(dash >= dashFar + 1.0, `${type} 64 asymmetric dash L=${dash.toFixed(1)} R=${dashFar.toFixed(1)}`);
     }
     assert.ok(sim.getTelemetry().cabinIntrusionCm <= 6, `${type} 64 survival cell preserved`);
+    if (type === 'offset40') {
+      // Dashboard-visible variant: residual ~5cm, the band a real
+      // Euro NCAP car shows (A-pillar/column no-penalty ~90-100mm),
+      // peak contained under 10cm — visible, not a crushed cell.
+      assert.ok(dash >= 4.5 && dash <= 7.5, `offset40 64 visible residual dashboard ${dash.toFixed(1)}cm`);
+      assert.ok(peakDash <= 10, `offset40 64 dashboard peak contained ${peakDash.toFixed(1)}cm`);
+    }
   }
 });

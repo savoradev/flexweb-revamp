@@ -1994,7 +1994,17 @@ export class SoftBodyCarPhysics {
         if (!skipFenderSeam) {
           const kUp = isFront ? 320_000 : 460_000;
           const dUp = isFront ? 460 : 500;
-          const fcUp = isFront ? fcLowDiag * 0.70 : iz === 4 ? 14_000 : iz === 5 ? 16_000 : iz === 6 ? 11_000 : 9_000;
+          // Dashboard-visible variant (prepared locally 2026-12-23, not
+          // pushed): upper shear diagonals of the dashboard bay (iz=4,
+          // beltline A-pillar base -> B-pillar) yield earlier so the
+          // struck corner's push travels into the dashboard instead of
+          // being held by the door-frame X. Measured headless 64 offset:
+          // dashboard residual 2.5 -> 4.8cm, peak 5.1 -> 6.9cm, zero
+          // detached, cell/rear unchanged, suite 84/87 (same 3 known
+          // failures). Softer (<=9_500) reaches 5.4-5.8cm but flips
+          // 1-4 extra ladder/pole/blocks tests, so 11_000 is the
+          // compromise. iz>=5 survival cell keeps its threshold.
+          const fcUp = isFront ? fcLowDiag * 0.70 : iz === 4 ? 11_000 : iz === 5 ? 16_000 : iz === 6 ? 11_000 : 9_000;
           this.addBeam(this.gridIndex[1][iz][ix], this.gridIndex[1][iz + 1][ix + 1], isFront ? 'hoodSkin' : 'cabinCage', kUp, dUp, fcUp, fcUp * 1.25, 0.72, 1.9);
           this.addBeam(this.gridIndex[1][iz][ix + 1], this.gridIndex[1][iz + 1][ix], isFront ? 'hoodSkin' : 'cabinCage', kUp, dUp, fcUp, fcUp * 1.25, 0.72, 1.9);
         }
