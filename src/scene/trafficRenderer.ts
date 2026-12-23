@@ -426,36 +426,42 @@ export class TrafficCarRenderer {
       roughness: 0.08,
       metalness: 0.25,
       envMapIntensity: 1.85,
+      side: THREE.DoubleSide,
     });
     const tire = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#13161a'),
       roughness: 0.84,
       metalness: 0.04,
       envMapIntensity: 0.35,
+      side: THREE.DoubleSide,
     });
     const wheel = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#2a303a'),
       roughness: 0.28,
       metalness: 0.85,
       envMapIntensity: 1.25,
+      side: THREE.DoubleSide,
     });
     const trimBlack = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#14171d'),
       roughness: 0.22,
       metalness: 0.35,
       envMapIntensity: 1.15,
+      side: THREE.DoubleSide,
     });
     const carbon = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#1b1f26'),
       roughness: 0.26,
       metalness: 0.35,
       envMapIntensity: 1.15,
+      side: THREE.DoubleSide,
     });
     const chrome = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#c6ced8'),
       roughness: 0.22,
       metalness: 0.88,
       envMapIntensity: 1.35,
+      side: THREE.DoubleSide,
     });
     const lensClear = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#dce6f2'),
@@ -480,6 +486,7 @@ export class TrafficCarRenderer {
       roughness: 0.86,
       metalness: 0.05,
       envMapIntensity: 0.25,
+      side: THREE.DoubleSide,
     });
 
     this.sharedMats = {
@@ -781,6 +788,7 @@ export class TrafficCarRenderer {
       if (anyMoved) {
         posAttr.needsUpdate = true;
         rec.clonedGeo.computeVertexNormals();
+        rec.clonedGeo.computeBoundingSphere();
       }
     }
   }
@@ -819,9 +827,12 @@ export class TrafficCarRenderer {
 
     const paintMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(agent.paintHex),
-      metalness: 0.62,
+      metalness: 0.12,
       roughness: 0.16,
-      envMapIntensity: 1.55,
+      envMapIntensity: 1.05,
+      // Crushed panels show their inner surface: a FrontSide shell reads
+      // as transparent/hollow once the deformation caves it in.
+      side: THREE.DoubleSide,
     });
     const headlightLMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#f4f8ff'),
@@ -966,6 +977,9 @@ export class TrafficCarRenderer {
       }
       obj.castShadow = false;
       obj.receiveShadow = false;
+      // Deformation rewrites vertices in place; stale bounding spheres
+      // would cull crushed panels and make the car look transparent.
+      obj.frustumCulled = false;
 
       // Register exterior body/glass/trim/lamp meshes (skip tires & alloy wheels) for on-demand 3D crash deformation!
       if (tag !== 'tire' && tag !== 'wheel' && obj.geometry instanceof THREE.BufferGeometry) {

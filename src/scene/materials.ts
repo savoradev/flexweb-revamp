@@ -83,6 +83,14 @@ export interface CarMaterials {
   setDrivingLights: (braking: boolean, reversing: boolean) => void;
   /** Blink the model's own turn-signal optics (amber emissive on/off). */
   setTurnSignal: (on: boolean) => void;
+  /**
+   * Front indicator switchback for models with NO dedicated front signal
+   * optic in the GLB (verified in the model files): 'drl' = front DRL bars
+   * blink amber (X7 running_l/r), 'optic' = headlight projector optic
+   * blinks amber (G82 lowhighbeam), null = dedicated signal optic exists
+   * (F82 headsignal). Rear/mirror dedicated signals blink in all cases.
+   */
+  setFrontSignalSwitchback: (mode: 'drl' | 'optic' | null) => void;
   dispose: () => void;
 }
 
@@ -524,6 +532,10 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   let isBraking = false;
   let isReversing = false;
   let turnSignalOn = false;
+  let frontSignalSwitchback: 'drl' | 'optic' | null = null;
+  const DRL_EMISSIVE = new THREE.Color('#f5f9ff');
+  const OPTIC_EMISSIVE = new THREE.Color('#f0f7ff');
+  const SIGNAL_AMBER = new THREE.Color('#ff7b00');
 
   const syncLightIntensities = (mode: LightMode, headlightDamage: number) => {
     const alive = headlightDamage > 0.72 ? 0 : Math.max(0, 1 - headlightDamage * 1.15);
@@ -550,6 +562,17 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       taillightLens.emissiveIntensity = 0.0;
       turnSignalAmber.emissiveIntensity = turnSignalOn ? 5.5 * alive : 0.0;
       ambientAccent.emissiveIntensity = 1.6;
+    }
+    // Front switchback: models without a dedicated front signal optic blink
+    // amber INSIDE their headlight (DRL bars on X7, projector optic on G82).
+    drlBlade.emissive.copy(DRL_EMISSIVE);
+    headlightOptic.emissive.copy(OPTIC_EMISSIVE);
+    if (turnSignalOn && frontSignalSwitchback === 'drl') {
+      drlBlade.emissive.copy(SIGNAL_AMBER);
+      drlBlade.emissiveIntensity = 5.5 * alive;
+    } else if (turnSignalOn && frontSignalSwitchback === 'optic') {
+      headlightOptic.emissive.copy(SIGNAL_AMBER);
+      headlightOptic.emissiveIntensity = 5.5 * alive;
     }
     reverseLight.emissiveIntensity = isReversing ? 6.5 : 0.08;
     headlightLens.opacity = headlightDamage > 0.3 ? Math.min(0.62, 0.20 + headlightDamage * 0.36) : 0.16;
@@ -625,6 +648,11 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     setTurnSignal(on: boolean) {
       if (on === turnSignalOn) return;
       turnSignalOn = on;
+      syncLightIntensities(currentLightMode, lastHeadlightDmg);
+    },
+    setFrontSignalSwitchback(mode: 'drl' | 'optic' | null) {
+      if (mode === frontSignalSwitchback) return;
+      frontSignalSwitchback = mode;
       syncLightIntensities(currentLightMode, lastHeadlightDmg);
     },
     setDrivingLights(braking: boolean, reversing: boolean) {

@@ -229,6 +229,7 @@ export default function App() {
   const [crashSpeedKmh, setCrashSpeedKmh] = useState<number>(saved.crashSpeedKmh ?? 64);
   const [impactType, setImpactType] = useState<ImpactType>(saved.impactType ?? 'full');
   const [slowMo, setSlowMo] = useState<number>(saved.slowMo ?? 1);
+  const [replayActive, setReplayActive] = useState<boolean>(false);
   const [autoSlowMo, setAutoSlowMo] = useState<boolean>(saved.autoSlowMo ?? false);
   const [audioMuted, setAudioMuted] = useState<boolean>(saved.audioMuted ?? false);
   const [showJBeam, setShowJBeam] = useState<boolean>(false);
@@ -386,6 +387,7 @@ export default function App() {
         undefined,
         activeMap === 'lago' ? 'lago' : activeMap === 'highway' ? 'highway' : 'grid'
       );
+      controller.onReplayStateChange = (active) => setReplayActive(active);
       controllerRef.current = controller;
       if (!cfg.trafficEnabled) {
         controller.setTrafficEnabled(false);
@@ -465,6 +467,16 @@ export default function App() {
   const handleResetCrash = useCallback(() => {
     controllerRef.current?.resetCrash();
     setState((prev) => buildRepairShowroomState(prev));
+  }, []);
+
+  const handleToggleReplay = useCallback(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    if (controller.isReplayActive()) {
+      controller.stopReplay();
+    } else {
+      controller.startReplay();
+    }
   }, []);
 
   const handleSpawnVehicle = useCallback((modelId: CarModelId) => {
@@ -713,6 +725,10 @@ export default function App() {
         handleToggleAudioMuted();
       } else if (k === 'u') {
         setGuiHidden((prev) => !prev);
+      } else if (k === 'p') {
+        handleToggleReplay();
+      } else if (k === 'escape') {
+        controllerRef.current?.stopReplay();
       }
     };
 
@@ -738,7 +754,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [activeMap, handleResetCrash, handleToggleJBeam, handleToggleAudioMuted, syncMergedDrivingControls]);
+  }, [activeMap, handleResetCrash, handleToggleJBeam, handleToggleAudioMuted, handleToggleReplay, syncMergedDrivingControls]);
 
   useEffect(() => {
     airportRef.current?.setStudio(state.studio);
@@ -928,6 +944,8 @@ export default function App() {
           onLaunchCrash={() => handleLaunchCrash()}
           onStartFreeDrive={handleStartFreeDrive}
           onResetCrash={handleResetCrash}
+          replayActive={replayActive}
+          onToggleReplay={handleToggleReplay}
           onChangeSlowMo={handleSlowMo}
           onToggleAutoSlowMo={handleToggleAutoSlowMo}
           onToggleAudioMuted={handleToggleAudioMuted}

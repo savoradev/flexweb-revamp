@@ -3295,7 +3295,7 @@ export class SoftBodyCarPhysics {
     const hasRearDriveWheel = !this.isWheelDetached(2) || !this.isWheelDetached(3);
     if (
       this.phase === 'settled' &&
-      this.drivingControls.throttle > 0.1 &&
+      (this.drivingControls.throttle > 0.1 || this.drivingControls.brake > 0.1) &&
       this.engineFireIntensity < 0.35 &&
       this.livePose.uy > 0.65 &&
       hasRearDriveWheel
@@ -3880,6 +3880,31 @@ export class SoftBodyCarPhysics {
       intensity: clamp(impactSeverity, 0.4, 1.5),
       impactType: 'full',
     });
+  }
+
+  /** Copy cage node positions (x,y,z per node) into a caller-owned buffer (replay recording). */
+  public copyNodePositions(out: Float32Array): void {
+    const nodes = this.nodes;
+    for (let i = 0; i < nodes.length; i++) {
+      out[i * 3] = nodes[i].x;
+      out[i * 3 + 1] = nodes[i].y;
+      out[i * 3 + 2] = nodes[i].z;
+    }
+  }
+
+  /**
+   * Write cage node positions from a buffer and refresh the cabin reference
+   * (replay playback + exact live-state restore). Velocities are untouched:
+   * playback never steps the solver, and restore puts back the live pose.
+   */
+  public applyNodePositions(positions: Float32Array): void {
+    const nodes = this.nodes;
+    for (let i = 0; i < nodes.length; i++) {
+      nodes[i].x = positions[i * 3];
+      nodes[i].y = positions[i * 3 + 1];
+      nodes[i].z = positions[i * 3 + 2];
+    }
+    this.updateCabinReference();
   }
 
   public drainImpactBursts(): ImpactBurstEvent[] {
@@ -5161,7 +5186,8 @@ export class SoftBodyCarPhysics {
     if (this.phase === 'settled') {
       // Allow realistic free-revving of S58 engine if car is immobilized (e.g. both rear drive wheels snapped off)
       if (this.engineFireIntensity < 0.35) {
-        const targetRpm = 820 + this.drivingControls.throttle * 4800;
+        const targetRpm =
+          820 + Math.max(this.drivingControls.throttle, this.drivingControls.brake) * 4800;
         this.driveRpm += (targetRpm - this.driveRpm) * Math.min(1, dt * 8);
       }
       return;
@@ -5542,6 +5568,21 @@ export class SoftBodyCarPhysics {
           n.fy += tireComp * suspK - n.vy * 1_650;
           if (uprightWeight > 0.25) {
             n.fx -= n.vx * n.mass * ((onRampLaunchGlobal ? 4.5 : 7.5) * uprightWeight);
+            // Post-crash tire grip recovery: once the driver is back on the
+            // controls (throttle/brake/steer) the tires bite laterally again
+            // instead of the wreck drifting like soap until respawn. Lateral
+            // velocity at each hub (rotation included) is damped toward the
+            // car's forward axis; damaged corners bite less. Gated on driver
+            // input so the initial crash slide / test scenarios are untouched.
+            const driverOnControls =
+              throttleVal > 0.05 || brakeVal > 0.05 || Math.abs(steerVal) > 0.05;
+            if (driverOnControls && impactAgePre > 0.35 && !onRampLaunchGlobal) {
+              const vLat = n.vx * pose.rx + n.vz * pose.rz;
+              const gripK = 24.0 * (1 - Math.min(0.55, dragHere * 0.6)) * uprightWeight;
+              const latF = -vLat * n.mass * gripK;
+              n.fx += pose.rx * latF;
+              n.fz += pose.rz * latF;
+            }
             if (!onRampLaunchGlobal && throttleVal < 0.05 && brakeVal < 0.05 && impactAgePre > 0.14) {
               n.vz *= expWheelBrake;
             }
@@ -5555,7 +5596,9 @@ export class SoftBodyCarPhysics {
             const fwdSpdNow = n.vx * pose.fx + n.vz * pose.fz;
             if (isFrontWheel && mech && Math.abs(mech.steeringPullRad) > 0.01 && Math.abs(fwdSpdNow) > 0.25) {
               const pullSpeedFactor = clamp(Math.abs(fwdSpdNow) / 3.0, 0.25, 1.15);
-              const pullF = mech.steeringPullRad * 4_200 * pullSpeedFactor * uprightWeight;
+              const pullF =
+                mech.steeringPullRad * 4_200 * pullSpeedFactor * uprightWeight *
+                (driverOnControls ? 0.3 : 1);
               n.fx += pose.rx * pullF;
               n.fz += pose.rz * pullF;
             }
@@ -5564,7 +5607,9 @@ export class SoftBodyCarPhysics {
             if (wobbleHere > 0.015 && Math.abs(fwdSpdNow) > 0.75 && (canDriveWheels || impactAgePre > 0.45)) {
               const wobPhase = this.simTime * (5.5 + Math.abs(fwdSpdNow) * 2.4) + cornerIdx * 1.57;
               const wobSpeedScale = clamp(Math.abs(fwdSpdNow) / 6.0, 0.25, 1.25);
-              const wobLat = Math.sin(wobPhase) * wobbleHere * 11_500 * wobSpeedScale * uprightWeight;
+              const wobLat =
+                Math.sin(wobPhase) * wobbleHere * 11_500 * wobSpeedScale * uprightWeight *
+                (driverOnControls ? 0.3 : 1);
               const wobVert = Math.cos(wobPhase * 2.0) * wobbleHere * 2_400 * wobSpeedScale * uprightWeight;
               n.fx += pose.rx * wobLat;
               n.fz += pose.rz * wobLat;
@@ -5572,7 +5617,7 @@ export class SoftBodyCarPhysics {
             }
             if (canDriveWheels) {
               const isRearWheel = !isFrontWheel;
-              const driveHealth = mech ? mech.drivetrainHealth : 1;
+              const driveHealth = mech ? Math.max(0.5, mech.drivetrainHealth) : 1;
               // Damaged engine misfire stutter below 72% drivetrain health until Repair
               const misfireFactor =
                 driveHealth < 0.72
@@ -5590,7 +5635,7 @@ export class SoftBodyCarPhysics {
                   n.fx -= pose.fx * brakeF;
                   n.fz -= pose.fz * brakeF;
                 } else if (isRearWheel) {
-                  const revF = brakeVal * 3_200 * driveHealth * misfireFactor * wheelTraction * uprightWeight;
+                  const revF = brakeVal * 5_400 * driveHealth * misfireFactor * wheelTraction * uprightWeight;
                   n.fx -= pose.fx * revF;
                   n.fz -= pose.fz * revF;
                 }
@@ -5598,7 +5643,7 @@ export class SoftBodyCarPhysics {
               if (isFrontWheel && Math.abs(steerVal) > 0.04) {
                 const steerAuth = mech ? mech.steeringHealth : 1;
                 const speedFactor = clamp(Math.abs(fwdSpdNow) / 3.5, 0.25, 1.0);
-                const steerF = steerVal * 1_650 * steerAuth * speedFactor * uprightWeight;
+                const steerF = steerVal * 2_600 * steerAuth * speedFactor * uprightWeight;
                 n.fx += pose.rx * steerF;
                 n.fz += pose.rz * steerF;
               }
@@ -5659,8 +5704,28 @@ export class SoftBodyCarPhysics {
               : onRampLaunchGlobal
                 ? isAxleZone ? 6.4 : 3.2
                 : isAxleZone ? 8.5 : 4.5;
-          n.fx -= n.vx * n.mass * latDrag * uprightWeight;
-          if (!onRampLaunchGlobal && impactAgePre > 0.14 && throttleVal < 0.05) {
+          // While the driver limps the wreck, the isotropic settle drag
+          // would overpower the drive force and keep the car stuck/drifting;
+          // the lateral tire-grip model above replaces it.
+          const driverLimping =
+            impactAgePre > 0.35 &&
+            (throttleVal > 0.05 || brakeVal > 0.05 || Math.abs(steerVal) > 0.05);
+          n.fx -= n.vx * n.mass * latDrag * (driverLimping ? 0.22 : 1) * uprightWeight;
+          if (driverLimping && isAxleZone) {
+            // Axle-level lateral grip: kills the yaw spin a damaged wreck
+            // otherwise keeps forever (steering pull + wobble + asymmetric
+            // drag) so the car tracks where it points while limping.
+            const vLat = n.vx * pose.rx + n.vz * pose.rz;
+            const latF = -vLat * n.mass * 7.0 * uprightWeight;
+            n.fx += pose.rx * latF;
+            n.fz += pose.rz * latF;
+          }
+          if (
+            !onRampLaunchGlobal &&
+            impactAgePre > 0.14 &&
+            throttleVal < 0.05 &&
+            brakeVal < 0.05
+          ) {
             const longDrag = (isAxleZone ? 4.2 : 2.6) * (impactAgePre > 1.0 ? 3.0 : 1.0);
             n.fz -= n.vz * n.mass * longDrag * uprightWeight;
           }
@@ -6055,18 +6120,51 @@ export class SoftBodyCarPhysics {
   ): void {
     const nodes = this.nodes;
     const nLen = nodes.length;
+    // Stiction/rebound braking glue the wreck to the ground once settled —
+    // but they must release the moment the driver tries to limp away,
+    // otherwise the car can never move again until respawn.
+    const driverOnControls =
+      this.drivingControls.throttle > 0.05 ||
+      this.drivingControls.brake > 0.05 ||
+      Math.abs(this.drivingControls.steer) > 0.05;
     const applyPostCrashStiction =
+      !driverOnControls &&
       impactAgeNow > (isBarrierScenario ? 0.78 : 2.0) &&
       this.cabinCenterY < 1.12 &&
       Math.abs(this.carForwardSpeedMs) < 2.8;
     const drag = 1 - (isBarrierScenario ? 0.36 : 0.16) * h;
-    const doBarrierReboundBrake = isBarrierScenario && this.impactEndTime >= 0 && uprightWeight > 0.65;
+    const doBarrierReboundBrake =
+      !driverOnControls &&
+      isBarrierScenario &&
+      this.impactEndTime >= 0 &&
+      uprightWeight > 0.65;
     const isNotFullBarrier = impactType !== 'full';
     const reboundBrake = doBarrierReboundBrake
       ? Math.exp(-(this.targetSpeedKmh >= 120 ? 11.5 : 7.8) * h)
       : 1;
     const slideBrake = doBarrierReboundBrake && isNotFullBarrier ? Math.exp(-3.8 * h) : 1;
     const stictionDecel = (isBarrierScenario ? 5.2 : 4.0) * h;
+    // Yaw rate estimate for limp-mode yaw damping (see below).
+    let limpYawExcess = 0;
+    if (driverOnControls && uprightWeight > 0.65 && impactAgeNow > 0.35) {
+      let num = 0;
+      let den = 0;
+      for (let j = 0; j < nLen; j++) {
+        const m = nodes[j];
+        const rx = m.x - this.cabinCenterX;
+        const rz = m.z - this.cabinCenterZ;
+        num += rz * m.vx - rx * m.vz;
+        den += rx * rx + rz * rz;
+      }
+      const yawRate = den > 1e-6 ? num / den : 0;
+      const targetYawRate =
+        this.drivingControls.steer *
+        clamp(Math.abs(this.carForwardSpeedMs) / 9, 0, 1) *
+        0.55 *
+        (this.carForwardSpeedMs < -0.3 ? -1 : 1);
+      limpYawExcess = yawRate - targetYawRate;
+    }
+    const limpYawDampK = 1 - Math.exp(-8.0 * h);
 
     for (let i = 0; i < nLen; i++) {
       const n = nodes[i];
@@ -6096,6 +6194,15 @@ export class SoftBodyCarPhysics {
           n.vx *= scale;
           n.vz *= scale;
         }
+      }
+
+      if (Math.abs(limpYawExcess) > 0.02) {
+        // Yaw damping while limping: drive force through bent/broken
+        // suspension otherwise spins the wreck endlessly (Hugo's drift).
+        const rx = n.x - this.cabinCenterX;
+        const rz = n.z - this.cabinCenterZ;
+        n.vx -= limpYawExcess * rz * limpYawDampK;
+        n.vz -= -limpYawExcess * rx * limpYawDampK;
       }
 
       // No node may leave faster than the crash that created it: the old
@@ -7029,20 +7136,38 @@ export class SoftBodyCarPhysics {
       this.impactType === 'pole' ||
       this.impactType === 'side-pole';
     const driverHoldingPedal =
-      this.isFreeDriveActive &&
-      (this.drivingControls.throttle > 0.08 || this.drivingControls.brake > 0.08);
+      this.drivingControls.throttle > 0.08 || this.drivingControls.brake > 0.08;
 
-    // Realistic post-impact engine stall / throttle-cut decay so tachometer & boost drop smoothly after impact
-    if (this.impactStartTime >= 0 && !driverHoldingPedal) {
+    // Post-impact engine behaviour: the engine keeps idling after an
+    // ordinary crash (Hugo: no more permanent silence until respawn). It
+    // only dies on truly extreme hits (fire / huge peak G / very high
+    // impact speed), and pressing the throttle restarts/revs it.
+    if (this.impactStartTime >= 0) {
       const engineKilled =
-        this.peakG >= 18 || this.engineFireIntensity > 0 || this.targetSpeedKmh >= 35;
-      const targetPostRpm = engineKilled ? 0 : 820;
-      const targetPostBoost = engineKilled ? 0 : -0.55;
-      this.driveRpm += (targetPostRpm - this.driveRpm) * (1 - Math.exp(-5.5 * clampedDt));
-      if (engineKilled && this.driveRpm < 45) this.driveRpm = 0;
-      this.driveBoostBar += (targetPostBoost - this.driveBoostBar) * (1 - Math.exp(-9.0 * clampedDt));
-      if (engineKilled && Math.abs(this.carForwardSpeedMs) < 1.2) {
-        this.driveGear = 0;
+        this.engineFireIntensity > 0.35 || this.peakG >= 45 || this.targetSpeedKmh >= 170;
+      if (driverHoldingPedal && !engineKilled) {
+        // Rev from idle with the pedal, blended with road speed so the
+        // tachometer and engine sound answer the throttle while limping.
+        const roadRpm = 820 + Math.abs(this.carForwardSpeedMs) * 260;
+        const targetRpm = Math.min(
+          6800,
+          Math.max(
+            roadRpm,
+            820 + Math.max(this.drivingControls.throttle, this.drivingControls.brake) * 4200
+          )
+        );
+        this.driveRpm += (targetRpm - this.driveRpm) * (1 - Math.exp(-7.0 * clampedDt));
+        if (this.driveGear <= 0) this.driveGear = 1;
+      } else if (!driverHoldingPedal) {
+        const targetPostRpm = engineKilled ? 0 : 820;
+        const targetPostBoost = engineKilled ? 0 : -0.55;
+        this.driveRpm += (targetPostRpm - this.driveRpm) * (1 - Math.exp(-5.5 * clampedDt));
+        if (engineKilled && this.driveRpm < 45) this.driveRpm = 0;
+        this.driveBoostBar +=
+          (targetPostBoost - this.driveBoostBar) * (1 - Math.exp(-9.0 * clampedDt));
+        if (engineKilled && Math.abs(this.carForwardSpeedMs) < 1.2) {
+          this.driveGear = 0;
+        }
       }
     }
 
@@ -7078,7 +7203,10 @@ export class SoftBodyCarPhysics {
           this.prevWorldCabinVx = 0;
           this.prevWorldCabinVz = 0;
           this.currentG = 0;
-          this.driveRpm = 0;
+          // Engine keeps idling on the wreck unless the hit was extreme.
+          const engineKilled =
+            this.engineFireIntensity > 0.35 || this.peakG >= 45 || this.targetSpeedKmh >= 170;
+          this.driveRpm = engineKilled ? 0 : 820;
           this.driveGear = 0;
           this.phase = 'settled';
           this.updateCabinReference();
@@ -8569,7 +8697,7 @@ export class SoftBodyCarPhysics {
       engineSmoke: this.engineSmokeIntensity,
       engineFire: this.engineFireIntensity,
       fireActive: this.engineFireIntensity > 0.12,
-      rpm: this.phase === 'idle' ? 820 : this.phase === 'settled' ? 0 : this.driveRpm,
+      rpm: this.phase === 'idle' ? 820 : this.driveRpm,
       gear: this.phase === 'idle' || this.phase === 'settled' ? 0 : this.driveGear,
       throttle:
         this.phase === 'accelerating' || this.phase === 'cruising'

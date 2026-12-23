@@ -52,6 +52,12 @@ import {
   SoftBodyCarPhysics,
 } from './softBodyPhysics';
 import { CrashAudioEngine } from './crashAudio';
+import {
+  ReplayRingBuffer,
+  REPLAY_MAX_TRAFFIC,
+  REPLAY_SAMPLE_HZ,
+  REPLAY_TRAFFIC_STRIDE,
+} from './replayBuffer';
 import { JBeamGpuSkinningState } from './jbeamGpuSkinning';
 import {
   CarMeshDeformer,
@@ -318,6 +324,25 @@ export class BMWSceneController {
   private trafficCollisionCooldown = 0;
   private readonly trafficExtraObstacles: ExternalObstacle[] = [];
   private weather: WeatherId = 'clear';
+  // Crash replay: ring buffer of cage nodes + traffic, recorded live,
+  // played back without touching live physics (snapshot/restore).
+  private replayBuffer: ReplayRingBuffer | null = null;
+  private replayRecordClockSec = 0;
+  private replayRecordAccSec = 0;
+  private replayActive = false;
+  private replayTimeSec = 0;
+  private replayNodeScratch: Float32Array | null = null;
+  private replayTrafficScratch = new Float32Array(REPLAY_MAX_TRAFFIC * REPLAY_TRAFFIC_STRIDE);
+  private replayRecordTrafficScratch = new Float32Array(
+    REPLAY_MAX_TRAFFIC * REPLAY_TRAFFIC_STRIDE
+  );
+  private liveNodeSnapshot: Float32Array | null = null;
+  private liveTrafficSnapshot = new Map<
+    number,
+    { x: number; y: number; z: number; yaw: number; pitchRad: number; rollRad: number; hazardsOn: boolean }
+  >();
+  private replayOrderScratch: number[] = [];
+  public onReplayStateChange?: (active: boolean, availableSec: number) => void;
   private rainElapsedSec = 0;
 
   constructor(
@@ -453,6 +478,13 @@ export class BMWSceneController {
     // Build textures, PBR materials (primary + 2nd BMW opponent), 100m Grid Map & Euro NCAP/IIHS Barriers
     this.textures = createProceduralTextures(this.maxAniso);
     this.materials = createCarMaterials(this.textures);
+    this.materials.setFrontSignalSwitchback(
+      initialState.carModel === 'bmw-x7-m60i'
+        ? 'drl'
+        : initialState.carModel === 'bmw-m4-f82'
+          ? null
+          : 'optic'
+    );
     this.opponentMaterials = createCarMaterials(this.textures);
     this.studio =
       this.mapMode === 'lago'
@@ -879,6 +911,7 @@ export class BMWSceneController {
       const caliperId = this.state.caliper;
 
       const mats = createCarMaterials(this.textures);
+      mats.setFrontSignalSwitchback(this.frontSignalSwitchbackFor(modelId));
       mats.applyPaint(getPaintFinish(paintId));
       mats.applyCaliper(getCaliperFinish(caliperId));
       mats.applyLightMode(this.state.lightMode);
@@ -984,6 +1017,7 @@ export class BMWSceneController {
   public selectVehicle(id: string): void {
     const target = this.fleet.find((v) => v.id === id);
     if (!target) return;
+    this.clearReplayRecording();
 
     // Close doors cleanly before stepping out so door state never carries over between vehicles
     this.state.doorsOpen = false;
@@ -1028,6 +1062,7 @@ export class BMWSceneController {
     this.state.caliper = selectedCaliper;
 
     this.crashAudio.setEngineProfile(target.modelId === 'bmw-x7-m60i' ? 'v8' : 'i6');
+    this.materials.setFrontSignalSwitchback(this.frontSignalSwitchbackFor(target.modelId));
     this.physics.setVehicleModel(target.modelId);
     const paintFinish = getPaintFinish(selectedPaint);
     this.materials.applyPaint(paintFinish);
@@ -1108,6 +1143,9 @@ export class BMWSceneController {
     const oppCaliperId = oppPaintId === 'toronto-red' ? 'm-blue' : 'm-gold';
     this.opponentMaterials.applyPaint(getPaintFinish(oppPaintId));
     this.opponentMaterials.applyCaliper(getCaliperFinish(oppCaliperId));
+    this.opponentMaterials.setFrontSignalSwitchback(
+      this.frontSignalSwitchbackFor(this.getDesiredOpponentModelId())
+    );
     this.opponentMaterials.applyLightMode(this.state.lightMode);
   }
 
@@ -1271,6 +1309,7 @@ export class BMWSceneController {
   }
 
   private activateCarEntry(id: CarModelId, entry: MountedCarEntry): void {
+    this.clearReplayRecording();
     // Preserve live world position when swapping an intact car while parked or driving,
     // while ALWAYS spawning the incoming vehicle factory-clean (doors closed, zero detached parts, zero debris).
     const wasIntact =
@@ -1314,6 +1353,7 @@ export class BMWSceneController {
     this.autoSlowMoElapsed = 0;
 
     this.crashAudio.setEngineProfile(id === 'bmw-x7-m60i' ? 'v8' : 'i6');
+    this.materials.setFrontSignalSwitchback(this.frontSignalSwitchbackFor(id));
     this.physics.setVehicleModel(id);
 
     if (wasIntact) {
@@ -1387,6 +1427,12 @@ export class BMWSceneController {
     this.requestRender();
   }
 
+
+  /** Front indicator switchback per model (GLB-verified: only F82 has a dedicated front signal optic). */
+  private frontSignalSwitchbackFor(id: CarModelId): 'drl' | 'optic' | null {
+    return id === 'bmw-x7-m60i' ? 'drl' : id === 'bmw-m4-f82' ? null : 'optic';
+  }
+
   public setCarModel(id: CarModelId): void {
     this.desiredModelId = id;
     this.state.carModel = id;
@@ -1451,6 +1497,7 @@ export class BMWSceneController {
       this.hideOpponentCar();
     }
 
+    this.clearReplayRecording();
     // Restore pristine primary BMW before launching a new crash run
     this.activeEntry.deformer.reset();
     this.activeEntry.rigidAnchors.reset();
@@ -1548,6 +1595,7 @@ export class BMWSceneController {
 
   public startFreeDrive(): void {
     if (!this.activeEntry) return;
+    this.clearReplayRecording();
     this.hideOpponentCar();
     this.activeEntry.deformer.reset();
     this.activeEntry.rigidAnchors.reset();
@@ -1627,6 +1675,7 @@ export class BMWSceneController {
   }
 
   public resetCrash(): void {
+    this.clearReplayRecording();
     // Force factory-new transient controls (doors closed, wheels straight, no residual spin)
     this.state.doorsOpen = false;
     this.currentDoorAngle = 0;
@@ -1733,6 +1782,196 @@ export class BMWSceneController {
     this.lastTickMs = performance.now();
     this.renderFrame();
     this.requestRender();
+  }
+
+
+  /** Seconds of replay currently recorded (0 when nothing to replay). */
+  public replayAvailableSec(): number {
+    return this.replayBuffer ? this.replayBuffer.durationSec() : 0;
+  }
+
+  public isReplayActive(): boolean {
+    return this.replayActive;
+  }
+
+  /**
+   * Replay the last recorded seconds (approach + impact + deformation).
+   * Live physics is paused and restored exactly on exit — no respawn,
+   * the wreck stays where it was.
+   */
+  public startReplay(): boolean {
+    if (this.replayActive) {
+      this.stopReplay();
+      return false;
+    }
+    if (!this.replayBuffer || this.replayBuffer.frameCount < 2 || !this.activeEntry) {
+      return false;
+    }
+    const nodeCount = this.physics.nodes.length;
+    if (!this.liveNodeSnapshot || this.liveNodeSnapshot.length !== nodeCount * 3) {
+      this.liveNodeSnapshot = new Float32Array(nodeCount * 3);
+    }
+    this.physics.copyNodePositions(this.liveNodeSnapshot);
+    this.liveTrafficSnapshot.clear();
+    if (this.trafficManager) {
+      for (const a of this.trafficManager.agents) {
+        this.liveTrafficSnapshot.set(a.id, {
+          x: a.x, y: a.y, z: a.z, yaw: a.yaw,
+          pitchRad: a.pitchRad, rollRad: a.rollRad, hazardsOn: a.hazardsOn,
+        });
+      }
+    }
+    this.replayActive = true;
+    this.replayTimeSec = this.replayBuffer.startTimeSec();
+    this.onReplayStateChange?.(true, this.replayAvailableSec());
+    this.requestRender();
+    return true;
+  }
+
+  /** Exit replay and restore the exact live state. */
+  public stopReplay(): void {
+    if (!this.replayActive) return;
+    this.replayActive = false;
+    if (this.liveNodeSnapshot) {
+      this.physics.applyNodePositions(this.liveNodeSnapshot);
+    }
+    if (this.trafficManager && this.trafficRenderer) {
+      for (const a of this.trafficManager.agents) {
+        const snap = this.liveTrafficSnapshot.get(a.id);
+        if (!snap) continue;
+        a.x = snap.x; a.y = snap.y; a.z = snap.z; a.yaw = snap.yaw;
+        a.pitchRad = snap.pitchRad; a.rollRad = snap.rollRad;
+        a.hazardsOn = snap.hazardsOn;
+      }
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec);
+    }
+    this.activeEntry?.rig.hazardLights.setState(this.state.hazardsOn);
+    const telemetry = this.syncVisualsFromPhysics(0.001, true);
+    this.emitTelemetry(true, telemetry);
+    this.onReplayStateChange?.(false, this.replayAvailableSec());
+    this.requestRender();
+  }
+
+  private clearReplayRecording(): void {
+    if (this.replayActive) this.stopReplay();
+    this.replayBuffer?.clear();
+    this.replayRecordClockSec = 0;
+    this.replayRecordAccSec = 0;
+  }
+
+  private recordReplayFrame(simDt: number): void {
+    if (this.replayActive || this.physics.phase === 'idle') return;
+    const nodeCount = this.physics.nodes.length;
+    if (!this.replayBuffer || this.replayBuffer.nodeCount !== nodeCount) {
+      this.replayBuffer = new ReplayRingBuffer(nodeCount);
+      this.replayNodeScratch = new Float32Array(nodeCount * 3);
+    }
+    this.replayRecordClockSec += simDt;
+    this.replayRecordAccSec += simDt;
+    if (this.replayRecordAccSec < 1 / REPLAY_SAMPLE_HZ) return;
+    this.replayRecordAccSec = 0;
+    if (!this.replayNodeScratch) this.replayNodeScratch = new Float32Array(nodeCount * 3);
+    this.physics.copyNodePositions(this.replayNodeScratch);
+    let trafficCount = 0;
+    if (this.trafficEnabled && this.trafficManager) {
+      const px = this.physics.cabinCenterX;
+      const pz = this.physics.cabinCenterZ;
+      const agents = this.trafficManager.agents;
+      // Nearest-first selection into the preallocated scratch (no alloc).
+      const order = this.replayOrderScratch;
+      order.length = agents.length;
+      for (let i = 0; i < agents.length; i++) order[i] = i;
+      order.sort((a, b) => {
+        const da = (agents[a].x - px) ** 2 + (agents[a].z - pz) ** 2;
+        const db = (agents[b].x - px) ** 2 + (agents[b].z - pz) ** 2;
+        return da - db;
+      });
+      trafficCount = Math.min(REPLAY_MAX_TRAFFIC, agents.length);
+      for (let c = 0; c < trafficCount; c++) {
+        const a = agents[order[c]];
+        const b = c * REPLAY_TRAFFIC_STRIDE;
+        this.replayRecordTrafficScratch[b] = a.id;
+        this.replayRecordTrafficScratch[b + 1] = a.x;
+        this.replayRecordTrafficScratch[b + 2] = a.y;
+        this.replayRecordTrafficScratch[b + 3] = a.z;
+        this.replayRecordTrafficScratch[b + 4] = a.yaw;
+        this.replayRecordTrafficScratch[b + 5] = a.pitchRad;
+        this.replayRecordTrafficScratch[b + 6] = a.rollRad;
+        this.replayRecordTrafficScratch[b + 7] = a.hazardsOn ? 1 : 0;
+      }
+    }
+    const speedKmh =
+      this.physics.phase === 'driving'
+        ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
+        : Math.abs(this.physics.carForwardSpeedMs) * 3.6;
+    this.replayBuffer.push(
+      this.replayRecordClockSec,
+      this.replayNodeScratch,
+      this.replayRecordTrafficScratch,
+      trafficCount,
+      this.autoHazardsTriggered || this.state.hazardsOn,
+      speedKmh,
+      this.physics.driveRpm
+    );
+  }
+
+  private stepReplayPlayback(dt: number): void {
+    if (!this.replayBuffer || !this.replayNodeScratch) {
+      this.stopReplay();
+      return;
+    }
+    this.replayTimeSec += dt;
+    if (this.replayTimeSec >= this.replayBuffer.endTimeSec()) {
+      this.stopReplay();
+      return;
+    }
+    const meta = this.replayBuffer.sample(
+      this.replayTimeSec,
+      this.replayNodeScratch,
+      this.replayTrafficScratch
+    );
+    if (!meta) {
+      this.stopReplay();
+      return;
+    }
+    this.physics.applyNodePositions(this.replayNodeScratch);
+    if (this.trafficManager && this.trafficRenderer) {
+      for (let c = 0; c < meta.trafficCount; c++) {
+        const b = c * REPLAY_TRAFFIC_STRIDE;
+        const id = this.replayTrafficScratch[b];
+        const agent = this.trafficManager.agents.find((a) => a.id === id);
+        if (!agent) continue;
+        agent.x = this.replayTrafficScratch[b + 1];
+        agent.y = this.replayTrafficScratch[b + 2];
+        agent.z = this.replayTrafficScratch[b + 3];
+        agent.yaw = this.replayTrafficScratch[b + 4];
+        agent.pitchRad = this.replayTrafficScratch[b + 5];
+        agent.rollRad = this.replayTrafficScratch[b + 6];
+        agent.hazardsOn = this.replayTrafficScratch[b + 7] > 0.5;
+      }
+      this.trafficRenderer.sync(this.trafficManager.agents, this.replayTimeSec);
+    }
+    const blinkOn = Math.floor(this.replayTimeSec * 2.6) % 2 === 0;
+    this.activeEntry?.rig.hazardLights.setState(meta.hazardsOn && blinkOn);
+    const telemetry = this.syncVisualsFromPhysics(dt);
+    telemetry.speedKmh = meta.speedKmh;
+    telemetry.rpm = meta.rpm;
+    this.emitTelemetry(false, telemetry);
+    if (this.state.camera === 'chase') {
+      this.updateCrashChaseCamera(1 - Math.exp(-5.5 * dt));
+    } else if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
+      this.updateOnboardCamera(this.state.camera, 1 - Math.exp(-18.0 * dt));
+    }
+    this.crashAudio.updateContinuousAudio({
+      rpm: Math.max(820, meta.rpm),
+      throttle: 0,
+      speedKmh: meta.speedKmh,
+      boostBar: -0.55,
+      tireSlip: 0,
+      engineSmoke: 0,
+      slowMoScale: 1,
+      active: !this.isSoftwareGl,
+    });
   }
 
   public setSlowMo(scale: number): void {
@@ -3236,6 +3475,11 @@ export class BMWSceneController {
     let stillActive = false;
     this.studio.updateSky(dt);
 
+    if (this.replayActive) {
+      this.stepReplayPlayback(dt);
+      return true;
+    }
+
     // Live Ultra-Smart AI Traffic (City & Endless Highway)
     if (this.trafficEnabled && this.trafficManager && this.trafficRenderer) {
       const effSlowMo = this.getEffectiveSlowMoScale();
@@ -3563,14 +3807,16 @@ export class BMWSceneController {
 
     // 0A. Continuous Procedural BMW S58 Inline-6 Twin-Turbo + Tire Screech + Wind + Steam Audio
     const effSlowMoAudio = this.getEffectiveSlowMoScale();
+    // Engine sound survives the crash: idling on the wreck, revving with
+    // the pedal while limping. Only fire/extreme damage silences it.
     const engineAudioActive =
       !this.isSoftwareGl &&
+      this.physics.engineFireIntensity < 0.35 &&
       (this.physics.phase === 'driving' ||
         this.physics.phase === 'accelerating' ||
         this.physics.phase === 'cruising' ||
-        (this.physics.phase === 'impact' &&
-          this.physics.engineFireIntensity < 0.35 &&
-          this.physics.drivingControls.throttle > 0.05));
+        ((this.physics.phase === 'impact' || this.physics.phase === 'settled') &&
+          this.physics.driveRpm > 100));
     const audioThrottle =
       this.physics.phase === 'accelerating' || this.physics.phase === 'cruising'
         ? 1.0
@@ -3679,6 +3925,7 @@ export class BMWSceneController {
       }
     }
 
+    this.recordReplayFrame(dt * this.getEffectiveSlowMoScale());
     return stillActive;
   }
 

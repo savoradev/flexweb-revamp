@@ -19,6 +19,7 @@ import {
   Plane,
   Plus,
   RotateCcw,
+  History,
   RotateCw,
   Route,
   Settings,
@@ -112,6 +113,8 @@ interface ShowroomHUDProps {
   onLaunchCrash: () => void;
   onStartFreeDrive: () => void;
   onResetCrash: () => void;
+  replayActive: boolean;
+  onToggleReplay: () => void;
   onChangeSlowMo: (scale: number) => void;
   onToggleAutoSlowMo: () => void;
   onToggleAudioMuted: () => void;
@@ -165,6 +168,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onLaunchCrash,
   onStartFreeDrive,
   onResetCrash,
+  replayActive,
+  onToggleReplay,
   onChangeSlowMo,
   onToggleAutoSlowMo,
   onToggleAudioMuted,
@@ -252,6 +257,14 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
+      {replayActive && (
+        <div className="pointer-events-none absolute left-1/2 top-5 z-20 -translate-x-1/2">
+          <span className="inline-flex items-center gap-2 rounded-full bg-[#7c3aed]/95 px-4 py-1.5 text-xs font-bold tracking-[0.2em] text-white shadow-lg">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-white" aria-hidden="true" />
+            REPLAY
+          </span>
+        </div>
+      )}
       {activeMap === 'lago' && (
         <LagoMinimap
           worldX={telemetry.worldX}
@@ -957,6 +970,22 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                       <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Reset</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={onToggleReplay}
+                      aria-pressed={replayActive}
+                      data-testid="replay-btn"
+                      title="Replay the last seconds (P) — press again or Esc to return live"
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        replayActive
+                          ? 'bg-[#7c3aed] hover:bg-[#6d28d9] text-white border-[#7c3aed]'
+                          : pillBtnIdle
+                      }`}
+                    >
+                      <History className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{replayActive ? 'Exit Replay' : 'Replay'}</span>
+                    </button>
                   </div>
                 </div>
 
@@ -1126,7 +1155,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
 
                 {/* Compact 1-line Keyboard Controls Hint */}
                 <p className={`border-t border-current/8 pt-1.5 text-[11px] leading-tight ${mutedText}`}>
-                  WASD / Arrows: Drive · Space: Handbrake · Tab: Switch Car · C: Camera · T: Slow-Mo · M: Mute · L: Lights · F: Hazards · O: Doors · R: Reset
+                  WASD / Arrows: Drive · Space: Handbrake · Tab: Switch Car · C: Camera · T: Slow-Mo · M: Mute · L: Lights · F: Hazards · O: Doors · R: Reset · P: Replay
                 </p>
               </div>
             )}
