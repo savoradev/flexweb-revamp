@@ -272,9 +272,13 @@ export function createAutomotiveStudioEnvironment(
       uGroundFar: {
         value: new THREE.Color(isDay ? '#22272f' : isDark ? '#0a0f16' : '#020306'),
       },
-      uCloudBoost: { value: isDay ? (isLago ? 1.75 : 2.65) : isDark ? 0.40 : 0.16 },
-      uHorizonBoost: { value: isDay ? (isLago ? 1.0 : 1.48) : isDark ? 0.30 : 0.12 },
-      uSunBoost: { value: isDay ? (isLago ? 12.0 : 18.0) : isDark ? 0.15 : 0.05 },
+      // Contained HDR boosts: the env sun is a reflection of the sky sun,
+      // never a light source sitting on the car (Hugo, 2026-12-23: the
+      // Grid glare read as the source itself). Was cloud 2.65 / horizon
+      // 1.48 / sun 18 on Grid, sun 12 on Lago.
+      uCloudBoost: { value: isDay ? (isLago ? 1.60 : 1.90) : isDark ? 0.40 : 0.16 },
+      uHorizonBoost: { value: isDay ? (isLago ? 1.0 : 1.15) : isDark ? 0.30 : 0.12 },
+      uSunBoost: { value: isDay ? 9.0 : isDark ? 0.15 : 0.05 },
       uSunDir: {
         value: isLago
           ? new THREE.Vector3(-24, 15, 48).normalize()
@@ -380,10 +384,10 @@ export function createAutomotiveStudioEnvironment(
   const dome = new THREE.Mesh(domeGeo, domeMat);
   envScene.add(dome);
 
-  // Grid keeps the ultra-tight sigma (0.006) mirror-crisp studio reflections.
-  // Lago uses a softer sigma: real clearcoat reflections of sky/lake/forest are
-  // broad and slightly blurred by orange peel, never razor-sharp cumulus mirrors.
-  const rt = pmrem.fromScene(envScene, isLago ? 0.035 : 0.006);
+  // Soft sigma on both: real clearcoat reflections are broadened by orange
+  // peel. Grid was 0.006 (razor mirror), which turned the env sun into a
+  // hard white blob on the bodywork; 0.020 keeps a sun glint, not a lamp.
+  const rt = pmrem.fromScene(envScene, isLago ? 0.035 : 0.020);
 
   domeGeo.dispose();
   domeMat.dispose();
@@ -1363,6 +1367,81 @@ export function buildAutomotiveStudio(
     envMapIntensity: 0.78,
   });
 
+  // Rain puddles on the Grid concrete (same zero-extra-pass recipe as
+  // Highway/Lago): irregular multi-scale noise mask, near-mirror roughness
+  // inside the puddle, grey-sky Fresnel reflection added after lighting —
+  // bright at grazing angles, dark from above, like real water under an
+  // overcast sky. Dry day: uRainAmount 0, floor untouched.
+  const puddleUniforms = {
+    uRainAmount: { value: 0.0 },
+    uIsNight: { value: 0.0 },
+    uSkyHorizon: { value: new THREE.Color('#939ea9') },
+    uSkyZenith: { value: new THREE.Color('#3d4a58') },
+  };
+  floorMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRainAmount = puddleUniforms.uRainAmount;
+    shader.uniforms.uIsNight = puddleUniforms.uIsNight;
+    shader.uniforms.uSkyHorizon = puddleUniforms.uSkyHorizon;
+    shader.uniforms.uSkyZenith = puddleUniforms.uSkyZenith;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         varying vec3 vGridWorldPos;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+         vGridWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         varying vec3 vGridWorldPos;
+         uniform float uRainAmount;
+         uniform float uIsNight;
+         uniform vec3 uSkyHorizon;
+         uniform vec3 uSkyZenith;
+         float gridHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+         float gridNoise(vec2 p) {
+           vec2 i = floor(p); vec2 f = fract(p);
+           vec2 u = f * f * (3.0 - 2.0 * f);
+           return mix(mix(gridHash(i), gridHash(i + vec2(1.0, 0.0)), u.x),
+                      mix(gridHash(i + vec2(0.0, 1.0)), gridHash(i + vec2(1.0, 1.0)), u.x), u.y);
+         }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+         float gridPuddle = 0.0;
+         float gridDamp = 0.0;
+         if (uRainAmount > 0.01) {
+           float p1 = gridNoise(vGridWorldPos.xz * 0.055);
+           float p2 = gridNoise(vGridWorldPos.xz * 0.16 + vec2(7.2, 3.4));
+           float p3 = gridNoise(vGridWorldPos.xz * 0.45 + vec2(13.7, 9.1));
+           float mask = p1 * 0.62 + p2 * 0.26 + p3 * 0.12;
+           gridPuddle = smoothstep(0.52, 0.70, mask) * uRainAmount;
+           gridDamp = smoothstep(0.44, 0.58, mask) * uRainAmount;
+           roughnessFactor = mix(roughnessFactor, 0.05, gridPuddle * 0.92);
+           roughnessFactor *= mix(1.0, 0.70, gridDamp * (1.0 - gridPuddle));
+         }`
+      )
+      .replace(
+        '#include <dithering_fragment>',
+        `if (uRainAmount > 0.01) {
+           vec3 gridView = normalize(cameraPosition - vGridWorldPos);
+           float fres = pow(1.0 - clamp(gridView.y, 0.0, 1.0), 3.2);
+           vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(fres * 1.2, 0.0, 1.0));
+           // Damp halo: wet concrete darkens around the standing water.
+           gl_FragColor.rgb *= mix(1.0, 0.80, gridDamp * (1.0 - gridPuddle));
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (0.92 - 0.30 * uIsNight), gridPuddle * (0.18 + 0.62 * fres));
+         }
+         #include <dithering_fragment>`
+      );
+  };
+  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-v1';
+
   const floorGeo = new THREE.PlaneGeometry(GRID_MAP_SPEC.floorSize, GRID_MAP_SPEC.floorSize);
   floorGeo.rotateX(-Math.PI / 2);
   const floorMesh = new THREE.Mesh(floorGeo, floorMat);
@@ -1922,7 +2001,7 @@ export function buildAutomotiveStudio(
     uCloudShade: { value: new THREE.Color('#7c93b2') },
     uSunColor: { value: new THREE.Color('#ffe8be') },
     uSunStrength: { value: 0.74 },
-    uCloudCoverage: { value: 0.58 },
+    uCloudCoverage: { value: 0.42 },
     uStarStrength: { value: 0.0 },
     uTime: { value: 0.0 },
   };
@@ -1974,8 +2053,10 @@ export function buildAutomotiveStudio(
           col = mix(uHorizon, uMidSky, tMid);
           col = mix(col, uZenith, tZen);
 
-          // Warm golden-daylight atmospheric Mie halo & crisp solar disc
-          col += uSunColor * (pow(sDot, 280.0) * 1.45 + pow(sDot, 14.0) * 0.28) * uSunStrength;
+          // Sun disc + halo are added AFTER the clouds (below), dimmed by
+          // cloud alpha: drawn here they were painted over by cumulus and
+          // the only visible "sun" was the glare on the car.
+          float cloudAlpha = 0.0;
 
           // Crisp circular pinpoint night stars in Midnight theme peeking between clouds
           if (uStarStrength > 0.01) {
@@ -2015,12 +2096,22 @@ export function buildAutomotiveStudio(
 
             // Smooth aerial-perspective blend into horizon haze
             float horizonFade = smoothstep(0.012, 0.16, y);
-            float cloudAlpha = clamp(density * horizonFade * 0.97, 0.0, 0.98);
+            cloudAlpha = clamp(density * horizonFade * 0.97, 0.0, 0.98);
             vec3 blendedCloud = mix(uHorizon, cloudCol, smoothstep(0.014, 0.19, y));
 
             col = mix(col, uCloudLit, cirrus * horizonFade * (1.0 - cloudAlpha * 0.65));
             col = mix(col, blendedCloud, cloudAlpha);
           }
+
+          // The sun itself, in the sky, on the key-light direction
+          // (0.56, 0.44, -0.70) ~26 deg: a ~2 deg disc bright enough to
+          // read as the source (and bloom gently past the 1.35 threshold),
+          // a tight inner halo and a wide Mie glow. Thick cloud veils it;
+          // rain sets uSunStrength ~0.05 so it disappears behind the grey.
+          float sunDisc = smoothstep(0.99930, 0.99972, sDot);
+          float sunVeil = 1.0 - cloudAlpha * 0.88;
+          col += uSunColor * (sunDisc * 2.6 + pow(sDot, 90.0) * 0.55 + pow(sDot, 8.0) * 0.16)
+            * uSunStrength * sunVeil;
         } else {
           float t = clamp(-y * 5.0, 0.0, 1.0);
           col = mix(uHorizon, uGround, t);
@@ -2067,8 +2158,22 @@ export function buildAutomotiveStudio(
 
   let shadowsAllowed = true;
   let currentThemeId: StudioId = 'daylight';
+  let currentWeather: WeatherId = 'clear';
+  let lastTheme: StudioTheme | null = null;
+  let lastScene: THREE.Scene | null = null;
+  let lastRenderer: THREE.WebGLRenderer | null = null;
   let lastSnapX = Number.NaN;
   let lastSnapZ = Number.NaN;
+
+  // Env base the controller multiplies by the quality factor. Rain drops
+  // it hard: a grey sky reflects far less than the clear-day cumulus dome,
+  // and the old full-strength env was the white glare on the wet car.
+  const envBaseFor = (theme: StudioTheme): number =>
+    theme.id === 'daylight'
+      ? currentWeather === 'rain'
+        ? 0.55
+        : 1.35
+      : theme.envIntensity * (currentWeather === 'rain' ? 0.7 : 1.0);
 
   // Freeze matrices on all static proving-ground meshes (~120 meshes) so Three.js skips redundant per-frame transforms
   const dynamicRoots = new Set<THREE.Object3D>([
@@ -2093,23 +2198,31 @@ export function buildAutomotiveStudio(
     }
   });
 
-  return {
+  const rig: StudioRig = {
     group,
     applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+      lastTheme = theme;
+      lastScene = targetScene;
+      lastRenderer = renderer;
+      const isRain = currentWeather === 'rain';
       if (targetScene.background instanceof THREE.Color) {
-        targetScene.background.set(theme.bgHex);
+        targetScene.background.set(isRain && theme.id === 'daylight' ? '#8d99a6' : theme.bgHex);
       } else {
-        targetScene.background = new THREE.Color(theme.bgHex);
+        targetScene.background = new THREE.Color(
+          isRain && theme.id === 'daylight' ? '#8d99a6' : theme.bgHex
+        );
       }
       // Seamless horizon haze that completes before the 300m floor edge (mutated in-place -> zero recompile!)
-      const fogNear = theme.id === 'daylight' ? 140 : 85;
-      const fogFar = theme.id === 'daylight' ? 285 : 245;
+      // Rain: grey fog, closer in, so the map reads overcast not washed white.
+      const fogNear = isRain ? 90 : theme.id === 'daylight' ? 140 : 85;
+      const fogFar = isRain ? 240 : theme.id === 'daylight' ? 285 : 245;
+      const fogHex = isRain && theme.id === 'daylight' ? '#8d99a6' : theme.fogHex;
       if (targetScene.fog instanceof THREE.Fog) {
-        targetScene.fog.color.set(theme.fogHex);
+        targetScene.fog.color.set(fogHex);
         targetScene.fog.near = fogNear;
         targetScene.fog.far = fogFar;
       } else {
-        targetScene.fog = new THREE.Fog(theme.fogHex, fogNear, fogFar);
+        targetScene.fog = new THREE.Fog(fogHex, fogNear, fogFar);
       }
 
       if (theme.id === 'daylight') {
@@ -2121,7 +2234,7 @@ export function buildAutomotiveStudio(
         skyUniforms.uCloudShade.value.set('#7c93b2');
         skyUniforms.uSunColor.value.set('#ffe8be');
         skyUniforms.uSunStrength.value = 0.74;
-        skyUniforms.uCloudCoverage.value = 0.58;
+        skyUniforms.uCloudCoverage.value = 0.42; // clear day: sun disc stays visible between cumulus
         skyUniforms.uStarStrength.value = 0.0;
       } else if (theme.id === 'dark') {
         skyUniforms.uZenith.value.set('#050912');
@@ -2147,16 +2260,42 @@ export function buildAutomotiveStudio(
         skyUniforms.uStarStrength.value = 0.96;
       }
 
+      if (isRain) {
+        // Overcast: grey cloud deck covers the sky, sun veiled out.
+        // (Grid previously had NO setWeather at all: rain only added
+        // particles + saturation while sky/lights stayed full daylight.)
+        if (theme.id === 'daylight') {
+          skyUniforms.uZenith.value.set('#3d4a58');
+          skyUniforms.uMidSky.value.set('#5f6c79');
+          skyUniforms.uHorizon.value.set('#939ea9');
+          skyUniforms.uGround.value.set('#555d66');
+          skyUniforms.uCloudLit.value.set('#9fa9b3');
+          skyUniforms.uCloudShade.value.set('#49535e');
+          skyUniforms.uSunStrength.value = 0.05;
+        } else {
+          skyUniforms.uSunStrength.value = theme.id === 'dark' ? 0.02 : 0.0;
+        }
+        skyUniforms.uCloudCoverage.value = 0.95;
+        skyUniforms.uStarStrength.value = 0.0;
+      }
+
       floorMat.map = theme.isLightUI ? textures.gridMapLight : textures.gridMapDark;
       // Keep roughnessMap permanently bound (never toggle null <-> texture) so floor shader NEVER recompiles on Day/Night!
       if (!floorMat.roughnessMap) {
         floorMat.roughnessMap = textures.floorRoughnessMap;
       }
-      floorMat.color.set(theme.floorHex);
-      floorMat.roughness = theme.floorRoughness;
+      // Wet concrete in rain: darker, smoother, sheen from the dimmed env.
+      const wetDay = isRain && theme.id === 'daylight';
+      floorMat.color.set(wetDay ? '#b7babd' : theme.floorHex);
+      floorMat.roughness = wetDay ? 0.38 : theme.floorRoughness;
       floorMat.metalness = theme.floorMetalness;
       // Zero phantom sky-reflection on the ground at dusk/night: pavement stays matte and only lights up under headlights!
-      floorMat.envMapIntensity = theme.id === 'daylight' ? 0.78 : theme.id === 'dark' ? 0.04 : 0.01;
+      floorMat.envMapIntensity = wetDay ? 0.95 : theme.id === 'daylight' ? 0.78 : theme.id === 'dark' ? 0.04 : 0.01;
+      // Puddles reflect the actual sky of this theme/weather (grey in rain).
+      puddleUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
+      puddleUniforms.uIsNight.value = theme.id === 'daylight' ? 0.0 : 1.0;
+      puddleUniforms.uSkyHorizon.value.copy(skyUniforms.uHorizon.value);
+      puddleUniforms.uSkyZenith.value.copy(skyUniforms.uZenith.value);
 
       laneLineMat.envMapIntensity = theme.id === 'daylight' ? 0.45 : theme.id === 'dark' ? 0.12 : 0.02;
       centerDashMat.envMapIntensity = theme.id === 'daylight' ? 0.45 : theme.id === 'dark' ? 0.12 : 0.02;
@@ -2167,8 +2306,8 @@ export function buildAutomotiveStudio(
       }
 
       // Day: sun shadow does the work, blob is only contact AO. Night: blob anchors the car.
-      baseMainShadowOpacity = theme.isLightUI ? 0.60 : theme.id === 'dark' ? 0.65 : 0.55;
-      baseWheelShadowOpacity = theme.isLightUI ? 0.72 : theme.id === 'dark' ? 0.74 : 0.66;
+      baseMainShadowOpacity = isRain ? 0.42 : theme.isLightUI ? 0.60 : theme.id === 'dark' ? 0.65 : 0.55; // diffuse rain light = softer contact shadow
+      baseWheelShadowOpacity = isRain ? 0.52 : theme.isLightUI ? 0.72 : theme.id === 'dark' ? 0.74 : 0.66;
       mainShadowMat.color.set('#000000');
       wheelShadowMat.color.set('#000000');
       secondMainShadowMat.color.set('#000000');
@@ -2178,21 +2317,40 @@ export function buildAutomotiveStudio(
       mainShadowMat.opacity = baseMainShadowOpacity;
       wheelShadowMat.opacity = baseWheelShadowOpacity;
 
-      keyLight.color.set(theme.keyColor);
-      keyLight.intensity = theme.keyIntensity;
+      keyLight.color.set(isRain && theme.id === 'daylight' ? '#c8d6e6' : theme.keyColor);
+      // Rain sun is diffused by the cloud deck: 2.55 -> 1.05 by day.
+      keyLight.intensity = isRain
+        ? theme.id === 'daylight'
+          ? 1.05
+          : theme.keyIntensity * 0.7
+        : theme.keyIntensity;
       currentThemeId = theme.id;
       // Keep castShadow constant across Day/Night so NUM_DIR_LIGHT_SHADOWS never changes & stalls shader compilation!
       keyLight.castShadow = !isSoftwareGl && shadowsAllowed;
 
-      hemiLight.color.set(theme.hemiSky);
-      hemiLight.groundColor.set(theme.hemiGround);
-      hemiLight.intensity = theme.hemiIntensity;
+      if (isRain && theme.id === 'daylight') {
+        hemiLight.color.set('#788a9e');
+        hemiLight.groundColor.set('#3a3f3a');
+        hemiLight.intensity = 0.50;
+      } else {
+        hemiLight.color.set(theme.hemiSky);
+        hemiLight.groundColor.set(theme.hemiGround);
+        hemiLight.intensity = theme.hemiIntensity;
+      }
 
       rimLight.color.set(theme.rimColor);
-      rimLight.intensity = theme.rimIntensity;
+      rimLight.intensity = theme.rimIntensity * (isRain ? 0.4 : 1.0);
 
-      targetScene.environmentIntensity = theme.envIntensity;
-      renderer.toneMappingExposure = theme.exposure;
+      targetScene.environmentIntensity = envBaseFor(theme);
+      renderer.toneMappingExposure =
+        theme.exposure * (isRain ? (theme.id === 'daylight' ? 0.87 : 0.92) : 1.0);
+    },
+    environmentIntensityBase: (theme: StudioTheme) => envBaseFor(theme),
+    setWeather(weather: WeatherId) {
+      currentWeather = weather;
+      if (lastTheme && lastScene && lastRenderer) {
+        rig.applyTheme(lastTheme, lastScene, lastRenderer);
+      }
     },
     setShadowQuality(enabled: boolean, mapSize: number) {
       shadowsAllowed = enabled;
@@ -2329,4 +2487,5 @@ export function buildAutomotiveStudio(
       }
     },
   };
+  return rig;
 }

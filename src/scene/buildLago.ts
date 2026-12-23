@@ -679,16 +679,24 @@ export function buildLagoMap(
           ? mix(uHorizon, uGround, smoothstep(0.0, -0.26, y))
           : mix(uHorizon, mix(uMidSky, uZenith, smoothstep(0.14, 0.85, y)), smoothstep(0.0, 0.42, y));
         float sunDot = max(dot(d, uSunDir), 0.0);
-        // Warm golden-hour atmospheric Mie halo + crisp sun disc
-        sky += uSunColor * (pow(sunDot, 6.0) * 0.34 + pow(sunDot, 42.0) * 0.42 + pow(sunDot, 220.0) * 1.15) * uSunStrength;
+        float cloudAlpha = 0.0;
         if (y > 0.015) {
           vec2 uv = d.xz / (y + 0.16) * 0.22 + vec2(uTime * 0.0018, -uTime * 0.0007);
           vec4 cTex = texture2D(uCloudMap, uv);
           float cov = smoothstep(0.92 - uCloudCoverage * 0.58, 0.96, cTex.r);
           float horizonFade = smoothstep(0.015, 0.20, y);
           vec3 cloudCol = mix(uCloudShade, uCloudLit, clamp(cTex.g * 0.72 + sunDot * 0.46, 0.0, 1.0));
-          sky = mix(sky, cloudCol, cov * horizonFade * 0.85);
+          // Rain coverage (~0.96) closes the deck almost fully; clear day
+          // (0.46) keeps the softer 0.85 cumulus blend.
+          cloudAlpha = cov * horizonFade * mix(0.85, 0.97, smoothstep(0.60, 0.95, uCloudCoverage));
+          sky = mix(sky, cloudCol, cloudAlpha);
         }
+        // The sun itself in the sky, on the key-light direction (-24,15,48)
+        // ~15.6 deg, added after clouds and veiled by them. Drawn before
+        // the clouds it was painted over; rain uSunStrength 0.05 hides it.
+        float sunDisc = smoothstep(0.99930, 0.99972, sunDot);
+        sky += uSunColor * (sunDisc * 2.6 + pow(sunDot, 42.0) * 0.42 + pow(sunDot, 6.0) * 0.34)
+          * uSunStrength * (1.0 - cloudAlpha * 0.88);
         if (uStarStrength > 0.01 && y > 0.08) {
           vec2 sg = floor(d.xz / (y + 0.22) * 190.0);
           float h = hash21(sg);
@@ -1732,6 +1740,12 @@ export function buildLagoMap(
 
   let currentNight = false;
   let currentWeather: WeatherId = 'clear';
+  let lastRenderer: THREE.WebGLRenderer | null = null;
+  // Rain env/exposure: grey sky reflects and lights far less than clear day.
+  const envBase = () =>
+    currentNight ? 0.26 : currentWeather === 'rain' ? 0.55 : 1.05;
+  const exposureFor = () =>
+    currentNight ? 0.92 : currentWeather === 'rain' ? 0.94 : 1.12;
   let lastSnapX = Number.NaN;
   let lastSnapZ = Number.NaN;
   let skyElapsed = 0;
@@ -1780,15 +1794,15 @@ export function buildLagoMap(
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 18.0;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.72;
     } else if (isRain) {
-      skyUniforms.uZenith.value.set('#445261');
-      skyUniforms.uMidSky.value.set('#6e7c8a');
-      skyUniforms.uHorizon.value.set('#a3aeb8');
+      skyUniforms.uZenith.value.set('#3d4a58');
+      skyUniforms.uMidSky.value.set('#5f6c79');
+      skyUniforms.uHorizon.value.set('#939ea9');
       skyUniforms.uGround.value.set('#38403c');
-      skyUniforms.uCloudLit.value.set('#c4cdd6');
-      skyUniforms.uCloudShade.value.set('#5e6b78');
-      skyUniforms.uSunStrength.value = 0.12;
+      skyUniforms.uCloudLit.value.set('#9fa9b3');
+      skyUniforms.uCloudShade.value.set('#49535e');
+      skyUniforms.uSunStrength.value = 0.05;
       skyUniforms.uStarStrength.value = 0.0;
-      skyUniforms.uCloudCoverage.value = 0.88;
+      skyUniforms.uCloudCoverage.value = 0.96;
 
       roadUniforms.uSkyHorizon.value.set('#a0acb6');
       roadUniforms.uSkyZenith.value.set('#4e5c68');
@@ -1796,17 +1810,17 @@ export function buildLagoMap(
       waterUniforms.uShallowColor.value.set('#2c595c');
       waterUniforms.uSkyColor.value.set('#8f9ca6');
       waterUniforms.uSunColor.value.set('#b8c4ce');
-      waterUniforms.uFogColor.value.set('#96a2ac');
-      waterUniforms.uFogDensity.value = 0.0036;
+      waterUniforms.uFogColor.value.set('#8b98a3');
+      waterUniforms.uFogDensity.value = 0.0042;
 
-      scene.background = new THREE.Color('#96a2ac');
-      scene.fog = new THREE.FogExp2('#96a2ac', 0.0036);
+      scene.background = new THREE.Color('#8b98a3');
+      scene.fog = new THREE.FogExp2('#8b98a3', 0.0042);
 
-      keyLight.color.set('#dce4ec');
-      keyLight.intensity = 1.45;
-      hemiLight.color.set('#98a8b8');
+      keyLight.color.set('#c8d6e6');
+      keyLight.intensity = 1.15;
+      hemiLight.color.set('#788a9e');
       hemiLight.groundColor.set('#394338');
-      hemiLight.intensity = 0.78;
+      hemiLight.intensity = 0.62;
       rimLight.intensity = 0.15;
 
       warmLanternMat.emissiveIntensity = 2.0;
@@ -1883,17 +1897,20 @@ export function buildLagoMap(
     group,
     applyTheme: (theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) => {
       currentNight = theme.id !== 'daylight';
+      lastRenderer = renderer;
       updateAtmosphere();
-      targetScene.environmentIntensity = currentNight ? 0.26 : 1.05;
-      renderer.toneMappingExposure = currentNight ? 0.92 : 1.12;
+      targetScene.environmentIntensity = envBase();
+      renderer.toneMappingExposure = exposureFor();
     },
     // Controller multiplies this base by the quality factor instead of
     // overwriting it with the Grid theme intensity (was 1.05 -> 1.72, +64%).
     environmentIntensityBase: (theme: StudioTheme) =>
-      theme.id === 'daylight' ? 1.05 : 0.26,
+      theme.id === 'daylight' ? (currentWeather === 'rain' ? 0.55 : 1.05) : 0.26,
     setWeather: (weather: WeatherId) => {
       currentWeather = weather;
       updateAtmosphere();
+      scene.environmentIntensity = envBase();
+      if (lastRenderer) lastRenderer.toneMappingExposure = exposureFor();
     },
     setShadowQuality: (enabled: boolean, mapSize: number) => {
       keyLight.castShadow = enabled && !isSoftwareGl;

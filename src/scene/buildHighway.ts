@@ -150,15 +150,20 @@ export function buildHighwayMap(
           ? mix(uHorizon, uGround, smoothstep(0.0, -0.26, y))
           : mix(uHorizon, mix(uMidSky, uZenith, smoothstep(0.14, 0.85, y)), smoothstep(0.0, 0.42, y));
         float sunDot = max(dot(d, uSunDir), 0.0);
-        sky += uSunColor * (pow(sunDot, 10.0) * 0.24 + pow(sunDot, 160.0) * 0.9) * uSunStrength;
+        float cloudAlpha = 0.0;
         if (y > 0.02) {
           vec2 uv = d.xz / (y + 0.16) * 0.22 + vec2(uTime * 0.0022, -uTime * 0.0008);
           vec4 cTex = texture2D(uCloudMap, uv);
           float cov = smoothstep(0.92 - uCloudCoverage * 0.58, 0.96, cTex.r);
           float horizonFade = smoothstep(0.02, 0.22, y);
           vec3 cloudCol = mix(uCloudShade, uCloudLit, clamp(cTex.g * 0.72 + sunDot * 0.36, 0.0, 1.0));
-          sky = mix(sky, cloudCol, cov * horizonFade * 0.86);
+          cloudAlpha = cov * horizonFade * mix(0.86, 0.97, smoothstep(0.60, 0.95, uCloudCoverage));
+          sky = mix(sky, cloudCol, cloudAlpha);
         }
+        // Sun disc in the sky on the key-light direction, veiled by cloud.
+        float sunDisc = smoothstep(0.99930, 0.99972, sunDot);
+        sky += uSunColor * (sunDisc * 2.6 + pow(sunDot, 90.0) * 0.55 + pow(sunDot, 10.0) * 0.24)
+          * uSunStrength * (1.0 - cloudAlpha * 0.88);
         if (uStarStrength > 0.01 && y > 0.08) {
           vec2 sg = floor(d.xz / (y + 0.22) * 190.0);
           float h = hash21(sg);
@@ -743,7 +748,9 @@ export function buildHighwayMap(
   for (const s of extraShadows) s.g.visible = false;
 
   // 6. 3-Light Outdoor Freeway Lighting Rig + 3 Recycled Night Streetlamp PointLights
-  const keyLightOffset = new THREE.Vector3(38, 48, -36);
+  // Aligned 1:1 with sky uSunDir (0.46, 0.42, -0.78), ~25 deg elevation.
+  // Was (38, 48, -36) ~42.5 deg: shadows/glints disagreed with the sky sun.
+  const keyLightOffset = new THREE.Vector3(32.2, 29.4, -54.6);
   const keyLight = new THREE.DirectionalLight('#ffeed4', 2.45);
   keyLight.position.copy(keyLightOffset);
   keyLight.target.position.set(HIGHWAY_SPEC.spawnX, 0.5, HIGHWAY_SPEC.spawnZ);
@@ -778,6 +785,7 @@ export function buildHighwayMap(
   }
 
   let currentTheme: StudioTheme | null = null;
+  let lastRenderer: THREE.WebGLRenderer | null = null;
   let currentThemeId: StudioTheme['id'] = 'daylight';
   let currentWeather: WeatherId = 'clear';
   let shadowsAllowed = true;
@@ -831,8 +839,8 @@ export function buildHighwayMap(
       skyUniforms.uCloudLit.value.set(isRain ? '#9fa9b3' : '#fffdf8');
       skyUniforms.uCloudShade.value.set(isRain ? '#49535e' : '#7c93b2');
       skyUniforms.uSunColor.value.set('#ffe8be');
-      skyUniforms.uSunStrength.value = isRain ? 0.14 : 0.78;
-      skyUniforms.uCloudCoverage.value = isRain ? 0.92 : 0.50;
+      skyUniforms.uSunStrength.value = isRain ? 0.05 : 0.78;
+      skyUniforms.uCloudCoverage.value = isRain ? 0.96 : 0.50;
       skyUniforms.uStarStrength.value = 0.0;
     } else if (isSunset) {
       skyUniforms.uZenith.value.set(isRain ? '#1e2532' : '#142442');
@@ -878,14 +886,14 @@ export function buildHighwayMap(
       keyLight.color.set(isNight ? '#8aa8d8' : isRain ? '#c8d6e6' : currentTheme.keyColor);
       keyLight.intensity = isNight
         ? Math.max(0.45, currentTheme.keyIntensity * 0.72)
-        : currentTheme.keyIntensity * (isRain ? 0.54 : 1.0);
+        : currentTheme.keyIntensity * (isRain ? 0.42 : 1.0);
       hemiLight.color.set(isNight ? '#344c70' : isRain ? '#788a9e' : currentTheme.fillColor);
       hemiLight.groundColor.set(isNight ? '#262422' : '#40483c');
-      hemiLight.intensity = isNight ? 0.58 : isSunset ? 0.54 : isRain ? 0.62 : 0.58;
+      hemiLight.intensity = isNight ? 0.58 : isSunset ? 0.54 : isRain ? 0.52 : 0.58;
       rimLight.color.set(isNight ? '#ffdfa8' : currentTheme.rimColor);
       rimLight.intensity = isNight ? 0.30 : currentTheme.rimIntensity * (isRain ? 0.5 : 0.68);
       if (renderer) {
-        renderer.toneMappingExposure = currentTheme.exposure * (isNight ? 1.1 : isRain ? 0.94 : 1.0);
+        renderer.toneMappingExposure = currentTheme.exposure * (isNight ? 1.1 : isRain ? 0.86 : 1.0);
       }
     }
     // Never flip keyLight.castShadow between Day and Night -> ZERO shader recompilation freeze!
@@ -897,11 +905,18 @@ export function buildHighwayMap(
     applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
       currentTheme = theme;
       currentThemeId = theme.id;
+      lastRenderer = renderer;
       syncAtmosphereAndWetness(targetScene, renderer);
     },
+    environmentIntensityBase: (theme: StudioTheme) =>
+      theme.id === 'daylight'
+        ? currentWeather === 'rain'
+          ? 0.55
+          : 1.35
+        : theme.envIntensity * (currentWeather === 'rain' ? 0.7 : 1.0),
     setWeather(weather: WeatherId) {
       currentWeather = weather;
-      syncAtmosphereAndWetness(scene);
+      syncAtmosphereAndWetness(scene, lastRenderer ?? undefined);
     },
     setShadowQuality(enabled: boolean, mapSize: number) {
       shadowsAllowed = enabled;

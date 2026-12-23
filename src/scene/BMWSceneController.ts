@@ -3203,6 +3203,9 @@ export class BMWSceneController {
     this.rainSystem.setEnabled(isRain);
     this.rainSystem.applyTheme(this.state.studio);
     this.studio.setWeather?.(weather);
+    // Env intensity base is weather-aware per map (rain grey sky reflects
+    // far less); re-apply so base x quality factor takes effect now.
+    this.applyQualityAndResolution();
     const amt = isRain ? 1.0 : 0.0;
     for (const fv of this.fleet) {
       fv.gpuSkin.setRainState(amt, this.rainElapsedSec, Math.abs(fv.physics.carForwardSpeedMs));
