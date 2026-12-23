@@ -1427,20 +1427,25 @@ export function buildAutomotiveStudio(
            roughnessFactor *= mix(1.0, 0.70, gridDamp * (1.0 - gridPuddle));
          }`
       )
+      // Inject BEFORE tone mapping (opaque_fragment): sky uniforms are
+      // linear HDR colors; writing them after colorspace conversion (the
+      // old dithering_fragment hook) rendered them far too dark to read
+      // as a sky reflection on light concrete.
       .replace(
-        '#include <dithering_fragment>',
-        `if (uRainAmount > 0.01) {
+        '#include <opaque_fragment>',
+        `#include <opaque_fragment>
+         if (uRainAmount > 0.01) {
            vec3 gridView = normalize(cameraPosition - vGridWorldPos);
-           float fres = pow(1.0 - clamp(gridView.y, 0.0, 1.0), 3.2);
-           vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(fres * 1.2, 0.0, 1.0));
-           // Damp halo: wet concrete darkens around the standing water.
-           gl_FragColor.rgb *= mix(1.0, 0.80, gridDamp * (1.0 - gridPuddle));
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (0.92 - 0.30 * uIsNight), gridPuddle * (0.18 + 0.62 * fres));
-         }
-         #include <dithering_fragment>`
+           float fres = pow(1.0 - clamp(gridView.y, 0.0, 1.0), 2.2);
+           vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.35 + fres * 0.85, 0.0, 1.0));
+           // Damp halo: wet concrete darkens around the standing water so
+           // the sky mirror inside the puddle reads clearly against it.
+           gl_FragColor.rgb *= mix(1.0, 0.68, gridDamp * (1.0 - gridPuddle));
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.25 - 0.55 * uIsNight), gridPuddle * (0.34 + 0.60 * fres));
+         }`
       );
   };
-  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-v1';
+  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-v2';
 
   const floorGeo = new THREE.PlaneGeometry(GRID_MAP_SPEC.floorSize, GRID_MAP_SPEC.floorSize);
   floorGeo.rotateX(-Math.PI / 2);

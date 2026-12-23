@@ -2385,13 +2385,17 @@ export class BMWSceneController {
 
   private updateOnboardCamera(mode: 'cockpit' | 'hood', lerpAlpha: number): void {
     const p = this.physics.livePose;
-    // Transform car-local eye & target offsets through live 3D 6-DOF cabin basis (tracks rollovers & yaw seamlessly!)
-    const ex = mode === 'cockpit' ? 0.34 : 0.0;
-    const ey = mode === 'cockpit' ? 0.41 : 0.73; // relative to cabinCenterY (~0.65)
-    const ez = mode === 'cockpit' ? -0.34 : 0.35;
+    // Per-model measured anchors (tall SUV != coupe offsets), car-local
+    // meters converted to offsets from the cabin center (y ~0.65).
+    const anchors = this.activeEntry?.rig.cameraAnchors;
+    const eye = anchors?.eye ?? { x: 0.34, y: 1.06, z: -0.34 };
+    const hood = anchors?.hood ?? { x: 0.0, y: 1.38, z: 0.35 };
+    const ex = mode === 'cockpit' ? eye.x : hood.x;
+    const ey = (mode === 'cockpit' ? eye.y : hood.y) - 0.65;
+    const ez = mode === 'cockpit' ? eye.z : hood.z;
 
-    let tx = mode === 'cockpit' ? 0.24 : 0.0;
-    const ty = mode === 'cockpit' ? 0.21 : 0.07;
+    let tx = mode === 'cockpit' ? eye.x - 0.1 : 0.0;
+    const ty = (mode === 'cockpit' ? eye.y - 0.2 : hood.y - 0.66) - 0.65;
     const tz = mode === 'cockpit' ? 2.8 : 6.2;
 
     // Look into the turn like a real driver: gaze shifts toward the steering
@@ -2440,13 +2444,12 @@ export class BMWSceneController {
       cz + rz * tx + uz * ty + p.fz * tz
     );
 
-    if (lerpAlpha >= 0.99) {
-      this.camera.position.copy(_targetCamPos);
-      this.controls.target.copy(_targetLookAt);
-    } else {
-      this.camera.position.lerp(_targetCamPos, lerpAlpha);
-      this.controls.target.lerp(_targetLookAt, lerpAlpha);
-    }
+    // Rigidly anchored to the car: exponential position smoothing lags
+    // behind by ~v * dt * (1-a)/a (about 1.3 m at 100 km/h, 2.6 m at
+    // 200), which pushed the cockpit camera back into the seat and the
+    // hood camera into the windshield at speed. Only the FOV is damped.
+    this.camera.position.copy(_targetCamPos);
+    this.controls.target.copy(_targetLookAt);
     const onboardSpeedKmh =
       this.physics.phase === 'driving'
         ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
@@ -2512,14 +2515,20 @@ export class BMWSceneController {
         this.physics.phase === 'driving'
       );
 
+      // Frame taller/longer vehicles (V8 SUV) from their measured size:
+      // coupe rig would sit below the SUV roofline at speed.
+      const anchors = this.activeEntry?.rig.cameraAnchors;
+      const extraH = Math.max(0, (anchors?.bodyHeight ?? 1.393) - 1.393);
+      const extraL = Math.max(0, (anchors?.bodyLength ?? 4.794) - 4.794);
+      const distBack = rig.distBack + extraL * 0.85;
       _targetCamPos.set(
-        cx - cdx * rig.distBack,
-        Math.max(cy + 0.72, cy + rig.camH - 0.65),
-        cz - cdz * rig.distBack
+        cx - cdx * distBack,
+        Math.max(cy + 0.72 + extraH * 0.9, cy + rig.camH - 0.65 + extraH * 0.9),
+        cz - cdz * distBack
       );
       _targetLookAt.set(
         cx + hx * rig.lookAheadZ,
-        Math.max(cy - 0.25, cy + rig.lookAtYOffset),
+        Math.max(cy - 0.25, cy + rig.lookAtYOffset + extraH * 0.4),
         cz + hz * rig.lookAheadZ
       );
 

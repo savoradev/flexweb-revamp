@@ -90,7 +90,19 @@ export interface HazardLightCoords {
   rearZ: number;
 }
 
+/** Measured per-model camera anchors, car-local meters (nose +Z, ground y=0). */
+export interface CarCameraAnchors {
+  /** Driver eye point, derived from the measured steering wheel position. */
+  eye: { x: number; y: number; z: number };
+  /** Hood-mount point, just above the measured hood panel. */
+  hood: { x: number; y: number; z: number };
+  /** Overall body height (roof) and length, for chase framing. */
+  bodyHeight: number;
+  bodyLength: number;
+}
+
 export interface AdaptedCarRig {
+  cameraAnchors: CarCameraAnchors;
   root: THREE.Group;
   bodyAssembly: THREE.Group;
   carScale: { sx: number; sy: number; sz: number };
@@ -287,94 +299,18 @@ export function buildAirbagRig(
   };
 }
 
-function createAmberGlowSpriteTexture(): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const cx = size / 2;
-    const g = ctx.createRadialGradient(cx, cx, 0, cx, cx, cx);
-    g.addColorStop(0.0, 'rgba(255, 245, 200, 1.0)');
-    g.addColorStop(0.18, 'rgba(255, 168, 28, 0.92)');
-    g.addColorStop(0.45, 'rgba(255, 118, 0, 0.38)');
-    g.addColorStop(0.76, 'rgba(255, 92, 0, 0.09)');
-    g.addColorStop(1.0, 'rgba(255, 80, 0, 0.0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, size, size);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 /**
- * Builds crisp 6-point amber hazard warning lights (recessed LED strips + soft radial additive light halos
- * + real front/rear amber PointLights casting orange spill onto dark pavement) anchored to the car!
+ * Hazard warning lights: the model's OWN turn-signal optics blink amber
+ * (turnSignalAmber material assigned to the signal meshes of all three
+ * models in classifyMaterial) + real front/rear amber SpotLights casting
+ * orange spill onto dark pavement. No external yellow strip meshes.
  */
 export function buildHazardLightRig(
   frontParentL: THREE.Group,
-  frontParentR: THREE.Group,
   rearParent: THREE.Group,
-  ownedGeos: THREE.BufferGeometry[],
-  ownedMats: THREE.Material[],
-  coords?: HazardLightCoords,
-  mirrorParentL?: THREE.Group,
-  mirrorParentR?: THREE.Group,
-  ownedTextures?: THREE.Texture[]
+  setTurnSignal: (on: boolean) => void,
+  coords?: HazardLightCoords
 ): HazardLightRig {
-  const amberMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#ff8000'),
-    emissive: new THREE.Color('#ff5e00'),
-    emissiveIntensity: 6.2,
-    roughness: 0.12,
-    metalness: 0.02,
-    toneMapped: false,
-  });
-  const glowTex = createAmberGlowSpriteTexture();
-  if (ownedTextures) ownedTextures.push(glowTex);
-  const spriteMat = new THREE.SpriteMaterial({
-    map: glowTex,
-    color: new THREE.Color('#ff7b00'),
-    transparent: true,
-    opacity: 0.9,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    toneMapped: false,
-  });
-  ownedMats.push(amberMat, spriteMat);
-
-  const frontGeo = new THREE.BoxGeometry(0.095, 0.016, 0.014);
-  const rearGeo = new THREE.BoxGeometry(0.135, 0.016, 0.014);
-  const mirrorGeo = new THREE.BoxGeometry(0.085, 0.012, 0.016);
-  ownedGeos.push(frontGeo, rearGeo, mirrorGeo);
-
-  const visualNodes: THREE.Object3D[] = [];
-  const addHazardCorner = (
-    parent: THREE.Group,
-    geo: THREE.BufferGeometry,
-    wx: number,
-    wy: number,
-    wz: number,
-    haloSize: number,
-    haloOffsetZ: number
-  ) => {
-    const lx = wx - parent.position.x;
-    const ly = wy - parent.position.y;
-    const lz = wz - parent.position.z;
-
-    const core = new THREE.Mesh(geo, amberMat);
-    core.position.set(lx, ly, lz);
-    core.visible = false;
-    core.frustumCulled = false;
-    parent.add(core);
-    visualNodes.push(core);
-    void haloSize;
-    void haloOffsetZ;
-  };
-
   const c = coords ?? {
     frontX: 0.69,
     frontY: 0.68,
@@ -383,35 +319,6 @@ export function buildHazardLightRig(
     rearY: 0.85,
     rearZ: -2.18,
   };
-
-  // Place outer corner amber turn signals + soft light coronas neatly tucked inside headlight/taillight housings
-  addHazardCorner(frontParentL, frontGeo, c.frontX - 0.01, c.frontY - 0.01, c.frontZ + 0.02, 0.44, 0.035);
-  addHazardCorner(frontParentR, frontGeo, -(c.frontX - 0.01), c.frontY - 0.01, c.frontZ + 0.02, 0.44, 0.035);
-  addHazardCorner(rearParent, rearGeo, c.rearX - 0.05, c.rearY - 0.008, c.rearZ - 0.015, 0.42, -0.04);
-  addHazardCorner(rearParent, rearGeo, -(c.rearX - 0.05), c.rearY - 0.008, c.rearZ - 0.015, 0.42, -0.04);
-
-  if (mirrorParentL) {
-    addHazardCorner(
-      mirrorParentL,
-      mirrorGeo,
-      mirrorParentL.position.x + 0.052,
-      mirrorParentL.position.y + 0.008,
-      mirrorParentL.position.z + 0.055,
-      0.22,
-      0.03
-    );
-  }
-  if (mirrorParentR) {
-    addHazardCorner(
-      mirrorParentR,
-      mirrorGeo,
-      mirrorParentR.position.x - 0.052,
-      mirrorParentR.position.y + 0.008,
-      mirrorParentR.position.z + 0.055,
-      0.22,
-      0.03
-    );
-  }
 
   // Forward- & rear-facing amber SpotLights cast warm orange spill onto dark asphalt with ZERO hotspot on hood or trunk!
   const frontAmberLight = new THREE.SpotLight('#ff7e00', 0, 18, Math.PI * 0.48, 0.78, 1.35);
@@ -444,9 +351,7 @@ export function buildHazardLightRig(
 
   return {
     setState(blinkOn: boolean) {
-      for (const n of visualNodes) {
-        n.visible = blinkOn;
-      }
+      setTurnSignal(blinkOn);
       frontAmberLight.intensity = blinkOn ? 24.0 : 0;
       rearAmberLight.intensity = blinkOn ? 22.0 : 0;
     },
@@ -2255,10 +2160,8 @@ export async function loadAdaptedGltfBMW(
   const rearX = !rearLightBox.isEmpty() ? Math.max(0.55, Math.min(0.84, rearLightBox.max.x - 0.14)) : 0.63;
   const hazardLights = buildHazardLightRig(
     anchorHL.group,
-    anchorHR.group,
     cabinGroup,
-    ownedGeometries,
-    ownedMaterials,
+    (on) => materials.setTurnSignal(on),
     {
       frontX: hlX,
       frontY: hlY,
@@ -2266,10 +2169,7 @@ export async function loadAdaptedGltfBMW(
       rearX,
       rearY,
       rearZ,
-    },
-    anchorML.group,
-    anchorMR.group,
-    ownedTextures
+    }
   );
 
   // Order wheels consistently: FL, FR, RL, RR
@@ -2292,11 +2192,38 @@ export async function loadAdaptedGltfBMW(
     angVel: new THREE.Vector3(),
   }));
 
+  // Measured camera anchors per model (the tall SUV must not reuse coupe
+  // offsets): eye sits behind/above the real steering wheel, hood cam just
+  // above the real hood panel, chase framing from real body height/length.
+  const hoodBox = new THREE.Box3();
+  for (const dm of deformableMeshes) {
+    if (dm.panel !== 'hood') continue;
+    dm.mesh.geometry.computeBoundingBox();
+    if (dm.mesh.geometry.boundingBox) hoodBox.union(dm.mesh.geometry.boundingBox);
+  }
+  const bodyHeight = Math.max(1.1, normBodyBox.max.y);
+  const bodyLength = Math.max(3.5, normBodyBox.max.z - normBodyBox.min.z);
+  const steer = measuredSteerPos ?? new THREE.Vector3(0.34, 0.72, 0.14);
+  const eyeY = Math.min(steer.y + 0.34, bodyHeight - 0.16);
+  const cameraAnchors: CarCameraAnchors = {
+    eye: { x: steer.x, y: eyeY, z: steer.z - 0.48 },
+    hood: {
+      x: 0,
+      y: !hoodBox.isEmpty() ? hoodBox.max.y + 0.14 : bodyHeight - 0.05,
+      z: !hoodBox.isEmpty()
+        ? Math.min(hoodBox.max.z - 0.25, (hoodBox.min.z + hoodBox.max.z) * 0.5 + 0.35)
+        : 0.35,
+    },
+    bodyHeight,
+    bodyLength,
+  };
+
   root.updateMatrixWorld(true);
 
   return {
     root,
     bodyAssembly,
+    cameraAnchors,
     carScale,
     deformableMeshes,
     rigidAnchors,

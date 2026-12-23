@@ -240,19 +240,21 @@ export function buildHighwayMap(
              roughnessFactor *= mix(1.0, 0.62, uRainAmount * (1.0 - hwPuddle));
            }`
         )
+        // Pre-tonemap injection (see Grid puddles) so the linear sky
+        // mirror is tone-mapped like the rest of the scene.
         .replace(
-          '#include <dithering_fragment>',
-          `if (uRainAmount > 0.01) {
+          '#include <opaque_fragment>',
+          `#include <opaque_fragment>
+           if (uRainAmount > 0.01) {
              vec3 hwView = normalize(cameraPosition - vHwWorldPos);
-             float fres = pow(1.0 - clamp(hwView.y, 0.0, 1.0), 3.4);
-             vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(fres * 1.15, 0.0, 1.0));
-             gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.64 + 0.14 * uIsNight), uRainAmount * (1.0 - hwPuddle * 0.4));
-             gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (0.86 - 0.36 * uIsNight), hwPuddle * (0.14 + 0.56 * fres));
-           }
-           #include <dithering_fragment>`
+             float fres = pow(1.0 - clamp(hwView.y, 0.0, 1.0), 2.4);
+             vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.32 + fres * 0.88, 0.0, 1.0));
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.60 + 0.14 * uIsNight), uRainAmount * (1.0 - hwPuddle * 0.4));
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.20 - 0.54 * uIsNight), hwPuddle * (0.30 + 0.62 * fres));
+           }`
         );
     };
-    mat.customProgramCacheKey = () => 'highway-rain-puddles-v1';
+    mat.customProgramCacheKey = () => 'highway-rain-puddles-v2';
   };
 
   // 3. Shared Highway Materials & Reusable Geometries

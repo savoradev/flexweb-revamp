@@ -792,20 +792,23 @@ export function buildLagoMap(
            roughnessFactor *= mix(1.0, 0.72, uWetness * (1.0 - lgPuddle));
          }`
       )
+      // Pre-tonemap injection (see Grid puddles): linear sky colors must
+      // go through ACES + sRGB like the rest of the scene or the mirror
+      // renders near-black.
       .replace(
-        '#include <dithering_fragment>',
-        `if (uWetness > 0.01) {
+        '#include <opaque_fragment>',
+        `#include <opaque_fragment>
+         if (uWetness > 0.01) {
            vec3 lgView = normalize(cameraPosition - vLagoWorldPos);
-           float fres = pow(1.0 - clamp(lgView.y, 0.0, 1.0), 3.0);
-           vec3 envRefl = mix(uSkyZenith, uSkyHorizon, clamp(fres * 1.18, 0.0, 1.0));
-           // Rich damp tarmac darkening + grazing golden-canopy Fresnel sheen
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.70 + 0.12 * uIsNight), uWetness * (0.55 - lgPuddle * 0.25));
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, envRefl * (0.88 - 0.42 * uIsNight), lgPuddle * (0.14 + 0.58 * fres));
-         }
-         #include <dithering_fragment>`
+           float fres = pow(1.0 - clamp(lgView.y, 0.0, 1.0), 2.4);
+           vec3 envRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.30 + fres * 0.90, 0.0, 1.0));
+           // Rich damp tarmac darkening + sky mirror standing in the puddles
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.66 + 0.12 * uIsNight), uWetness * (0.55 - lgPuddle * 0.25));
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, envRefl * (1.18 - 0.52 * uIsNight), lgPuddle * (0.28 + 0.62 * fres));
+         }`
       );
   };
-  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-v1';
+  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-v2';
   disposables.push(roadMat);
 
   // 3. Build Curved Spline Road, Crisp Markings, W-Beam Guardrails & Lakefront Stone Balustrade

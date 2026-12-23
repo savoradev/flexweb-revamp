@@ -81,6 +81,8 @@ export interface CarMaterials {
     fireIntensity?: number
   ) => void;
   setDrivingLights: (braking: boolean, reversing: boolean) => void;
+  /** Blink the model's own turn-signal optics (amber emissive on/off). */
+  setTurnSignal: (on: boolean) => void;
   dispose: () => void;
 }
 
@@ -521,6 +523,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   let lastHeadlightDmg = 0;
   let isBraking = false;
   let isReversing = false;
+  let turnSignalOn = false;
 
   const syncLightIntensities = (mode: LightMode, headlightDamage: number) => {
     const alive = headlightDamage > 0.72 ? 0 : Math.max(0, 1 - headlightDamage * 1.15);
@@ -530,7 +533,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       headlightOptic.emissiveIntensity = 0.02 * alive;
       taillightBlade.emissiveIntensity = isBraking ? 3.2 : 0.06;
       taillightLens.emissiveIntensity = 0.0;
-      turnSignalAmber.emissiveIntensity = 0.0;
+      turnSignalAmber.emissiveIntensity = turnSignalOn ? 5.5 * alive : 0.0;
       ambientAccent.emissiveIntensity = 0.1;
     } else if (mode === 'drl') {
       // Daylight DRL: bright signature, not a bloom torch (threshold stays 1.35)
@@ -538,14 +541,14 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       headlightOptic.emissiveIntensity = 0.14 * alive;
       taillightBlade.emissiveIntensity = 1.9 + brakeBoost;
       taillightLens.emissiveIntensity = 0.0;
-      turnSignalAmber.emissiveIntensity = 0.0;
+      turnSignalAmber.emissiveIntensity = turnSignalOn ? 5.5 * alive : 0.0;
       ambientAccent.emissiveIntensity = 1.0;
     } else {
       drlBlade.emissiveIntensity = 6.5 * alive;
       headlightOptic.emissiveIntensity = 9.0 * alive;
       taillightBlade.emissiveIntensity = 2.6 + brakeBoost;
       taillightLens.emissiveIntensity = 0.0;
-      turnSignalAmber.emissiveIntensity = 0.0;
+      turnSignalAmber.emissiveIntensity = turnSignalOn ? 5.5 * alive : 0.0;
       ambientAccent.emissiveIntensity = 1.6;
     }
     reverseLight.emissiveIntensity = isReversing ? 6.5 : 0.08;
@@ -618,6 +621,11 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     applyLightMode(mode: LightMode) {
       currentLightMode = mode;
       syncLightIntensities(mode, lastHeadlightDmg);
+    },
+    setTurnSignal(on: boolean) {
+      if (on === turnSignalOn) return;
+      turnSignalOn = on;
+      syncLightIntensities(currentLightMode, lastHeadlightDmg);
     },
     setDrivingLights(braking: boolean, reversing: boolean) {
       if (braking === isBraking && reversing === isReversing) return;
