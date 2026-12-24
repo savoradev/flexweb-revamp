@@ -54,9 +54,13 @@ import {
 import { CrashAudioEngine } from './crashAudio';
 import {
   ReplayRingBuffer,
+  REPLAY_DAMAGE_OFFSET,
   REPLAY_MAX_TRAFFIC,
   REPLAY_SAMPLE_HZ,
   REPLAY_TRAFFIC_STRIDE,
+  REPLAY_VISUAL_STRIDE,
+  REPLAY_WHEEL_OFFSET,
+  REPLAY_WHEEL_STRIDE,
 } from './replayBuffer';
 import { JBeamGpuSkinningState } from './jbeamGpuSkinning';
 import {
@@ -342,6 +346,18 @@ export class BMWSceneController {
     { x: number; y: number; z: number; yaw: number; pitchRad: number; rollRad: number; hazardsOn: boolean }
   >();
   private replayOrderScratch: number[] = [];
+  private replayVisualScratch = new Float32Array(REPLAY_VISUAL_STRIDE);
+  private replayRecordVisualScratch = new Float32Array(REPLAY_VISUAL_STRIDE);
+  private replayNodeStateScratch: Float32Array | null = null;
+  private replayRecordNodeStateScratch: Float32Array | null = null;
+  private liveVisualSnapshot = new Float32Array(REPLAY_VISUAL_STRIDE);
+  private liveDebrisSnapshot: { matrices: Float32Array[]; visible: boolean[] } | null = null;
+  private replayEndTimeSec = 0;
+  // Once a crash settles, recording freezes (after a short tail) so the
+  // approach stays in the buffer however long Hugo waits before pressing
+  // Replay; driving away again starts a fresh recording segment.
+  private replayFrozen = false;
+  private replaySettleSec = 0;
   public onReplayStateChange?: (active: boolean, availableSec: number) => void;
   private rainElapsedSec = 0;
 
@@ -1787,7 +1803,11 @@ export class BMWSceneController {
 
   /** Seconds of replay currently recorded (0 when nothing to replay). */
   public replayAvailableSec(): number {
-    return this.replayBuffer ? this.replayBuffer.durationSec() : 0;
+    if (!this.replayBuffer || this.replayBuffer.frameCount < 2) return 0;
+    return Math.max(
+      0,
+      this.replayBuffer.endTimeSec() - this.replayBuffer.replayStartTimeSec(6)
+    );
   }
 
   public isReplayActive(): boolean {
@@ -1821,8 +1841,11 @@ export class BMWSceneController {
         });
       }
     }
+    this.captureReplayVisual(this.liveVisualSnapshot);
+    this.liveDebrisSnapshot = this.crashEffects.snapshotReplayDebris();
     this.replayActive = true;
-    this.replayTimeSec = this.replayBuffer.startTimeSec();
+    this.replayTimeSec = this.replayBuffer.replayStartTimeSec(6);
+    this.replayEndTimeSec = this.replayBuffer.endTimeSec();
     this.onReplayStateChange?.(true, this.replayAvailableSec());
     // Show the first recorded frame immediately (intact approach pose),
     // not one frame of live wreck before the next animation tick.
@@ -1849,9 +1872,24 @@ export class BMWSceneController {
       this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec);
     }
     this.activeEntry?.rig.hazardLights.setState(this.state.hazardsOn);
+    // Drop recorded damage/detached overrides and restore live debris,
+    // wheels and anchors exactly as they were before playback.
+    this.activeEntry?.deformer.clearReplayVisual();
+    if (this.liveDebrisSnapshot) {
+      this.crashEffects.restoreReplayDebris(this.liveDebrisSnapshot);
+      this.liveDebrisSnapshot = null;
+    }
+    this.applyReplayWheels(this.liveVisualSnapshot);
+    this.activeEntry?.rigidAnchors.applyReplayAnchors(this.liveVisualSnapshot);
     // Force the body upload: playback rewrote the skinning state with
     // recorded frames, the settled early-out must not keep them on screen.
     const telemetry = this.syncVisualsFromPhysics(0.001, true, true, true);
+    // sync repositions attached wheels; detached ones keep snapshot pose.
+    this.applyReplayWheels(this.liveVisualSnapshot, true);
+    if (this.activeEntry?.rig.steeringWheel) {
+      this.activeEntry.rig.steeringWheel.rotation.z =
+        -this.liveVisualSnapshot[REPLAY_DAMAGE_OFFSET + 9] * 4.5;
+    }
     this.shadowDirty = true;
     this.emitTelemetry(true, telemetry);
     this.onReplayStateChange?.(false, this.replayAvailableSec());
@@ -1863,14 +1901,119 @@ export class BMWSceneController {
     this.replayBuffer?.clear();
     this.replayRecordClockSec = 0;
     this.replayRecordAccSec = 0;
+    this.replayFrozen = false;
+    this.replaySettleSec = 0;
+  }
+
+  /** Capture wheels + driven damage state + anchors/panels/debris. */
+  private captureReplayVisual(out: Float32Array): void {
+    out.fill(0);
+    const entry = this.activeEntry;
+    if (entry) {
+      for (let i = 0; i < Math.min(4, entry.rig.wheels.length); i++) {
+        const w = entry.rig.wheels[i];
+        const o = REPLAY_WHEEL_OFFSET + i * REPLAY_WHEEL_STRIDE;
+        out[o] = w.pivot.position.x;
+        out[o + 1] = w.pivot.position.y;
+        out[o + 2] = w.pivot.position.z;
+        out[o + 3] = w.pivot.quaternion.x;
+        out[o + 4] = w.pivot.quaternion.y;
+        out[o + 5] = w.pivot.quaternion.z;
+        out[o + 6] = w.pivot.quaternion.w;
+        out[o + 7] = w.spinGroup.rotation.x;
+        out[o + 8] = w.pivot.visible ? 1 : 0;
+        out[o + 9] = w.detached ? 1 : 0;
+      }
+      entry.rigidAnchors.captureReplayAnchors(out);
+      entry.deformer.captureReplayDetached(out);
+    }
+    const phys = this.physics;
+    const t = phys.getTelemetry();
+    const d = REPLAY_DAMAGE_OFFSET;
+    out[d] = t.windshieldDamage;
+    out[d + 1] = t.headlightDamage;
+    out[d + 2] = Math.min(1, Math.max(t.frontalCrushCm, t.sideCrushCm) / 95);
+    out[d + 3] = phys.engineFireIntensity;
+    out[d + 4] = phys.engineSmokeIntensity;
+    out[d + 5] = t.airbagFront;
+    out[d + 6] = t.airbagSide;
+    out[d + 7] = t.isBraking ? 1 : 0;
+    out[d + 8] = t.isReversing ? 1 : 0;
+    out[d + 9] = phys.driveSteerRad;
+    out[d + 10] =
+      (phys.glassBroken.windshield ? 1 : 0) |
+      (phys.glassBroken.doorGlassL ? 2 : 0) |
+      (phys.glassBroken.doorGlassR ? 4 : 0) |
+      (phys.glassBroken.rearGlass ? 8 : 0);
+    out[d + 11] = phys.getHingedPanelAngle('hood');
+    out[d + 12] = phys.getHingedPanelAngle('doorL');
+    out[d + 13] = phys.getHingedPanelAngle('doorR');
+    out[d + 14] = phys.getHingedPanelAngle('trunk');
+    const cs = phys.chassisSplit;
+    out[d + 15] = cs.active ? 1 : 0;
+    out[d + 16] = cs.splitZRest;
+    out[d + 17] = cs.rearOffsetX;
+    out[d + 18] = cs.rearOffsetY;
+    out[d + 19] = cs.rearOffsetZ;
+    out[d + 20] = cs.rearPitch;
+    out[d + 21] = cs.rearYaw;
+    out[d + 22] = cs.rearRoll;
+    out[d + 23] = phys.hasImpacted ? 1 : 0;
+    this.crashEffects.captureReplayDebris(out);
+  }
+
+  /** Pose wheel pivots/spin from a recorded visual frame. */
+  private applyReplayWheels(visual: Float32Array, detachedOnly = false): void {
+    const entry = this.activeEntry;
+    if (!entry) return;
+    for (let i = 0; i < Math.min(4, entry.rig.wheels.length); i++) {
+      const w = entry.rig.wheels[i];
+      const o = REPLAY_WHEEL_OFFSET + i * REPLAY_WHEEL_STRIDE;
+      if (detachedOnly && visual[o + 9] < 0.5 && !w.detached) continue;
+      w.pivot.position.set(visual[o], visual[o + 1], visual[o + 2]);
+      w.pivot.quaternion.set(visual[o + 3], visual[o + 4], visual[o + 5], visual[o + 6]);
+      w.spinGroup.rotation.x = visual[o + 7];
+      w.pivot.visible = visual[o + 8] > 0.5;
+      w.spinGroup.visible = visual[o + 8] > 0.5;
+    }
   }
 
   private recordReplayFrame(simDt: number): void {
     if (this.replayActive || this.physics.phase === 'idle') return;
+    // Freeze the recording shortly after a crash settles so the intact
+    // approach cannot scroll out of the 15 s ring while Hugo waits.
+    // Driving away again (limp/respawn speed) starts a fresh segment.
+    const speedKmhNow =
+      this.physics.phase === 'driving'
+        ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
+        : Math.abs(this.physics.carForwardSpeedMs) * 3.6;
+    if (this.replayFrozen) {
+      if (
+        this.physics.phase === 'impact' ||
+        (this.physics.phase === 'driving' && speedKmhNow > 15)
+      ) {
+        this.clearReplayRecording();
+      } else {
+        return;
+      }
+    } else if (
+      this.physics.hasImpacted &&
+      (this.physics.phase === 'settled' || speedKmhNow < 3)
+    ) {
+      this.replaySettleSec += simDt;
+      if (this.replaySettleSec > 2.0) {
+        this.replayFrozen = true;
+        return;
+      }
+    } else {
+      this.replaySettleSec = 0;
+    }
     const nodeCount = this.physics.nodes.length;
     if (!this.replayBuffer || this.replayBuffer.nodeCount !== nodeCount) {
       this.replayBuffer = new ReplayRingBuffer(nodeCount);
       this.replayNodeScratch = new Float32Array(nodeCount * 3);
+      this.replayNodeStateScratch = new Float32Array(nodeCount * 3);
+      this.replayRecordNodeStateScratch = new Float32Array(nodeCount * 3);
     }
     this.replayRecordClockSec += simDt;
     this.replayRecordAccSec += simDt;
@@ -1910,6 +2053,17 @@ export class BMWSceneController {
       this.physics.phase === 'driving'
         ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
         : Math.abs(this.physics.carForwardSpeedMs) * 3.6;
+    if (!this.replayRecordNodeStateScratch) {
+      this.replayRecordNodeStateScratch = new Float32Array(nodeCount * 3);
+    }
+    const ns = this.replayRecordNodeStateScratch;
+    const nodes = this.physics.nodes;
+    for (let i = 0; i < nodeCount; i++) {
+      ns[i * 3] = nodes[i].damage;
+      ns[i * 3 + 1] = nodes[i].bendPlasticRad;
+      ns[i * 3 + 2] = nodes[i].abrasion;
+    }
+    this.captureReplayVisual(this.replayRecordVisualScratch);
     this.replayBuffer.push(
       this.replayRecordClockSec,
       this.replayNodeScratch,
@@ -1917,7 +2071,10 @@ export class BMWSceneController {
       trafficCount,
       this.autoHazardsTriggered || this.state.hazardsOn,
       speedKmh,
-      this.physics.driveRpm
+      this.physics.driveRpm,
+      this.replayRecordVisualScratch,
+      ns,
+      this.physics.hasImpacted
     );
   }
 
@@ -1927,14 +2084,19 @@ export class BMWSceneController {
       return;
     }
     this.replayTimeSec += dt;
-    if (this.replayTimeSec >= this.replayBuffer.endTimeSec()) {
+    if (this.replayTimeSec >= this.replayEndTimeSec) {
       this.stopReplay();
       return;
+    }
+    if (!this.replayNodeStateScratch) {
+      this.replayNodeStateScratch = new Float32Array(this.physics.nodes.length * 3);
     }
     const meta = this.replayBuffer.sample(
       this.replayTimeSec,
       this.replayNodeScratch,
-      this.replayTrafficScratch
+      this.replayTrafficScratch,
+      this.replayVisualScratch,
+      this.replayNodeStateScratch
     );
     if (!meta) {
       this.stopReplay();
@@ -1959,10 +2121,31 @@ export class BMWSceneController {
     }
     const blinkOn = Math.floor(this.replayTimeSec * 2.6) % 2 === 0;
     this.activeEntry?.rig.hazardLights.setState(meta.hazardsOn && blinkOn);
-    // Force the body upload every replay frame: live phase is usually
+    // Recorded visual state first (damage override + detached panels
+    // re-attached/posed), then forced body upload. Live phase is usually
     // 'settled' with the deformer finalized, which used to freeze the
     // body as the wreck while only the wheels replayed.
-    const telemetry = this.syncVisualsFromPhysics(dt, false, true, true);
+    const visual = this.replayVisualScratch;
+    this.activeEntry?.deformer.applyReplayVisual(visual, this.replayNodeStateScratch);
+    const telemetry = this.syncVisualsFromPhysics(dt, false, false, true);
+    // Wheels/anchors/debris from the recording, after the live sync that
+    // would otherwise freeze spin (live speed ~0) and skip detached wheels.
+    this.applyReplayWheels(visual);
+    this.activeEntry?.rigidAnchors.applyReplayAnchors(visual);
+    this.crashEffects.applyReplayDebris(visual);
+    const d = REPLAY_DAMAGE_OFFSET;
+    this.materials.applyCrashDamage(visual[d], visual[d + 1], visual[d + 2], visual[d + 3]);
+    this.materials.setDrivingLights(visual[d + 7] > 0.5, visual[d + 8] > 0.5);
+    this.activeEntry?.rig.airbags.setDeploy(visual[d + 5], visual[d + 6]);
+    if (this.activeEntry?.rig.steeringWheel) {
+      this.activeEntry.rig.steeringWheel.rotation.z = -visual[d + 9] * 4.5;
+    }
+    this.activeEntry?.rig.dashboard.update(
+      meta.speedKmh,
+      meta.rpm,
+      visual[d + 8] > 0.5 ? 'R' : meta.speedKmh > 1 ? 'D' : 'N',
+      performance.now()
+    );
     this.shadowDirty = true;
     telemetry.speedKmh = meta.speedKmh;
     telemetry.rpm = meta.rpm;

@@ -25,6 +25,25 @@ import {
   sampleBoxHullPoints,
   sampleLocalHullPoints,
 } from './debrisGrounding';
+import {
+  REPLAY_ANCHOR_OFFSET,
+  REPLAY_ANCHOR_STRIDE,
+  REPLAY_DAMAGE_OFFSET,
+  REPLAY_DEBRIS_OFFSET,
+  REPLAY_DEBRIS_STRIDE,
+  REPLAY_DETACHED_OFFSET,
+  REPLAY_DETACHED_STRIDE,
+  REPLAY_MAX_ANCHORS,
+  REPLAY_MAX_DEBRIS,
+  REPLAY_MAX_DETACHED,
+} from './replayBuffer';
+
+/** Detached panel groups in replay visual-channel code order. */
+export const REPLAY_DETACHED_GROUPS: BreakGroupId[] = [
+  'bumper_F', 'bumper_R', 'grille_F', 'hood_hinge', 'fender_L', 'fender_R',
+  'door_L_hinge', 'door_R_hinge', 'door_RL_hinge', 'door_RR_hinge',
+  'trunk_hinge', 'headlight_L', 'headlight_R', 'mirror_L', 'mirror_R',
+];
 
 function fillCarHullObb(physics: SoftBodyCarPhysics, out: CarHullObb): void {
   const p = physics.livePose;
@@ -138,6 +157,7 @@ interface DeformableMeshRecord {
   detachedLocalCarPos: Float32Array | null; // Crumpled vertices centered at detached centroid!
   detachedVersion: number;
   wasDetached: boolean;
+  replayAttached: boolean;
   parentOffsetX: number;
   parentOffsetY: number;
   parentOffsetZ: number;
@@ -231,6 +251,14 @@ export class CarMeshDeformer {
   private impactFrameCounter = 0;
   private hasVertexDeformed = false;
   private settledFinalized = false;
+  // Replay visual override: recorded damage state replaces live fields
+  // (node damage/bend/abrasion, glass, hinges, chassis split, fire) and
+  // recorded detached-panel poses replace live detached states, so the
+  // approach replays intact instead of already deformed with parts on
+  // the ground. Null outside replay.
+  private replayVisual: Float32Array | null = null;
+  private replayNodeState: Float32Array | null = null;
+  private readonly replayDetachedPresent = new Set<BreakGroupId>();
   private totalSkinnedVertices = 0;
   private lastUpdateMs = 0;
   private totalUpdateMs = 0;
@@ -440,6 +468,7 @@ export class CarMeshDeformer {
         detachedLocalCarPos: null,
         detachedVersion: -1,
         wasDetached: false,
+        replayAttached: false,
         parentOffsetX,
         parentOffsetY,
         parentOffsetZ,
@@ -946,11 +975,22 @@ export class CarMeshDeformer {
     this.settledFinalized = isSettled && !force;
 
     physics.fillNodeStateBuffers(this.nodeDisp, this.nodeDmg, this.nodeBend, this.nodeAbrasion);
+    if (this.replayNodeState) {
+      const ns = this.replayNodeState;
+      const n = Math.min(this.nodeDmg.length, Math.floor(ns.length / 3));
+      for (let i = 0; i < n; i++) {
+        this.nodeDmg[i] = ns[i * 3];
+        this.nodeBend[i] = ns[i * 3 + 1];
+        this.nodeAbrasion[i] = ns[i * 3 + 2];
+      }
+    }
+    const rv = this.replayVisual;
+    const rd = rv ? REPLAY_DAMAGE_OFFSET : -1;
 
     // ULTRA-FAST GPU SKINNING PATH (~0.15 ms CPU/frame for 100% of car / 383k+ vertices!)
     if (this.gpuSkin) {
-      const fireIntensity = physics.engineFireIntensity;
-      const smokeIntensity = physics.engineSmokeIntensity;
+      const fireIntensity = rv ? rv[rd + 3] : physics.engineFireIntensity;
+      const smokeIntensity = rv ? rv[rd + 4] : physics.engineSmokeIntensity;
       const globalSootActive = fireIntensity > 0.05 || smokeIntensity > 0.45;
       const sootBase = globalSootActive
         ? fireIntensity * 0.95 + Math.max(0, smokeIntensity - 0.45) * 0.35
@@ -968,46 +1008,63 @@ export class CarMeshDeformer {
         clampToFrontWall ? GRID_MAP_SPEC.wallFrontZ + 0.012 : 1e6
       );
       const cs = physics.chassisSplit;
-      this.gpuSkin.setChassisSplit(
-        cs.active,
-        cs.splitZRest,
-        cs.rearOffsetX,
-        cs.rearOffsetY,
-        cs.rearOffsetZ,
-        cs.rearPitch,
-        cs.rearYaw,
-        cs.rearRoll
-      );
+      if (rv) {
+        this.gpuSkin.setChassisSplit(
+          rv[rd + 15] > 0.5, rv[rd + 16], rv[rd + 17], rv[rd + 18], rv[rd + 19],
+          rv[rd + 20], rv[rd + 21], rv[rd + 22]
+        );
+      } else {
+        this.gpuSkin.setChassisSplit(
+          cs.active, cs.splitZRest, cs.rearOffsetX, cs.rearOffsetY, cs.rearOffsetZ,
+          cs.rearPitch, cs.rearYaw, cs.rearRoll
+        );
+      }
       this.gpuSkin.uploadNodeState(
         this.nodeDisp,
         this.nodeDmg,
         this.nodeBend,
         this.nodeAbrasion,
         physics.livePose,
-        physics.getHingedPanelAngle('hood'),
-        physics.getHingedPanelAngle('doorL'),
-        physics.getHingedPanelAngle('doorR'),
-        physics.getHingedPanelAngle('trunk'),
+        rv ? rv[rd + 11] : physics.getHingedPanelAngle('hood'),
+        rv ? rv[rd + 12] : physics.getHingedPanelAngle('doorL'),
+        rv ? rv[rd + 13] : physics.getHingedPanelAngle('doorR'),
+        rv ? rv[rd + 14] : physics.getHingedPanelAngle('trunk'),
         fireIntensity,
         sootBase
       );
       this.gpuSkin.setActive(true);
 
       // Update shattered glass visibility flags in O(meshes)
-      const hideWindshield =
-        physics.glassBroken.windshield &&
-        (physics.maxRollDeg > 95 || physics.targetSpeedKmh >= 125);
+      const glassMask = rv ? rv[rd + 10] : -1;
+      const glassDoorL = rv ? (glassMask & 2) !== 0 : physics.glassBroken.doorGlassL;
+      const glassDoorR = rv ? (glassMask & 4) !== 0 : physics.glassBroken.doorGlassR;
+      const glassRear = rv ? (glassMask & 8) !== 0 : physics.glassBroken.rearGlass;
+      const hideWindshield = rv
+        ? (glassMask & 1) !== 0 && (physics.maxRollDeg > 95 || physics.targetSpeedKmh >= 125)
+        : physics.glassBroken.windshield &&
+          (physics.maxRollDeg > 95 || physics.targetSpeedKmh >= 125);
       for (let r = 0; r < this.records.length; r++) {
         const rec = this.records[r];
         const pCode = rec.panelCode;
-        if (pCode === PANEL_DOOR_GLASS_L && (physics.glassBroken.doorGlassL || this.detachedStates.has('door_L_hinge'))) {
+        const doorDetachedL = rv
+          ? this.replayDetachedPresent.has('door_L_hinge')
+          : this.detachedStates.has('door_L_hinge');
+        const doorDetachedR = rv
+          ? this.replayDetachedPresent.has('door_R_hinge')
+          : this.detachedStates.has('door_R_hinge');
+        if (pCode === PANEL_DOOR_GLASS_L && (glassDoorL || doorDetachedL)) {
           rec.mesh.visible = false;
-        } else if (pCode === PANEL_DOOR_GLASS_R && (physics.glassBroken.doorGlassR || this.detachedStates.has('door_R_hinge'))) {
+        } else if (pCode === PANEL_DOOR_GLASS_R && (glassDoorR || doorDetachedR)) {
           rec.mesh.visible = false;
-        } else if (pCode === PANEL_REAR_GLASS && physics.glassBroken.rearGlass) {
+        } else if (pCode === PANEL_REAR_GLASS && glassRear) {
           rec.mesh.visible = false;
         } else if (pCode === PANEL_WINDSHIELD && hideWindshield) {
           rec.mesh.visible = false;
+        } else if (
+          pCode === PANEL_DOOR_GLASS_L || pCode === PANEL_DOOR_GLASS_R ||
+          pCode === PANEL_REAR_GLASS || pCode === PANEL_WINDSHIELD
+        ) {
+          rec.mesh.visible = true;
         }
       }
 
@@ -1028,23 +1085,23 @@ export class CarMeshDeformer {
     const pux = pose.ux, puy = pose.uy, puz = pose.uz;
     const pfx = pose.fx, pfy = pose.fy, pfz = pose.fz;
 
-    const hoodAngle = physics.getHingedPanelAngle('hood');
+    const hoodAngle = rv ? rv[rd + 11] : physics.getHingedPanelAngle('hood');
     const sinHood = Math.sin(hoodAngle);
     const oneMinusCosHood = 1 - Math.cos(hoodAngle);
 
-    const doorPopL = physics.getHingedPanelAngle('doorL');
-    const doorPopR = physics.getHingedPanelAngle('doorR');
+    const doorPopL = rv ? rv[rd + 12] : physics.getHingedPanelAngle('doorL');
+    const doorPopR = rv ? rv[rd + 13] : physics.getHingedPanelAngle('doorR');
     const sinDoorL = Math.sin(doorPopL);
     const oneMinusCosDoorL = 1 - Math.cos(doorPopL);
     const sinDoorR = Math.sin(doorPopR);
     const oneMinusCosDoorR = 1 - Math.cos(doorPopR);
 
-    const trunkAngle = physics.getHingedPanelAngle('trunk');
+    const trunkAngle = rv ? rv[rd + 14] : physics.getHingedPanelAngle('trunk');
     const sinTrunk = Math.sin(trunkAngle);
     const oneMinusCosTrunk = 1 - Math.cos(trunkAngle);
 
-    const fireIntensity = physics.engineFireIntensity;
-    const smokeIntensity = physics.engineSmokeIntensity;
+    const fireIntensity = rv ? rv[rd + 3] : physics.engineFireIntensity;
+    const smokeIntensity = rv ? rv[rd + 4] : physics.engineSmokeIntensity;
     const globalSootActive = fireIntensity > 0.05 || smokeIntensity > 0.45;
     const sootBase = globalSootActive
       ? fireIntensity * 0.95 + Math.max(0, smokeIntensity - 0.45) * 0.35
@@ -1077,29 +1134,47 @@ export class CarMeshDeformer {
       const pCode = rec.panelCode;
 
       // Hide shattered glass panes immediately once their shard explosion fires!
-      if (pCode === PANEL_DOOR_GLASS_L && (physics.glassBroken.doorGlassL || this.detachedStates.has('door_L_hinge'))) {
+      const glassMaskCpu = rv ? rv[rd + 10] : -1;
+      const gDoorL = rv ? (glassMaskCpu & 2) !== 0 : physics.glassBroken.doorGlassL;
+      const gDoorR = rv ? (glassMaskCpu & 4) !== 0 : physics.glassBroken.doorGlassR;
+      const gRear = rv ? (glassMaskCpu & 8) !== 0 : physics.glassBroken.rearGlass;
+      const gShield = rv ? (glassMaskCpu & 1) !== 0 : physics.glassBroken.windshield;
+      const dDoorL = rv ? this.replayDetachedPresent.has('door_L_hinge') : this.detachedStates.has('door_L_hinge');
+      const dDoorR = rv ? this.replayDetachedPresent.has('door_R_hinge') : this.detachedStates.has('door_R_hinge');
+      if (pCode === PANEL_DOOR_GLASS_L && (gDoorL || dDoorL)) {
         rec.mesh.visible = false;
         continue;
       }
-      if (pCode === PANEL_DOOR_GLASS_R && (physics.glassBroken.doorGlassR || this.detachedStates.has('door_R_hinge'))) {
+      if (pCode === PANEL_DOOR_GLASS_R && (gDoorR || dDoorR)) {
         rec.mesh.visible = false;
         continue;
       }
-      if (panel === 'rearGlass' && physics.glassBroken.rearGlass) {
+      if (panel === 'rearGlass' && gRear) {
         rec.mesh.visible = false;
         continue;
       }
       if (
         panel === 'windshield' &&
-        physics.glassBroken.windshield &&
+        gShield &&
         (physics.maxRollDeg > 95 || physics.targetSpeedKmh >= 125)
       ) {
         rec.mesh.visible = false;
         continue;
       }
+      if (
+        pCode === PANEL_DOOR_GLASS_L || pCode === PANEL_DOOR_GLASS_R ||
+        pCode === PANEL_REAR_GLASS || pCode === PANEL_WINDSHIELD
+      ) {
+        rec.mesh.visible = true;
+      }
 
       // If this part snapped off via a BeamNG breakGroup, render its live detached 3D rigid body (version-cached!)
-      if (rec.breakGroup && rec.detachedLocalCarPos) {
+      // During replay, a part not yet detached at the recorded time skins
+      // normally on the body (approach stays complete); a detached one was
+      // already posed by applyReplayVisual.
+      if (rv && rec.breakGroup) {
+        if (this.replayDetachedPresent.has(rec.breakGroup)) continue;
+      } else if (rec.breakGroup && rec.detachedLocalCarPos) {
         const st = this.detachedStates.get(rec.breakGroup);
         if (st) {
           if (rec.detachedVersion !== st.version) {
@@ -1516,6 +1591,111 @@ export class CarMeshDeformer {
     };
   }
 
+
+  /** Record live detached-panel poses into the replay visual channel. */
+  public captureReplayDetached(out: Float32Array): void {
+    for (let d = 0; d < REPLAY_MAX_DETACHED; d++) {
+      const o = REPLAY_DETACHED_OFFSET + d * REPLAY_DETACHED_STRIDE;
+      out[o + 7] = 0;
+    }
+    let slot = 0;
+    for (const [group, st] of this.detachedStates.entries()) {
+      if (slot >= REPLAY_MAX_DETACHED) break;
+      const code = REPLAY_DETACHED_GROUPS.indexOf(group);
+      if (code < 0) continue;
+      const o = REPLAY_DETACHED_OFFSET + slot++ * REPLAY_DETACHED_STRIDE;
+      out[o] = code;
+      out[o + 1] = st.cx; out[o + 2] = st.cy; out[o + 3] = st.cz;
+      out[o + 4] = st.rx; out[o + 5] = st.ry; out[o + 6] = st.rz;
+      out[o + 7] = 1;
+    }
+  }
+
+  /**
+   * Apply one recorded visual frame: damage override for update(), plus
+   * detached panels re-attached (before their recorded detachment) or
+   * posed at their recorded rigid-body transform (after it).
+   */
+  public applyReplayVisual(visual: Float32Array, nodeState: Float32Array): void {
+    this.replayVisual = visual;
+    this.replayNodeState = nodeState;
+    this.replayDetachedPresent.clear();
+    const poses = new Map<BreakGroupId, number>();
+    for (let d = 0; d < REPLAY_MAX_DETACHED; d++) {
+      const o = REPLAY_DETACHED_OFFSET + d * REPLAY_DETACHED_STRIDE;
+      if (visual[o + 7] < 0.5) continue;
+      const group = REPLAY_DETACHED_GROUPS[Math.round(visual[o])];
+      if (!group) continue;
+      this.replayDetachedPresent.add(group);
+      poses.set(group, o);
+    }
+    for (const rec of this.records) {
+      if (!rec.breakGroup || !this.detachedStates.has(rec.breakGroup)) continue;
+      const o = poses.get(rec.breakGroup);
+      if (o === undefined) {
+        // Not yet detached at this recorded time: back on the body.
+        if (!rec.replayAttached) {
+          rec.replayAttached = true;
+          rec.mesh.visible = true;
+          rec.mesh.position.copy(rec.restMeshPos);
+          rec.mesh.quaternion.copy(rec.restMeshQuat);
+          rec.mesh.scale.copy(rec.restMeshScale);
+          if (this.gpuSkin) {
+            this.gpuSkin.setPanelDetached(rec.panelCode, false);
+            (rec.posAttr.array as Float32Array).set(rec.restLocalPos);
+            rec.posAttr.needsUpdate = true;
+          }
+          rec.detachedVersion = -1;
+        }
+      } else {
+        if (rec.replayAttached) {
+          rec.replayAttached = false;
+          if (this.gpuSkin && rec.detachedLocalCarPos) {
+            this.gpuSkin.setPanelDetached(rec.panelCode, true);
+            (rec.posAttr.array as Float32Array).set(rec.detachedLocalCarPos);
+            rec.posAttr.needsUpdate = true;
+          }
+          rec.detachedVersion = -1;
+        }
+        rec.mesh.visible = true;
+        const st = this.detachedStates.get(rec.breakGroup)!;
+        // Pose via a scratch state copy so live detached physics is untouched.
+        const scratch: DetachedPartState = {
+          ...st,
+          version: st.version + 1000000 + Math.round(visual[o + 1] * 1000) + Math.round(visual[o + 3] * 1000),
+          cx: visual[o + 1], cy: visual[o + 2], cz: visual[o + 3],
+          rx: visual[o + 4], ry: visual[o + 5], rz: visual[o + 6],
+        };
+        rec.detachedVersion = -1;
+        this.applyDetachedRecordTransform(rec, scratch);
+      }
+    }
+  }
+
+  /** Exit replay: drop the override and restore live detached panels. */
+  public clearReplayVisual(): void {
+    this.replayVisual = null;
+    this.replayNodeState = null;
+    this.replayDetachedPresent.clear();
+    for (const rec of this.records) {
+      if (!rec.breakGroup) continue;
+      const st = this.detachedStates.get(rec.breakGroup);
+      if (rec.replayAttached) {
+        rec.replayAttached = false;
+        if (this.gpuSkin && rec.detachedLocalCarPos) {
+          this.gpuSkin.setPanelDetached(rec.panelCode, true);
+          (rec.posAttr.array as Float32Array).set(rec.detachedLocalCarPos);
+          rec.posAttr.needsUpdate = true;
+        }
+      }
+      if (st) {
+        rec.mesh.visible = true;
+        rec.detachedVersion = -1;
+        this.applyDetachedRecordTransform(rec, st);
+      }
+    }
+  }
+
   public getDetachedCount(): number {
     return this.detachedStates.size;
   }
@@ -1856,6 +2036,37 @@ export class RigidAnchorSystem {
       out.push(a.group.position.y + minLocalY);
     }
     return out;
+  }
+
+
+  /** Record anchor group transforms (attached pose or detached tumble). */
+  public captureReplayAnchors(out: Float32Array): void {
+    for (let a = 0; a < REPLAY_MAX_ANCHORS; a++) {
+      const o = REPLAY_ANCHOR_OFFSET + a * REPLAY_ANCHOR_STRIDE;
+      const rec = this.anchors[a];
+      if (!rec) { out[o + 7] = 0; continue; }
+      out[o] = rec.group.position.x;
+      out[o + 1] = rec.group.position.y;
+      out[o + 2] = rec.group.position.z;
+      out[o + 3] = rec.group.rotation.x;
+      out[o + 4] = rec.group.rotation.y;
+      out[o + 5] = rec.group.rotation.z;
+      out[o + 6] = rec.detached ? 1 : 0;
+      out[o + 7] = 1;
+    }
+  }
+
+  /** Pose anchors from a recorded frame (no live integration). */
+  public applyReplayAnchors(visual: Float32Array): void {
+    for (let a = 0; a < Math.min(REPLAY_MAX_ANCHORS, this.anchors.length); a++) {
+      const o = REPLAY_ANCHOR_OFFSET + a * REPLAY_ANCHOR_STRIDE;
+      if (visual[o + 7] < 0.5) continue;
+      const rec = this.anchors[a];
+      rec.group.visible = true;
+      rec.group.position.set(visual[o], visual[o + 1], visual[o + 2]);
+      rec.group.rotation.order = 'YXZ';
+      rec.group.rotation.set(visual[o + 3], visual[o + 4], visual[o + 5]);
+    }
   }
 
   public reset(): void {
@@ -3496,6 +3707,87 @@ export class CrashEffectsSystem {
       mesh.instanceMatrix.needsUpdate = true;
     }
     return anyActive;
+  }
+
+
+  /** Instanced debris pools recorded by replay (sparks/steam/smoke excluded). */
+  private replayDebrisPools(): Array<{ pieces: DebrisPiece[]; mesh: THREE.InstancedMesh }> {
+    return [
+      { pieces: this.debrisPieces, mesh: this.debrisMesh },
+      { pieces: this.trimPieces, mesh: this.trimMesh },
+      { pieces: this.metalChunks, mesh: this.metalChunkMesh },
+      { pieces: this.lensShards, mesh: this.lensMesh },
+      { pieces: this.glassShards, mesh: this.glassMesh },
+    ];
+  }
+
+  /** Record active debris transforms (capped) into the replay visual channel. */
+  public captureReplayDebris(out: Float32Array): void {
+    for (let d = 0; d < REPLAY_MAX_DEBRIS; d++) {
+      out[REPLAY_DEBRIS_OFFSET + d * REPLAY_DEBRIS_STRIDE] = -1;
+    }
+    let slot = 0;
+    const pools = this.replayDebrisPools();
+    for (let pool = 0; pool < pools.length && slot < REPLAY_MAX_DEBRIS; pool++) {
+      const pieces = pools[pool].pieces;
+      for (let i = 0; i < pieces.length && slot < REPLAY_MAX_DEBRIS; i++) {
+        const pc = pieces[i];
+        if (!pc.active) continue;
+        const o = REPLAY_DEBRIS_OFFSET + slot++ * REPLAY_DEBRIS_STRIDE;
+        out[o] = pool; out[o + 1] = i;
+        out[o + 2] = pc.x; out[o + 3] = pc.y; out[o + 4] = pc.z;
+        out[o + 5] = pc.rx; out[o + 6] = pc.ry; out[o + 7] = pc.rz;
+        out[o + 8] = pc.sx; out[o + 9] = pc.sy; out[o + 10] = pc.sz;
+      }
+    }
+  }
+
+  /**
+   * Pose debris from a recorded frame: everything hidden first, then the
+   * recorded pieces shown — clean ground during the approach, pieces
+   * appear and fall from their detachment moment.
+   */
+  public applyReplayDebris(visual: Float32Array): void {
+    const pools = this.replayDebrisPools();
+    for (const { pieces, mesh } of pools) {
+      for (let i = 0; i < pieces.length; i++) mesh.setMatrixAt(i, _HIDDEN_MATRIX);
+      mesh.visible = false;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+    for (let d = 0; d < REPLAY_MAX_DEBRIS; d++) {
+      const o = REPLAY_DEBRIS_OFFSET + d * REPLAY_DEBRIS_STRIDE;
+      const pool = Math.round(visual[o]);
+      if (pool < 0 || pool >= pools.length) continue;
+      const index = Math.round(visual[o + 1]);
+      const { pieces, mesh } = pools[pool];
+      if (index < 0 || index >= pieces.length) continue;
+      this.dummy.position.set(visual[o + 2], visual[o + 3], visual[o + 4]);
+      this.dummy.rotation.order = 'YXZ';
+      this.dummy.rotation.set(visual[o + 5], visual[o + 6], visual[o + 7]);
+      this.dummy.scale.set(visual[o + 8], visual[o + 9], visual[o + 10]);
+      this.dummy.updateMatrix();
+      mesh.setMatrixAt(index, this.dummy.matrix);
+      mesh.visible = true;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  /** Full live debris instance snapshot for exact restore after replay. */
+  public snapshotReplayDebris(): { matrices: Float32Array[]; visible: boolean[] } {
+    const pools = this.replayDebrisPools();
+    return {
+      matrices: pools.map(({ mesh }) => new Float32Array(mesh.instanceMatrix.array as Float32Array)),
+      visible: pools.map(({ mesh }) => mesh.visible),
+    };
+  }
+
+  public restoreReplayDebris(snap: { matrices: Float32Array[]; visible: boolean[] }): void {
+    const pools = this.replayDebrisPools();
+    for (let i = 0; i < pools.length; i++) {
+      (pools[i].mesh.instanceMatrix.array as Float32Array).set(snap.matrices[i]);
+      pools[i].mesh.instanceMatrix.needsUpdate = true;
+      pools[i].mesh.visible = snap.visible[i];
+    }
   }
 
   public step(dt: number, physics: SoftBodyCarPhysics, cachedTelemetry?: CrashTelemetry): boolean {
