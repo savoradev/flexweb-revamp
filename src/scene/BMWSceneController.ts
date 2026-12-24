@@ -43,6 +43,10 @@ import {
 } from './atmosphereTransition';
 import { StradaGradePipeline } from './stradaGrade';
 import {
+  msaaSamplesForQuality,
+  nextAdaptivePixelRatio,
+} from './adaptiveResolution';
+import {
   computeChaseCameraRig,
   computeHighSpeedRoadShake,
   computeOnboardSpeedFov,
@@ -3654,7 +3658,9 @@ export class BMWSceneController {
       this.studio.setShadowQuality(true, 1024);
     } else if (q === 'ultra') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      this.studio.setShadowQuality(true, 2048);
+      // 1536 over the ~15 m shadow frustum is ~1 cm/texel; 2048 cost
+      // 78% more shadow pixels for no visible gain at 150% resolution.
+      this.studio.setShadowQuality(true, 1536);
     } else if (q === 'high') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 1536);
@@ -3733,15 +3739,11 @@ export class BMWSceneController {
         !this.isSoftwareGl && q !== 'low' && q !== 'medium'
       );
       // The composer bypasses the canvas' native AA: give its render
-      // targets MSAA per tier ('low' renders direct and keeps native AA).
+      // targets MSAA per tier ('low' renders direct and keeps native
+      // AA), capped at high pixel ratios where supersampling already
+      // antialiases (150% + MSAA 2 reads like 100% + MSAA 8, far cheaper).
       this.gradePipeline.setSamples(
-        this.isSoftwareGl
-          ? 0
-          : q === 'medium'
-            ? 2
-            : q === 'ultra'
-              ? 8
-              : 4
+        msaaSamplesForQuality(q, this.currentPixelRatio, this.isSoftwareGl)
       );
       this.gradePipeline.setPixelRatio(this.currentPixelRatio);
       this.gradePipeline.setSize(
@@ -4390,37 +4392,34 @@ export class BMWSceneController {
         this.emaFrameMs = this.emaFrameMs * 0.85 + rawFrameMs * 0.15;
       }
 
-      // Fast adaptive resolution scaling: only active when Resolution = Auto & Graphics = Auto
-      if (
+      // Adaptive resolution: Auto/Auto as before, plus manual scales
+      // >= 125% (Hugo: 150% without lag). Honest dynamic resolution —
+      // the selected scale is the target and is rendered truly while
+      // the GPU keeps up; under sustained load it steps down by 0.125
+      // to a floor (150% -> 125%) and climbs back when frames recover.
+      // Physics timestep/substeps are never touched by this.
+      const manualScale =
+        this.resolutionScale === 'auto' ? 0 : parseFloat(this.resolutionScale);
+      const adaptiveActive =
         !this.isSoftwareGl &&
-        this.resolutionScale === 'auto' &&
-        this.graphicsQuality === 'auto' &&
         rawFrameMs > 2 &&
-        rawFrameMs < 120
-      ) {
-        if (now - this.lastDprAdjustMs > 400) {
-          let nextDpr = this.currentPixelRatio;
-          if (this.emaFrameMs > 19.5 && this.currentPixelRatio > 0.65) {
-            nextDpr =
-              this.currentPixelRatio > 0.92
-                ? 0.85
-                : this.currentPixelRatio > 0.78
-                  ? 0.75
-                  : 0.65;
-          } else if (this.emaFrameMs < 13.0 && this.currentPixelRatio < this.maxPixelRatio) {
-            nextDpr =
-              this.currentPixelRatio < 0.72
-                ? 0.75
-                : this.currentPixelRatio < 0.82
-                  ? 0.85
-                  : this.maxPixelRatio;
-          }
-          if (nextDpr !== this.currentPixelRatio) {
-            this.currentPixelRatio = nextDpr;
-            this.renderer.setPixelRatio(nextDpr);
-            this.gradePipeline?.setPixelRatio(nextDpr);
-            this.lastDprAdjustMs = now;
-          }
+        rawFrameMs < 120 &&
+        ((this.resolutionScale === 'auto' && this.graphicsQuality === 'auto') ||
+          manualScale >= 1.25);
+      if (adaptiveActive && now - this.lastDprAdjustMs > 500) {
+        const floor =
+          manualScale >= 1.25 ? Math.max(1.0, manualScale - 0.25) : 0.65;
+        const nextDpr = nextAdaptivePixelRatio(
+          this.currentPixelRatio,
+          this.maxPixelRatio,
+          floor,
+          this.emaFrameMs
+        );
+        if (nextDpr !== this.currentPixelRatio) {
+          this.currentPixelRatio = nextDpr;
+          this.renderer.setPixelRatio(nextDpr);
+          this.gradePipeline?.setPixelRatio(nextDpr);
+          this.lastDprAdjustMs = now;
         }
       }
 

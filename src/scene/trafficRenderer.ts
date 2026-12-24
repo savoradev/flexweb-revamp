@@ -346,6 +346,19 @@ function loadTrafficPrototype(modelId: CarModelId): Promise<TrafficModelPrototyp
             const topName = child.name;
             child.traverse((obj) => {
               if (!(obj instanceof THREE.Mesh)) return;
+              // Debadged traffic too: logo/badge/lettering sub-meshes
+              // (head-node skips alone left wheel/steering/trunk logos).
+              const objMatName =
+                (obj.material as THREE.Material | undefined)?.name ?? '';
+              if (
+                !/^ARm4_interior_.*badge/i.test(obj.name) &&
+                (/badge|logo|lettering/i.test(obj.name) ||
+                  /badge|logo/i.test(objMatName) ||
+                  obj.name === 'M4_2024_grille_F_competi_M4_2024_silver_0' ||
+                  obj.name === 'ARm4_steer_carbon_ARm4_common_chrome_0')
+              ) {
+                obj.visible = false;
+              }
               tmpBox.setFromObject(obj);
               tmpBox.getCenter(centerTmp);
               const tag = classifyTrafficMaterialTag(obj, topName, variant, centerTmp.x);

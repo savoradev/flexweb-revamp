@@ -2450,15 +2450,18 @@ export function buildAutomotiveStudio(
   // ±58,±76,±94,±112,±130,±148; lamps at the midpoints ±11,±31,...),
   // staggered along z=-20..100, so no pole sits in a crash trajectory.
   // No colliders: thin poles outside every lane, nothing to clip into.
-  // 4 instanced draw calls (poles/heads/halos/ground pools) + 3 recycled
+  // 4 instanced draw calls (poles/heads/halos/ground pools) + 2 recycled
   // PointLights on the lamps nearest the car, always present at intensity
   // 0 by day so NUM_POINT_LIGHTS never changes (zero recompile).
   const lampPositions: Array<{ x: number; z: number }> = [];
-  const lampColumns = [11, 31, 49, 67, 85, 103, 121, 139];
+  // Hugo 2026-12-24: 72 lamps was too many. Every other buffer column
+  // and 40 m spacing instead of 30 m -> 28 lamps, still covering spawn,
+  // crash lanes and suspension lanes, night stays readable.
+  const lampColumns = [11, 49, 85, 121];
   for (let ci = 0; ci < lampColumns.length; ci++) {
-    const zStart = ci % 2 === 0 ? -20 : -5;
+    const zStart = ci % 2 === 0 ? -20 : 0;
     for (const side of [-1, 1] as const) {
-      for (let z = zStart; z <= 100; z += 30) {
+      for (let z = zStart; z <= 100; z += 40) {
         let x = side * lampColumns[ci];
         // Keep poles off the suspension lanes (logs/whoops/twist share
         // buffer columns): shift to just outside the lane edge.
@@ -2550,7 +2553,9 @@ export function buildAutomotiveStudio(
   lampHaloInst.visible = false;
   lampPoolInst.visible = false;
   const lampPointLights: THREE.PointLight[] = [];
-  for (let i = 0; i < 3; i++) {
+  // 2 recycled point lights (was 3): forward-renderer point lights tax
+  // every fragment; pools/halos carry the rest of the night look.
+  for (let i = 0; i < 2; i++) {
     const pl = new THREE.PointLight('#ffb45c', 0, 38, 1.6);
     pl.position.set(i % 2 === 0 ? 11 : -11, 5.6, 10 + i * 30);
     scene.add(pl);
@@ -2922,21 +2927,19 @@ export function buildAutomotiveStudio(
         keyLight.target.updateMatrixWorld();
       }
       skyDome.position.set(x, 0, z);
-      // Recycle the 3 lamp PointLights onto the lamps nearest the car.
+      // Recycle the 2 lamp PointLights onto the lamps nearest the car.
       if (lampLevel > 0.001) {
-        let b0 = 0, b1 = 0, b2 = 0;
-        let d0 = Infinity, d1 = Infinity, d2 = Infinity;
+        let b0 = 0, b1 = 0;
+        let d0 = Infinity, d1 = Infinity;
         for (let i = 0; i < lampPositions.length; i++) {
           const dx = lampPositions[i].x - x;
           const dz = lampPositions[i].z - z;
           const dist = dx * dx + dz * dz;
-          if (dist < d0) { d2 = d1; b2 = b1; d1 = d0; b1 = b0; d0 = dist; b0 = i; }
-          else if (dist < d1) { d2 = d1; b2 = b1; d1 = dist; b1 = i; }
-          else if (dist < d2) { d2 = dist; b2 = i; }
+          if (dist < d0) { d1 = d0; b1 = b0; d0 = dist; b0 = i; }
+          else if (dist < d1) { d1 = dist; b1 = i; }
         }
         lampPointLights[0].position.set(lampPositions[b0].x, 5.6, lampPositions[b0].z);
         lampPointLights[1].position.set(lampPositions[b1].x, 5.6, lampPositions[b1].z);
-        lampPointLights[2].position.set(lampPositions[b2].x, 5.6, lampPositions[b2].z);
       }
     },
     updateCarWheelShadows(wheels, scaleX = 1.0, scaleZ = 1.0) {

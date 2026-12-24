@@ -373,6 +373,10 @@ const SKIP_PATTERNS_G82: RegExp[] = [
   /^M4_2024_v8_/,
   /^M4_2024_unused/,
   /^M4_2024_needle_speedo/,
+  // Leftover model gauges in front of the live dash screen (double
+  // screen / hidden speedometer, Hugo 2026-12-24).
+  /^M4_2024_dash_tach/,
+  /^M4_2024_gearUI/,
 ];
 
 const SKIP_PATTERNS_F82: RegExp[] = [
@@ -387,9 +391,19 @@ const SKIP_PATTERNS_F82: RegExp[] = [
   /^ARm4_fender_trim_R$/,
   /^ARm4_header_i6$/,
   /^ARm4_gts_pad$/,
+  // Debadged (Hugo 2026-12-24): nose/trunk logo nodes incl. their black
+  // backing plates, rear badge, model gauge needles behind the live
+  // cluster plane.
+  /^ARm4_F_logo_M$/,
+  /^ARm4_R_logo_M$/,
+  /^ARm4_m4_badge_black$/,
+  /^ARm4_needle_/,
 ];
 
-const SKIP_PATTERNS_X7: RegExp[] = [];
+const SKIP_PATTERNS_X7: RegExp[] = [
+  // Debadged: rear lettering + M stripes node (all 4 children).
+  /^inmx7m60i_lettering$/,
+];
 
 function shouldSkipNode(name: string, variant: GltfCarVariant): boolean {
   const list =
@@ -397,8 +411,22 @@ function shouldSkipNode(name: string, variant: GltfCarVariant): boolean {
   return list.some((rx) => rx.test(name));
 }
 
+/**
+ * Debadging (Hugo 2026-12-24: "enleve le logo des voitures"). Every
+ * badge/logo/lettering sub-mesh is hidden at load (visible=false before
+ * the deformable bake, so it leaves skinning/shadows/detachables too).
+ * Audited per model: badges sit on separate panels, so hiding leaves
+ * no hole; the two backing pieces that would ghost are named exactly.
+ * F82 sparse interior geometry whose name merely contains "badge" is
+ * NOT a logo and is excluded (re-materialised as interior trim).
+ */
 function isBadgeMesh(mesh: THREE.Mesh, variant: GltfCarVariant): boolean {
   const matName = (mesh.material as THREE.Material | undefined)?.name ?? '';
+  if (variant === 'f82' && /^ARm4_interior_.*badge/i.test(mesh.name)) {
+    return false;
+  }
+  if (mesh.name === 'M4_2024_grille_F_competi_M4_2024_silver_0') return true;
+  if (mesh.name === 'ARm4_steer_carbon_ARm4_common_chrome_0') return true;
   if (variant === 'g82') {
     return /badge/i.test(mesh.name) || /badge/i.test(matName);
   }
@@ -765,8 +793,10 @@ function upgradeGltfMaterial(
       return;
     }
     if (matName === 'etkc_screen' || /etkc_screen/i.test(mesh.name)) {
-      mesh.material = dashboardMat;
-      dashboardMeshes.add(mesh);
+      // One live screen only (Hugo: two interior screens, one hiding
+      // the speedometer): the centre infotainment stays dark trim; the
+      // live cluster is the plane added behind the steering wheel.
+      mesh.material = materials.glossBlackTrim;
       return;
     }
     // 1. Forged bi-color wheels & sculpted Michelin tires (NEVER bind wheel ARm4_main to body paint!)
@@ -903,11 +933,14 @@ function upgradeGltfMaterial(
       mesh.material = materials.mirrorGlass;
       return;
     }
-    if (
-      matName === 'inmx7m60i_dashscreen' ||
-      matName === 'inmx7m60i_navscreen' ||
-      /dashscreen|navscreen/i.test(mesh.name)
-    ) {
+    if (matName === 'inmx7m60i_navscreen' || /navscreen/i.test(mesh.name)) {
+      // The nav screen sits entirely inside the dash screen's footprint
+      // at the same depth: both showing the full cluster z-fought and
+      // hid the speedometer. Hide it; the dash screen covers the area.
+      mesh.visible = false;
+      return;
+    }
+    if (matName === 'inmx7m60i_dashscreen' || /dashscreen/i.test(mesh.name)) {
       mesh.material = dashboardMat;
       dashboardMeshes.add(mesh);
       return;
@@ -1648,27 +1681,28 @@ export async function loadAdaptedGltfBMW(
         o.frustumCulled = false;
         ownedGeometries.push(o.geometry);
         if (isBadgeMesh(o, variant)) {
-          const origStd = o.material as THREE.MeshStandardMaterial | undefined;
+          // Debadged: hide before the deformable bake collects visible
+          // meshes, so logos leave rendering, shadows, skinning and
+          // detachable groups in one move. No transparent material, no
+          // ghost outline (backing plates are in the predicate).
+          o.visible = false;
+          o.castShadow = false;
+          o.receiveShadow = false;
+          return;
+        }
+        if (variant === 'f82' && /^ARm4_interior_.*badge/i.test(o.name)) {
+          // Sparse interior geometry, not a logo: plain trim, not chrome.
+          o.material = materials.interiorTrim;
           o.castShadow = false;
           o.receiveShadow = true;
-          if (origStd && origStd.isMeshStandardMaterial && origStd.map) {
-            origStd.map.colorSpace = THREE.SRGBColorSpace;
-            origStd.map.anisotropy = maxAniso;
-            ownedTextures.push(origStd.map);
-            origStd.color.set('#ffffff');
-            origStd.roughness = 0.14;
-            origStd.metalness = 0.24;
-            origStd.envMapIntensity = 1.4;
-            ownedMaterials.push(origStd);
-          } else if (/common_black/i.test(origMatName)) {
-            o.material = materials.glossBlackTrim;
-          } else if (/letter|badge_comp|badge1|Details_D/i.test(o.name) || /letter/i.test(name)) {
-            o.material = materials.chrome;
-          } else if (role === 'wheelSpin') {
-            o.material = materials.alloyMachined;
-          } else {
-            o.material = materials.chrome;
-          }
+          return;
+        }
+        if (variant === 'f82' && /ARm4_Details_D/i.test(o.name)) {
+          // Grille/fender/cowl trim whose atlas contains badge artwork:
+          // keep the trim geometry, neutralise the branded texture.
+          o.material = materials.glossBlackTrim;
+          o.castShadow = false;
+          o.receiveShadow = true;
           return;
         }
         o.castShadow = castsExteriorShadow;
@@ -1868,7 +1902,8 @@ export async function loadAdaptedGltfBMW(
         cc.pivot.add(calGroup);
       }
 
-      // Flush 5-lug machined chrome wheel bolts + center hub cap roundel on every wheel corner
+      // Flush 5-lug machined chrome wheel bolts + plain dark center hub
+      // cap on every wheel corner (debadged: no procedural roundel)
       const outerHubX = cc.side * (hubFaceAbsX > 0.025 ? hubFaceAbsX + 0.004 : measuredRimHalfW * 0.58);
       const hubRing = new THREE.Mesh(hubCapRingGeo, materials.chrome);
       hubRing.name = `Wheel_HubCapRing_${cc.key}`;
@@ -1876,7 +1911,7 @@ export async function loadAdaptedGltfBMW(
       hubRing.frustumCulled = false;
       cc.spinGroup.add(hubRing);
 
-      const hubFace = new THREE.Mesh(hubCapFaceGeo, materials.bmwRoundel);
+      const hubFace = new THREE.Mesh(hubCapFaceGeo, materials.alloyForgedDark);
       hubFace.name = `Wheel_HubCapFace_${cc.key}`;
       hubFace.position.set(outerHubX + cc.side * 0.006, 0, 0);
       hubFace.rotation.y = cc.side > 0 ? Math.PI / 2 : -Math.PI / 2;

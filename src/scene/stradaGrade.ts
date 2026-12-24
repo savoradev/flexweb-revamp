@@ -106,6 +106,14 @@ export class StradaGradePipeline {
 
         void main() {
           vec3 c = texture2D(tDiffuse, vUv).rgb;
+          // NaN/Inf guard: one poisoned HDR pixel (undefined GLSL pow,
+          // driver quirk) must not black out the whole world. NaN
+          // comparisons are false, so !(x >= 0) catches NaN and
+          // negatives; min() caps +Inf. ES2-safe (no isnan()).
+          if (!(c.r >= 0.0)) c.r = 0.0;
+          if (!(c.g >= 0.0)) c.g = 0.0;
+          if (!(c.b >= 0.0)) c.b = 0.0;
+          c = min(c, vec3(64.0));
           vec3 graded = c;
 
           // Cooled shadows (recipe: +0.009/+0.011/+0.016 in the darks).
@@ -163,15 +171,51 @@ export class StradaGradePipeline {
     this.gradePass.uniforms.uSaturation.value = saturation;
   }
 
+  // Last applied (width, height, pixelRatio): re-applying the same size
+  // (weather/quality changes call setSize+setPixelRatio every time) used
+  // to realloc every composer/bloom render target — a visible hitch and
+  // a black flash on some GPUs. Skip no-op resizes entirely.
+  private appliedSizeKey = '';
+  private appliedPixelRatio = -1;
+  private composerWidth = -1;
+  private composerHeight = -1;
+
+  private applySize(): void {
+    const key = `${this.width}x${this.height}@${this.pixelRatio}`;
+    if (key === this.appliedSizeKey) return;
+    this.appliedSizeKey = key;
+    // setPixelRatio already re-sizes the composer internally; calling
+    // setSize right after would realloc the same targets twice.
+    if (this.pixelRatio !== this.appliedPixelRatio) {
+      this.appliedPixelRatio = this.pixelRatio;
+      this.composer.setPixelRatio(this.pixelRatio);
+      if (this.width !== this.composerWidth || this.height !== this.composerHeight) {
+        this.composer.setSize(this.width, this.height);
+      }
+    } else {
+      this.composer.setSize(this.width, this.height);
+    }
+    this.composerWidth = this.width;
+    this.composerHeight = this.height;
+    // Bloom at half the render resolution (its internal targets then sit
+    // at quarter render size): the halo is soft (radius 0.35, threshold
+    // 1.35 HDR), so this is invisible but cuts the bloom chain's pixel
+    // cost ~4x — the difference that makes 150% resolution viable.
+    this.bloomPass.setSize(
+      Math.max(1, Math.round(this.width * this.pixelRatio * 0.5)),
+      Math.max(1, Math.round(this.height * this.pixelRatio * 0.5))
+    );
+  }
+
   public setSize(width: number, height: number): void {
     this.width = width;
     this.height = height;
-    this.composer.setSize(width, height);
+    this.applySize();
   }
 
   public setPixelRatio(pixelRatio: number): void {
     this.pixelRatio = pixelRatio;
-    this.composer.setPixelRatio(pixelRatio);
+    this.applySize();
   }
 
   /**

@@ -197,6 +197,35 @@ test('twilight warm stays off for rain transitions', () => {
   assert.ok(Math.abs(sun.g - (0.80 + (0.55 - 0.80) * 0.5)) < 1e-12);
 });
 
+test('rain black-world regression: non-finite captures never reach exposure/light', () => {
+  // Hugo: rain turned the world fully black, GUI still visible. A NaN
+  // captured into exposure/key/fog would do exactly that; the blender
+  // must fall back to the finite end instead of lerping NaN on screen.
+  const blender = new AtmosphereBlender();
+  let exposure = 0.94;
+  let key = 2.55;
+  const fog = { r: 0.8, g: 0.85, b: 0.9 };
+  blender.registerNumber(() => exposure, (v) => { exposure = v; });
+  blender.registerNumber(() => key, (v) => { key = v; });
+  blender.registerColor(fog);
+  blender.begin(() => {
+    exposure = Number.NaN;
+    key = Number.POSITIVE_INFINITY;
+    fog.r = Number.NaN;
+    fog.g = 0.55;
+    fog.b = 0.6;
+  });
+  for (let i = 0; i < 360; i++) {
+    blender.step(1 / 60);
+    assert.ok(Number.isFinite(exposure) && exposure > 0, `exposure ${exposure}`);
+    assert.ok(Number.isFinite(key) && key > 0, `key ${key}`);
+    assert.ok(Number.isFinite(fog.r + fog.g + fog.b));
+  }
+  assert.equal(exposure, 0.94); // fell back to displayed, never black
+  assert.equal(key, 2.55);
+  assert.equal(fog.g, 0.55);
+});
+
 test('grid lamps: off by clear day, faint in day rain, on at dusk/night', () => {
   assert.equal(gridLampLevel('daylight', 'clear'), 0);
   assert.ok(gridLampLevel('daylight', 'rain') > 0);

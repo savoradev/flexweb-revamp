@@ -151,24 +151,34 @@ export class AtmosphereBlender {
       throw err;
     }
 
+    // Finite guard: a single NaN/Infinity captured here (uninitialised
+    // uniform, bad theme value) would lerp into exposure/light/fog and
+    // black out the whole world while the GUI stays visible. A
+    // non-finite end falls back to the other end; both bad -> 0.
+    const finitePair = (from: number, to: number): [number, number] => {
+      const f = Number.isFinite(from) ? from : Number.isFinite(to) ? to : 0;
+      const t = Number.isFinite(to) ? to : f;
+      return [f, t];
+    };
     let anyDiff = false;
     for (let i = 0; i < nums.length; i++) {
-      const v = nums[i].get();
-      this.numTo[i] = v;
-      if (v !== this.numFrom[i]) anyDiff = true;
+      const [from, to] = finitePair(this.numFrom[i], nums[i].get());
+      this.numFrom[i] = from;
+      this.numTo[i] = to;
+      if (to !== from) anyDiff = true;
     }
     for (let i = 0; i < cols.length; i++) {
       const c = cols[i];
-      this.colTo[i * 3] = c.r;
-      this.colTo[i * 3 + 1] = c.g;
-      this.colTo[i * 3 + 2] = c.b;
-      if (
-        c.r !== this.colFrom[i * 3] ||
-        c.g !== this.colFrom[i * 3 + 1] ||
-        c.b !== this.colFrom[i * 3 + 2]
-      ) {
-        anyDiff = true;
-      }
+      const [fr, tr] = finitePair(this.colFrom[i * 3], c.r);
+      const [fg, tg] = finitePair(this.colFrom[i * 3 + 1], c.g);
+      const [fb, tb] = finitePair(this.colFrom[i * 3 + 2], c.b);
+      this.colFrom[i * 3] = fr;
+      this.colFrom[i * 3 + 1] = fg;
+      this.colFrom[i * 3 + 2] = fb;
+      this.colTo[i * 3] = tr;
+      this.colTo[i * 3 + 1] = tg;
+      this.colTo[i * 3 + 2] = tb;
+      if (tr !== fr || tg !== fg || tb !== fb) anyDiff = true;
     }
 
     // Back to the displayed state: the first rendered frame after begin

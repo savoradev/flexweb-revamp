@@ -81,23 +81,20 @@ export function createLiveDashboardCluster(maxAniso = 4): LiveDashboardCluster {
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle brushed framing bezel & M tri-color accent strip
+    // Subtle brushed framing bezel & neutral accent strip (debadged:
+    // no brand tri-color, no brand text on the cluster)
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
     ctx.lineWidth = 2;
     ctx.strokeRect(8, 8, W - 16, H - 16);
 
-    ctx.fillStyle = '#0ea5e9';
-    ctx.fillRect(16, 12, 46, 5);
-    ctx.fillStyle = '#1d4ed8';
-    ctx.fillRect(62, 12, 46, 5);
-    ctx.fillStyle = '#e11d48';
-    ctx.fillRect(108, 12, 46, 5);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(16, 12, 138, 5);
 
     // Top telemetry status header
     ctx.font = '700 13px Inter, system-ui, sans-serif';
     ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
     ctx.textAlign = 'right';
-    ctx.fillText('M TRACK  •  LIVE CLUSTER', W - 20, 25);
+    ctx.fillText('LIVE CLUSTER', W - 20, 25);
 
     // 2. Left Zone: Digital Speedometer + arc gauge (positioned high to clear steering wheel hub)
     const speedCx = 122;

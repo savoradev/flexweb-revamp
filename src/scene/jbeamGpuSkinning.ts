@@ -930,7 +930,13 @@ export function patchMaterialForJBeamGpuSkinning(
         if (n < 0.48) return vec4(0.0);
         float tDrop = t * (0.52 + n * 0.55) + n * 6.2831;
         float w = uv.y * 7.5;
-        float x = (n - 0.5) * 0.62 + (0.34 - abs(n - 0.5)) * sin(3.0 * w) * pow(sin(w), 6.0) * 0.35;
+        // sin^6 via multiplication, never pow(sin, 6.0): pow() of a
+        // negative base is undefined in GLSL and returns NaN on many
+        // GPUs; a few NaN car pixels then poison the bloom composite
+        // into a fully black world (GUI still visible) in rain.
+        float sinW = sin(w);
+        float sinW2 = sinW * sinW;
+        float x = (n - 0.5) * 0.62 + (0.34 - abs(n - 0.5)) * sin(3.0 * w) * (sinW2 * sinW2 * sinW2) * 0.35;
         float y = -sin(tDrop + sin(tDrop + sin(tDrop) * 0.5)) * 0.40;
         y -= (gv.x - x) * (gv.x - x) * 1.25;
         vec2 dropPos = (gv - vec2(x, y)) / vec2(0.82, 1.0);
