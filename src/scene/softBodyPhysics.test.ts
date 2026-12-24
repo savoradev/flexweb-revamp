@@ -5,7 +5,7 @@ import {
   GRID_MAP_SPEC,
   ImpactType,
   PERMANENT_OBSTACLE_LANES,
-  SUSPENSION_COURSE_SPEC,
+  SUSPENSION_LANES_SPEC,
   SUSPENSION_PRESETS,
 } from './carConfig';
 import { SoftBodyCarPhysics, sampleWorldGroundHeight } from './softBodyPhysics';
@@ -1102,12 +1102,12 @@ test('Permanent Proving Ground: Free Drive detects simultaneous side-by-side obs
 });
 
 test('BeamNG 4-Corner Suspension Physics & Tuning: ride height, camber, track width, and live articulation over speed bumps', () => {
-  // 1. Verify ground height sampler returns positive elevation on the permanent Suspension Test Strip & 0 on open tarmac
-  const firstRoller = SUSPENSION_COURSE_SPEC.bumps[0];
-  const rollerCenterX = 0.5 * (firstRoller.xMin + firstRoller.xMax);
-  const bumpPeakY = sampleWorldGroundHeight(rollerCenterX, firstRoller.z);
+  // 1. Verify ground height sampler returns positive elevation on the
+  // permanent suspension lanes (ribs at x=-22) & 0 on open tarmac
+  const ribsLane = SUSPENSION_LANES_SPEC[0];
+  const bumpPeakY = sampleWorldGroundHeight(ribsLane.laneX, ribsLane.firstZ);
   const openTarmacY = sampleWorldGroundHeight(0, 30);
-  assert.ok(bumpPeakY >= 0.18, `Articulation roller crest must have real elevation (>=18cm), got ${(bumpPeakY * 100).toFixed(1)}cm`);
+  assert.ok(bumpPeakY >= 0.18, `Rib crest must have real elevation (>=18cm), got ${(bumpPeakY * 100).toFixed(1)}cm`);
   assert.equal(openTarmacY, 0, 'Open tarmac must have exact 0.0m ground height');
 
   // 2. Verify Stance vs Lifted presets produce distinct chassis ride heights, camber, and track width
@@ -1137,10 +1137,10 @@ test('BeamNG 4-Corner Suspension Physics & Tuning: ride height, camber, track wi
   );
   assert.ok(liftedWheelFL.worldX > stanceWheelFL.worldX + 0.02, `Lifted wider track must push wheel outward, got ${liftedWheelFL.worldX.toFixed(3)} vs ${stanceWheelFL.worldX.toFixed(3)}`);
 
-  // 3. Drive over the permanent Suspension Articulation & Speed Bump strip with Bouncy preset -> verify real vertical travel & zero NaNs
+  // 3. Drive over the ribs lane with Bouncy preset -> verify real vertical travel & zero NaNs
   const bouncyPreset = SUSPENSION_PRESETS.find((p) => p.id === 'bouncy')!;
   sim.setSuspensionTuning(bouncyPreset.tuning);
-  sim.spawnAt(SUSPENSION_COURSE_SPEC.laneX, firstRoller.z - 8, 0);
+  sim.spawnAt(ribsLane.laneX, ribsLane.firstZ - 8, 0);
   sim.setDrivingControls({ throttle: 0.55, brake: 0, steer: 0, handbrake: false });
 
   let minCabinY = Infinity;

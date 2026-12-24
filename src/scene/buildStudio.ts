@@ -4,7 +4,7 @@ import {
   GRID_MAP_SPEC,
   ImpactType,
   PERMANENT_OBSTACLE_LANES,
-  SUSPENSION_COURSE_SPEC,
+  SUSPENSION_LANES_SPEC,
   StudioId,
   StudioTheme,
   WeatherId,
@@ -19,6 +19,18 @@ import {
   sampleRampHeight,
   sampleStuntJumpHeight,
 } from './softBodyPhysics';
+import {
+  RIB_BASE_HALF,
+  RIB_TOP_HALF,
+  SLAT_HALF_DEPTH,
+  TOOTH_BASE_HALF,
+  sampleSuspensionLaneHeight,
+} from './suspensionLanes';
+import {
+  ATMOSPHERE_TRANSITION_SEC,
+  AtmosphereBlender,
+  gridLampLevel,
+} from './atmosphereTransition';
 import {
   ProceduralTextureSet,
   createDistanceBoardTexture,
@@ -35,6 +47,15 @@ export interface StudioRig {
    */
   environmentIntensityBase?: (theme: StudioTheme) => number;
   setWeather?: (weather: WeatherId) => void;
+  /** True while a weather/day-night transition is animating (keeps the render loop alive). */
+  atmosphereActive?: () => boolean;
+  /**
+   * Graphics-quality factor for scene.environmentIntensity. The rig owns
+   * the displayed (animated) env base and writes base*factor itself, so
+   * the controller no longer overwrites the transition mid-flight; the
+   * settled value is exactly base*qualityFactor.
+   */
+  setEnvironmentQualityFactor?: (factor: number) => void;
   setShadowQuality: (enabled: boolean, mapSize: number) => void;
   setImpactType: (type: ImpactType) => void;
   updateFloorRotation: (deltaAngle: number) => void;
@@ -1166,48 +1187,6 @@ function buildSpecialCrashBarriers(
       disposables.push(ridgeGeo, crestGeo);
     }
 
-    // Permanent Proving-Ground Suspension Test Strip right alongside the main runway (z = 22m .. 75m!)
-    // Alternating left/right articulation rollers + full-width speed bumps + washboard rumble strips
-    for (const bump of SUSPENSION_COURSE_SPEC.bumps) {
-      const width = bump.xMax - bump.xMin;
-      const localXCenter = 0.5 * (bump.xMin + bump.xMax) - PERMANENT_OBSTACLE_LANES.bumps;
-      const shape = new THREE.Shape();
-      const segs = 14;
-      shape.moveTo(-bump.halfD, 0);
-      for (let i = 0; i <= segs; i++) {
-        const u = -1 + (2 * i) / segs;
-        const h = bump.height * 0.5 * (1 + Math.cos(Math.PI * u));
-        shape.lineTo(u * bump.halfD, Math.max(0, h));
-      }
-      shape.lineTo(bump.halfD, 0);
-      shape.closePath();
-
-      const bumpGeo = new THREE.ExtrudeGeometry(shape, {
-        depth: width,
-        bevelEnabled: false,
-      });
-      bumpGeo.translate(0, 0, -width * 0.5);
-      bumpGeo.rotateY(-Math.PI / 2);
-
-      const bumpMesh = new THREE.Mesh(
-        bumpGeo,
-        bump.kind === 'washboard' ? heavySteelMat : concreteMat
-      );
-      bumpMesh.position.set(localXCenter, 0, bump.z);
-      bumpMesh.castShadow = true;
-      bumpMesh.receiveShadow = true;
-      bumpsObstacle.add(bumpMesh);
-
-      const topStripeGeo = new THREE.BoxGeometry(width + 0.02, 0.018, Math.min(0.22, bump.halfD * 0.45));
-      const topStripe = new THREE.Mesh(
-        topStripeGeo,
-        bump.kind === 'speedbump' ? hazardMat : bump.kind === 'roller' ? yellowBandMat : orangeRailMat
-      );
-      topStripe.position.set(localXCenter, bump.height - 0.004, bump.z);
-      bumpsObstacle.add(topStripe);
-
-      disposables.push(bumpGeo, topStripeGeo);
-    }
   }
 
   // 9. Euro NCAP 1,400 kg AE-MDB Mobile Deformable Barrier Trolley (4 rolling wheels + crushable honeycomb nose!)
@@ -1905,6 +1884,292 @@ export function buildAutomotiveStudio(
     group.add(stepDropGroup);
   }
 
+  // 3C. BeamNG suspension test lanes (spec in carConfig, analytic
+  // collision in suspensionLanes.ts): light slab, yellow edge lines,
+  // black element ends, instanced elements (no draw call per bump).
+  // Ribs+slats chained on the old x=-22 strip band (replacing the
+  // rollers/speedbumps/washboard), logs/whoops/twist in the buffers
+  // between crash lanes. Crash obstacles at z~102 untouched.
+  {
+    const slabMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#cfd0cc'), roughness: 0.9, metalness: 0.02, envMapIntensity: 0.35,
+    });
+    const elementMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#dcdcd6'), roughness: 0.82, metalness: 0.02, envMapIntensity: 0.4,
+    });
+    const blackEndMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#17191c'), roughness: 0.7, metalness: 0.05,
+    });
+    const yellowLineMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#eab308'), roughness: 0.6, metalness: 0.0,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    });
+    const grooveMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#3c4046'), roughness: 0.95, metalness: 0.0,
+    });
+    disposables.push(slabMat, elementMat, blackEndMat, yellowLineMat, grooveMat);
+
+    const laneDummy = new THREE.Object3D();
+    const makeInstanced = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      positions: Array<[number, number, number]>
+    ) => {
+      const inst = new THREE.InstancedMesh(geo, mat, positions.length);
+      for (let i = 0; i < positions.length; i++) {
+        laneDummy.position.set(positions[i][0], positions[i][1], positions[i][2]);
+        laneDummy.rotation.set(0, 0, 0);
+        laneDummy.scale.set(1, 1, 1);
+        laneDummy.updateMatrix();
+        inst.setMatrixAt(i, laneDummy.matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      inst.receiveShadow = true;
+      group.add(inst);
+      disposables.push(geo);
+      return inst;
+    };
+
+    // Prism from a (z,y) profile extruded across x: crisp visual edges
+    // (collision profile is the same shape softened by ~5 cm).
+    const prismGeo = (profile: Array<[number, number]>, width: number) => {
+      const pos: number[] = [];
+      const hw = width / 2;
+      const tri = (
+        ax: number, ay: number, az: number,
+        bx: number, by: number, bz: number,
+        cx: number, cy: number, cz: number
+      ) => pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+      for (let i = 0; i < profile.length - 1; i++) {
+        const [z0, y0] = profile[i];
+        const [z1, y1] = profile[i + 1];
+        // Top/flank quad, +y winding.
+        tri(-hw, y0, z0, hw, y1, z1, hw, y0, z0);
+        tri(-hw, y0, z0, -hw, y1, z1, hw, y1, z1);
+      }
+      // Side fans: +x as-is, -x reversed.
+      for (let i = 1; i < profile.length - 1; i++) {
+        const [z0, y0] = profile[0];
+        const [z1, y1] = profile[i];
+        const [z2, y2] = profile[i + 1];
+        tri(hw, y0, z0, hw, y1, z1, hw, y2, z2);
+        tri(-hw, y0, z0, -hw, y2, z2, -hw, y1, z1);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.computeVertexNormals();
+      return geo;
+    };
+
+    // Yellow edge lines for every lane except the unmarked twist track.
+    const yellowLineGeo = new THREE.PlaneGeometry(1, 1);
+    yellowLineGeo.rotateX(-Math.PI / 2);
+    const yellowPositions: Array<[number, number, number, number]> = [];
+
+    for (const lane of SUSPENSION_LANES_SPEC) {
+      const zMid = (lane.zMin + lane.zMax) / 2;
+      const zLen = lane.zMax - lane.zMin;
+      if (lane.kind !== 'twist') {
+        const slabGeo = new THREE.PlaneGeometry(lane.width + 0.7, zLen);
+        slabGeo.rotateX(-Math.PI / 2);
+        const slab = new THREE.Mesh(slabGeo, slabMat);
+        slab.position.set(lane.laneX, 0.012, zMid);
+        slab.receiveShadow = true;
+        group.add(slab);
+        disposables.push(slabGeo);
+        for (const side of [-1, 1] as const) {
+          yellowPositions.push([lane.laneX + side * (lane.width / 2 + 0.18), 0.018, zMid, zLen]);
+        }
+      }
+
+      if (lane.kind === 'ribs') {
+        const ribProfile: Array<[number, number]> = [
+          [-RIB_BASE_HALF, 0], [-RIB_TOP_HALF, lane.height],
+          [RIB_TOP_HALF, lane.height], [RIB_BASE_HALF, 0],
+        ];
+        const toothH = lane.toothHeight ?? lane.height / 2;
+        const toothProfile: Array<[number, number]> = [
+          [-TOOTH_BASE_HALF, 0], [0, toothH], [TOOTH_BASE_HALF, 0],
+        ];
+        const ribPos: Array<[number, number, number]> = [];
+        const toothPos: Array<[number, number, number]> = [];
+        const ribCapPos: Array<[number, number, number]> = [];
+        const toothCapPos: Array<[number, number, number]> = [];
+        for (let k = 0; k < lane.count; k++) {
+          const z = lane.firstZ + k * lane.pitch;
+          ribPos.push([lane.laneX, 0.012, z]);
+          for (const side of [-1, 1] as const) {
+            ribCapPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.012, z]);
+          }
+          if (k < lane.count - 1) {
+            const tz = z + lane.pitch / 2;
+            toothPos.push([lane.laneX, 0.012, tz]);
+            for (const side of [-1, 1] as const) {
+              toothCapPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.012, tz]);
+            }
+          }
+        }
+        makeInstanced(prismGeo(ribProfile, lane.width), elementMat, ribPos);
+        makeInstanced(prismGeo(toothProfile, lane.width), elementMat, toothPos);
+        // Black painted ends, profile a hair proud to avoid z-fighting.
+        const ribCapProfile = ribProfile.map(
+          ([z, y]) => [z * 1.02, y > 0 ? y + 0.004 : 0] as [number, number]
+        );
+        const toothCapProfile = toothProfile.map(
+          ([z, y]) => [z * 1.03, y > 0 ? y + 0.004 : 0] as [number, number]
+        );
+        makeInstanced(prismGeo(ribCapProfile, 0.16), blackEndMat, ribCapPos);
+        makeInstanced(prismGeo(toothCapProfile, 0.16), blackEndMat, toothCapPos);
+      } else if (lane.kind === 'slats') {
+        // Dark groove bed showing between the light slats.
+        const grooveGeo = new THREE.PlaneGeometry(lane.width, zLen);
+        grooveGeo.rotateX(-Math.PI / 2);
+        const groove = new THREE.Mesh(grooveGeo, grooveMat);
+        groove.position.set(lane.laneX, 0.014, zMid);
+        groove.receiveShadow = true;
+        group.add(groove);
+        disposables.push(grooveGeo);
+        const slatGeo = new THREE.BoxGeometry(lane.width, lane.height, SLAT_HALF_DEPTH * 2);
+        slatGeo.translate(0, lane.height / 2, 0);
+        const capGeo = new THREE.BoxGeometry(0.16, lane.height + 0.004, SLAT_HALF_DEPTH * 2 + 0.008);
+        capGeo.translate(0, lane.height / 2, 0);
+        const slatPos: Array<[number, number, number]> = [];
+        const capPos: Array<[number, number, number]> = [];
+        for (let k = 0; k < lane.count; k++) {
+          const z = lane.firstZ + k * lane.pitch;
+          slatPos.push([lane.laneX, 0.014, z]);
+          for (const side of [-1, 1] as const) {
+            capPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.014, z]);
+          }
+        }
+        makeInstanced(slatGeo, elementMat, slatPos);
+        makeInstanced(capGeo, blackEndMat, capPos);
+      } else if (lane.kind === 'logs') {
+        const segLen = lane.segmentLength ?? 1.55;
+        const segOff = lane.segmentOffset ?? 0.82;
+        // Full cylinder centred on y=0: top half is the half-log, the
+        // bottom half is buried under the slab/floor.
+        const logGeo = new THREE.CylinderGeometry(lane.height, lane.height, segLen, 20);
+        logGeo.rotateZ(Math.PI / 2);
+        const endGeo = new THREE.SphereGeometry(lane.height + 0.002, 16, 12);
+        const logPos: Array<[number, number, number]> = [];
+        const endPos: Array<[number, number, number]> = [];
+        for (let k = 0; k < lane.count; k++) {
+          const z = lane.firstZ + k * lane.pitch;
+          const cx = lane.laneX + (k % 2 === 0 ? -1 : 1) * segOff;
+          logPos.push([cx, 0.012, z]);
+          endPos.push([cx - segLen / 2, 0.012, z], [cx + segLen / 2, 0.012, z]);
+        }
+        makeInstanced(logGeo, elementMat, logPos);
+        makeInstanced(endGeo, blackEndMat, endPos);
+      } else if (lane.kind === 'whoops') {
+        // Smooth strip sampled from the analytic collision profile.
+        const rows = Math.ceil(zLen / 0.15) + 1;
+        const hw = lane.width / 2;
+        const topPos: number[] = [];
+        const sidePos: number[] = [];
+        const tri = (
+          arr: number[],
+          ax: number, ay: number, az: number,
+          bx: number, by: number, bz: number,
+          cx: number, cy: number, cz: number
+        ) => arr.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+        let prevZ = lane.zMin;
+        let prevY = sampleSuspensionLaneHeight(lane, lane.laneX, prevZ);
+        for (let i = 1; i < rows; i++) {
+          const z = Math.min(lane.zMax, lane.zMin + i * 0.15);
+          const y = sampleSuspensionLaneHeight(lane, lane.laneX, z);
+          tri(topPos, lane.laneX - hw, prevY, prevZ, lane.laneX + hw, y, z, lane.laneX + hw, prevY, prevZ);
+          tri(topPos, lane.laneX - hw, prevY, prevZ, lane.laneX - hw, y, z, lane.laneX + hw, y, z);
+          // Black painted side ends (skirts), a hair outside the strip.
+          const sx = hw + 0.006;
+          tri(sidePos, lane.laneX + sx, prevY, prevZ, lane.laneX + sx, y, z, lane.laneX + sx, 0, z);
+          tri(sidePos, lane.laneX + sx, prevY, prevZ, lane.laneX + sx, 0, z, lane.laneX + sx, 0, prevZ);
+          tri(sidePos, lane.laneX - sx, prevY, prevZ, lane.laneX - sx, 0, z, lane.laneX - sx, y, z);
+          tri(sidePos, lane.laneX - sx, prevY, prevZ, lane.laneX - sx, 0, prevZ, lane.laneX - sx, 0, z);
+          prevZ = z;
+          prevY = y;
+        }
+        for (const [arr, mat] of [[topPos, elementMat], [sidePos, blackEndMat]] as const) {
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+          geo.computeVertexNormals();
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.receiveShadow = true;
+          group.add(mesh);
+          disposables.push(geo);
+        }
+      } else if (lane.kind === 'twist') {
+        // Continuous anti-phase sine surface: vertex grid sampled from
+        // the analytic height, merged into one mesh with side skirts.
+        const cols = 24;
+        const rows = 160;
+        const hw = lane.width / 2;
+        const positions: number[] = [];
+        const indices: number[] = [];
+        for (let r = 0; r <= rows; r++) {
+          const z = lane.zMin + (zLen * r) / rows;
+          for (let c = 0; c <= cols; c++) {
+            const x = lane.laneX - hw + (lane.width * c) / cols;
+            positions.push(x, sampleSuspensionLaneHeight(lane, x, z), z);
+          }
+        }
+        const rowVerts = cols + 1;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const a = r * rowVerts + c;
+            const b = a + 1;
+            const d = a + rowVerts;
+            const e = d + 1;
+            indices.push(a, e, b, a, d, e);
+          }
+        }
+        // Side skirts down to the floor along both long edges.
+        const skirtBase = positions.length / 3;
+        for (let r = 0; r <= rows; r++) {
+          const z = lane.zMin + (zLen * r) / rows;
+          positions.push(lane.laneX - hw, 0, z, lane.laneX + hw, 0, z);
+        }
+        for (let r = 0; r < rows; r++) {
+          const topL0 = r * rowVerts;
+          const topL1 = (r + 1) * rowVerts;
+          const botL0 = skirtBase + r * 2;
+          const botL1 = skirtBase + (r + 1) * 2;
+          indices.push(topL0, botL1, topL1, topL0, botL0, botL1);
+          const topR0 = r * rowVerts + cols;
+          const topR1 = (r + 1) * rowVerts + cols;
+          const botR0 = skirtBase + r * 2 + 1;
+          const botR1 = skirtBase + (r + 1) * 2 + 1;
+          indices.push(topR0, topR1, botR1, topR0, botR1, botR0);
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geo.setIndex(indices);
+        geo.computeVertexNormals();
+        const mesh = new THREE.Mesh(geo, slabMat);
+        mesh.receiveShadow = true;
+        group.add(mesh);
+        disposables.push(geo);
+      }
+    }
+
+    const yellowInst = new THREE.InstancedMesh(yellowLineGeo, yellowLineMat, yellowPositions.length);
+    for (let i = 0; i < yellowPositions.length; i++) {
+      const [x, y, z, len] = yellowPositions[i];
+      laneDummy.position.set(x, y, z);
+      laneDummy.rotation.set(0, 0, 0);
+      laneDummy.scale.set(0.12, 1, len);
+      laneDummy.updateMatrix();
+      yellowInst.setMatrixAt(i, laneDummy.matrix);
+    }
+    yellowInst.instanceMatrix.needsUpdate = true;
+    yellowInst.computeBoundingSphere();
+    yellowInst.receiveShadow = true;
+    group.add(yellowInst);
+    disposables.push(yellowLineGeo);
+  }
+
   // 4. Multi-Layer Grounded Car-Footprint + Per-Tire Contact AO Shadows (anchors car firmly day & night)
   const carShadowGroup = new THREE.Group();
   carShadowGroup.name = 'BMW_Contact_Shadow_Group';
@@ -2180,6 +2445,136 @@ export function buildAutomotiveStudio(
         : 1.35
       : theme.envIntensity * (currentWeather === 'rain' ? 0.7 : 1.0);
 
+  // 6B. Night lampadaires (Hugo: Grid at night was too dark). Instanced
+  // furniture in the buffers BETWEEN crash lanes (lanes at x=0,±22,±40,
+  // ±58,±76,±94,±112,±130,±148; lamps at the midpoints ±11,±31,...),
+  // staggered along z=-20..100, so no pole sits in a crash trajectory.
+  // No colliders: thin poles outside every lane, nothing to clip into.
+  // 4 instanced draw calls (poles/heads/halos/ground pools) + 3 recycled
+  // PointLights on the lamps nearest the car, always present at intensity
+  // 0 by day so NUM_POINT_LIGHTS never changes (zero recompile).
+  const lampPositions: Array<{ x: number; z: number }> = [];
+  const lampColumns = [11, 31, 49, 67, 85, 103, 121, 139];
+  for (let ci = 0; ci < lampColumns.length; ci++) {
+    const zStart = ci % 2 === 0 ? -20 : -5;
+    for (const side of [-1, 1] as const) {
+      for (let z = zStart; z <= 100; z += 30) {
+        let x = side * lampColumns[ci];
+        // Keep poles off the suspension lanes (logs/whoops/twist share
+        // buffer columns): shift to just outside the lane edge.
+        for (const lane of SUSPENSION_LANES_SPEC) {
+          if (
+            Math.abs(x - lane.laneX) < lane.width / 2 + 0.9 &&
+            z > lane.zMin - 1 &&
+            z < lane.zMax + 1
+          ) {
+            x = lane.laneX + side * (lane.width / 2 + 1.1);
+          }
+        }
+        lampPositions.push({ x, z });
+      }
+    }
+  }
+  const lampPoleMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#2b323c'),
+    roughness: 0.5,
+    metalness: 0.7,
+  });
+  const lampHeadMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#3a3f45'),
+    emissive: new THREE.Color('#ffb45c'),
+    emissiveIntensity: 0.02,
+    roughness: 0.35,
+    metalness: 0.3,
+  });
+  const lampGlowCanvas = document.createElement('canvas');
+  lampGlowCanvas.width = 128;
+  lampGlowCanvas.height = 128;
+  const lampGlowCtx = lampGlowCanvas.getContext('2d')!;
+  const lampGlowGrad = lampGlowCtx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  lampGlowGrad.addColorStop(0, 'rgba(255,255,255,1)');
+  lampGlowGrad.addColorStop(0.35, 'rgba(255,255,255,0.42)');
+  lampGlowGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  lampGlowCtx.fillStyle = lampGlowGrad;
+  lampGlowCtx.fillRect(0, 0, 128, 128);
+  const lampGlowTex = new THREE.CanvasTexture(lampGlowCanvas);
+  const lampHaloMat = new THREE.MeshBasicMaterial({
+    map: lampGlowTex,
+    color: new THREE.Color('#ffbe78'),
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const lampPoolMat = new THREE.MeshBasicMaterial({
+    map: lampGlowTex,
+    color: new THREE.Color('#ffbe78'),
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const lampPoleGeo = new THREE.CylinderGeometry(0.055, 0.085, 5.6, 10);
+  lampPoleGeo.translate(0, 2.8, 0);
+  const lampHeadGeo = new THREE.BoxGeometry(0.66, 0.13, 0.3);
+  lampHeadGeo.translate(0, 5.66, 0);
+  const lampHaloGeo = new THREE.SphereGeometry(0.52, 16, 12);
+  lampHaloGeo.translate(0, 5.66, 0);
+  const lampPoolGeo = new THREE.CircleGeometry(7.6, 28);
+  lampPoolGeo.rotateX(-Math.PI / 2);
+  lampPoolGeo.translate(0, 0.02, 0);
+  const lampPoleInst = new THREE.InstancedMesh(lampPoleGeo, lampPoleMat, lampPositions.length);
+  const lampHeadInst = new THREE.InstancedMesh(lampHeadGeo, lampHeadMat, lampPositions.length);
+  const lampHaloInst = new THREE.InstancedMesh(lampHaloGeo, lampHaloMat, lampPositions.length);
+  const lampPoolInst = new THREE.InstancedMesh(lampPoolGeo, lampPoolMat, lampPositions.length);
+  lampPoolInst.renderOrder = 1;
+  lampHaloInst.renderOrder = 9;
+  {
+    const lampDummy = new THREE.Object3D();
+    for (let i = 0; i < lampPositions.length; i++) {
+      lampDummy.position.set(lampPositions[i].x, 0, lampPositions[i].z);
+      lampDummy.rotation.set(0, 0, 0);
+      lampDummy.scale.set(1, 1, 1);
+      lampDummy.updateMatrix();
+      lampPoleInst.setMatrixAt(i, lampDummy.matrix);
+      lampHeadInst.setMatrixAt(i, lampDummy.matrix);
+      lampHaloInst.setMatrixAt(i, lampDummy.matrix);
+      lampPoolInst.setMatrixAt(i, lampDummy.matrix);
+    }
+    for (const inst of [lampPoleInst, lampHeadInst, lampHaloInst, lampPoolInst]) {
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      group.add(inst);
+    }
+  }
+  lampHaloInst.visible = false;
+  lampPoolInst.visible = false;
+  const lampPointLights: THREE.PointLight[] = [];
+  for (let i = 0; i < 3; i++) {
+    const pl = new THREE.PointLight('#ffb45c', 0, 38, 1.6);
+    pl.position.set(i % 2 === 0 ? 11 : -11, 5.6, 10 + i * 30);
+    scene.add(pl);
+    lampPointLights.push(pl);
+  }
+  disposables.push(
+    lampPoleMat, lampHeadMat, lampHaloMat, lampPoolMat, lampGlowTex,
+    lampPoleGeo, lampHeadGeo, lampHaloGeo, lampPoolGeo
+  );
+  // Animated lamp level 0..1 (registered with the blender below); every
+  // lamp material/light derives from it in one place.
+  let lampLevel = 0;
+  const syncLampMaterials = () => {
+    lampHeadMat.emissiveIntensity = 0.02 + lampLevel * 3.4;
+    lampHaloMat.opacity = lampLevel * 0.16;
+    lampPoolMat.opacity = lampLevel * 0.32;
+    const glowVisible = lampLevel > 0.01;
+    lampHaloInst.visible = glowVisible;
+    lampPoolInst.visible = glowVisible;
+    const pointIntensity = isSoftwareGl ? 0 : lampLevel * 42;
+    for (const pl of lampPointLights) pl.intensity = pointIntensity;
+  };
+  syncLampMaterials();
+
   // Freeze matrices on all static proving-ground meshes (~120 meshes) so Three.js skips redundant per-frame transforms
   const dynamicRoots = new Set<THREE.Object3D>([
     skyDome,
@@ -2203,32 +2598,89 @@ export function buildAutomotiveStudio(
     }
   });
 
-  const rig: StudioRig = {
-    group,
-    applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+  // Animated weather/day-night transitions: every value applyThemeInstant
+  // writes is registered here; begin() captures displayed -> instant
+  // target -> restores displayed, updateSky steps the ease. Background
+  // and fog are persistent objects mutated in place so their colour
+  // bindings stay valid forever.
+  const atmosphere = new AtmosphereBlender();
+  const bgColor = new THREE.Color('#dfe8f2');
+  const fogObj = new THREE.Fog('#dfe8f2', 140, 285);
+  let displayedExposure = 1.02;
+  let displayedEnvBase = 1.35;
+  let envQualityFactor = 1;
+  const setDisplayedExposure = (v: number) => {
+    displayedExposure = v;
+    if (lastRenderer) lastRenderer.toneMappingExposure = v;
+  };
+  const setDisplayedEnvBase = (v: number) => {
+    displayedEnvBase = v;
+    if (lastScene) lastScene.environmentIntensity = v * envQualityFactor;
+  };
+  atmosphere.registerColor(bgColor);
+  atmosphere.registerColor(fogObj.color);
+  atmosphere.registerNumber(() => fogObj.near, (v) => { fogObj.near = v; });
+  atmosphere.registerNumber(() => fogObj.far, (v) => { fogObj.far = v; });
+  for (const c of [
+    skyUniforms.uZenith.value, skyUniforms.uMidSky.value, skyUniforms.uHorizon.value,
+    skyUniforms.uGround.value, skyUniforms.uCloudLit.value, skyUniforms.uCloudShade.value,
+    skyUniforms.uSunColor.value, puddleUniforms.uSkyHorizon.value,
+    puddleUniforms.uSkyZenith.value, floorMat.color, centerDashMat.color,
+    keyLight.color, hemiLight.color, hemiLight.groundColor, rimLight.color,
+  ]) atmosphere.registerColor(c);
+  const regNum = (get: () => number, set: (v: number) => void) =>
+    atmosphere.registerNumber(get, set);
+  regNum(() => skyUniforms.uSunStrength.value, (v) => { skyUniforms.uSunStrength.value = v; });
+  regNum(() => skyUniforms.uCloudCoverage.value, (v) => { skyUniforms.uCloudCoverage.value = v; });
+  regNum(() => skyUniforms.uStarStrength.value, (v) => { skyUniforms.uStarStrength.value = v; });
+  regNum(() => floorMat.roughness, (v) => { floorMat.roughness = v; });
+  regNum(() => floorMat.metalness, (v) => { floorMat.metalness = v; });
+  regNum(() => floorMat.envMapIntensity, (v) => { floorMat.envMapIntensity = v; });
+  regNum(() => puddleUniforms.uRainAmount.value, (v) => { puddleUniforms.uRainAmount.value = v; });
+  regNum(() => puddleUniforms.uIsNight.value, (v) => { puddleUniforms.uIsNight.value = v; });
+  regNum(() => laneLineMat.envMapIntensity, (v) => { laneLineMat.envMapIntensity = v; });
+  regNum(() => centerDashMat.envMapIntensity, (v) => { centerDashMat.envMapIntensity = v; });
+  for (const item of laneMarkerMats) {
+    regNum(() => item.mat.envMapIntensity, (v) => { item.mat.envMapIntensity = v; });
+  }
+  regNum(() => baseMainShadowOpacity, (v) => { baseMainShadowOpacity = v; });
+  regNum(() => baseWheelShadowOpacity, (v) => { baseWheelShadowOpacity = v; });
+  regNum(() => mainShadowMat.opacity, (v) => { mainShadowMat.opacity = v; });
+  regNum(() => wheelShadowMat.opacity, (v) => { wheelShadowMat.opacity = v; });
+  regNum(() => keyLight.intensity, (v) => { keyLight.intensity = v; });
+  regNum(() => hemiLight.intensity, (v) => { hemiLight.intensity = v; });
+  regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
+  regNum(() => displayedExposure, setDisplayedExposure);
+  regNum(() => displayedEnvBase, setDisplayedEnvBase);
+  regNum(() => lampLevel, (v) => { lampLevel = v; });
+  // Dusk/dawn warmth on the sun disc + key light (day<->night only).
+  atmosphere.registerTwilightWarm(skyUniforms.uSunColor.value, { r: 1, g: 0.3, b: 0.06 }, 0.45);
+  atmosphere.registerTwilightWarm(keyLight.color, { r: 1, g: 0.34, b: 0.08 }, 0.4);
+  let atmosphereReady = false;
+  let transitionWarm = false;
+  let pendingMapSwap: (() => void) | null = null;
+
+  const applyThemeInstant = (
+    theme: StudioTheme,
+    targetScene: THREE.Scene,
+    renderer: THREE.WebGLRenderer,
+    deferMapSwap: boolean
+  ) => {
       lastTheme = theme;
       lastScene = targetScene;
       lastRenderer = renderer;
       const isRain = currentWeather === 'rain';
-      if (targetScene.background instanceof THREE.Color) {
-        targetScene.background.set(isRain && theme.id === 'daylight' ? '#8d99a6' : theme.bgHex);
-      } else {
-        targetScene.background = new THREE.Color(
-          isRain && theme.id === 'daylight' ? '#8d99a6' : theme.bgHex
-        );
-      }
+      bgColor.set(isRain && theme.id === 'daylight' ? '#8d99a6' : theme.bgHex);
+      targetScene.background = bgColor;
       // Seamless horizon haze that completes before the 300m floor edge (mutated in-place -> zero recompile!)
       // Rain: grey fog, closer in, so the map reads overcast not washed white.
       const fogNear = isRain ? 90 : theme.id === 'daylight' ? 140 : 85;
       const fogFar = isRain ? 240 : theme.id === 'daylight' ? 285 : 245;
       const fogHex = isRain && theme.id === 'daylight' ? '#8d99a6' : theme.fogHex;
-      if (targetScene.fog instanceof THREE.Fog) {
-        targetScene.fog.color.set(fogHex);
-        targetScene.fog.near = fogNear;
-        targetScene.fog.far = fogFar;
-      } else {
-        targetScene.fog = new THREE.Fog(fogHex, fogNear, fogFar);
-      }
+      fogObj.color.set(fogHex);
+      fogObj.near = fogNear;
+      fogObj.far = fogFar;
+      targetScene.fog = fogObj;
 
       if (theme.id === 'daylight') {
         skyUniforms.uZenith.value.set('#1a52a8');
@@ -2284,7 +2736,20 @@ export function buildAutomotiveStudio(
         skyUniforms.uStarStrength.value = 0.0;
       }
 
-      floorMat.map = theme.isLightUI ? textures.gridMapLight : textures.gridMapDark;
+      // Albedo maps cannot blend: during a transition they swap at eased
+      // midpoint (peak dimming) instead of popping at full daylight.
+      const swapMaps = () => {
+        floorMat.map = theme.isLightUI ? textures.gridMapLight : textures.gridMapDark;
+        for (const item of laneMarkerMats) {
+          item.mat.map = theme.isLightUI ? item.lightTex : item.darkTex;
+        }
+      };
+      if (deferMapSwap) {
+        pendingMapSwap = swapMaps;
+      } else {
+        pendingMapSwap = null;
+        swapMaps();
+      }
       // Keep roughnessMap permanently bound (never toggle null <-> texture) so floor shader NEVER recompiles on Day/Night!
       if (!floorMat.roughnessMap) {
         floorMat.roughnessMap = textures.floorRoughnessMap;
@@ -2306,7 +2771,6 @@ export function buildAutomotiveStudio(
       centerDashMat.envMapIntensity = theme.id === 'daylight' ? 0.45 : theme.id === 'dark' ? 0.12 : 0.02;
       centerDashMat.color.set(theme.isLightUI ? '#334155' : '#94a3b8');
       for (const item of laneMarkerMats) {
-        item.mat.map = theme.isLightUI ? item.lightTex : item.darkTex;
         item.mat.envMapIntensity = theme.id === 'daylight' ? 0.2 : 0.02;
       }
 
@@ -2346,9 +2810,48 @@ export function buildAutomotiveStudio(
       rimLight.color.set(theme.rimColor);
       rimLight.intensity = theme.rimIntensity * (isRain ? 0.4 : 1.0);
 
-      targetScene.environmentIntensity = envBaseFor(theme);
-      renderer.toneMappingExposure =
-        theme.exposure * (isRain ? (theme.id === 'daylight' ? 0.87 : 0.92) : 1.0);
+      lampLevel = gridLampLevel(theme.id, currentWeather);
+      syncLampMaterials();
+      setDisplayedEnvBase(envBaseFor(theme));
+      setDisplayedExposure(
+        theme.exposure * (isRain ? (theme.id === 'daylight' ? 0.87 : 0.92) : 1.0)
+      );
+  };
+
+  const rig: StudioRig = {
+    group,
+    applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+      if (!atmosphereReady) {
+        // Boot: first apply is instant, never a fade from an arbitrary state.
+        atmosphereReady = true;
+        applyThemeInstant(theme, targetScene, renderer, false);
+        return;
+      }
+      const warm =
+        (currentThemeId === 'daylight') !== (theme.id === 'daylight') ||
+        (atmosphere.active && transitionWarm);
+      transitionWarm = warm;
+      atmosphere.begin(
+        () => applyThemeInstant(theme, targetScene, renderer, true),
+        ATMOSPHERE_TRANSITION_SEC,
+        {
+          twilightWarm: warm,
+          onCrossHalf: () => {
+            if (pendingMapSwap) {
+              pendingMapSwap();
+              pendingMapSwap = null;
+            }
+          },
+        }
+      );
+      // Derived lamp materials were synced to target during capture;
+      // re-sync to the restored displayed level.
+      syncLampMaterials();
+    },
+    atmosphereActive: () => atmosphere.active,
+    setEnvironmentQualityFactor: (factor: number) => {
+      envQualityFactor = factor;
+      if (lastScene) lastScene.environmentIntensity = displayedEnvBase * factor;
     },
     environmentIntensityBase: (theme: StudioTheme) => envBaseFor(theme),
     setWeather(weather: WeatherId) {
@@ -2384,6 +2887,8 @@ export function buildAutomotiveStudio(
     },
     updateSky(dt: number) {
       skyUniforms.uTime.value = (skyUniforms.uTime.value + dt) % 6000;
+      const wasActive = atmosphere.active;
+      if (atmosphere.step(dt) || wasActive || lampLevel > 0) syncLampMaterials();
     },
     updateCarShadow(
       x: number,
@@ -2417,6 +2922,22 @@ export function buildAutomotiveStudio(
         keyLight.target.updateMatrixWorld();
       }
       skyDome.position.set(x, 0, z);
+      // Recycle the 3 lamp PointLights onto the lamps nearest the car.
+      if (lampLevel > 0.001) {
+        let b0 = 0, b1 = 0, b2 = 0;
+        let d0 = Infinity, d1 = Infinity, d2 = Infinity;
+        for (let i = 0; i < lampPositions.length; i++) {
+          const dx = lampPositions[i].x - x;
+          const dz = lampPositions[i].z - z;
+          const dist = dx * dx + dz * dz;
+          if (dist < d0) { d2 = d1; b2 = b1; d1 = d0; b1 = b0; d0 = dist; b0 = i; }
+          else if (dist < d1) { d2 = d1; b2 = b1; d1 = dist; b1 = i; }
+          else if (dist < d2) { d2 = dist; b2 = i; }
+        }
+        lampPointLights[0].position.set(lampPositions[b0].x, 5.6, lampPositions[b0].z);
+        lampPointLights[1].position.set(lampPositions[b1].x, 5.6, lampPositions[b1].z);
+        lampPointLights[2].position.set(lampPositions[b2].x, 5.6, lampPositions[b2].z);
+      }
     },
     updateCarWheelShadows(wheels, scaleX = 1.0, scaleZ = 1.0) {
       footprintScaleX = scaleX;
@@ -2487,6 +3008,7 @@ export function buildAutomotiveStudio(
       }
     },
     dispose() {
+      for (const pl of lampPointLights) scene.remove(pl);
       for (const d of disposables) {
         d.dispose();
       }

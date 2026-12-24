@@ -5,9 +5,9 @@ import {
   GRID_MAP_SPEC,
   ImpactType,
   PERMANENT_OBSTACLE_LANES,
-  SUSPENSION_COURSE_SPEC,
   SuspensionTuning,
 } from './carConfig';
+import { sampleSuspensionLanesHeight } from './suspensionLanes';
 import { getVehicleVFSettings, VehicleFundamentalsSim } from './vehicleFundamentals';
 import { LAGO_SPEC, sampleLagoGroundHeight, testLagoBarrierContact } from './lagoLayout';
 import { HIGHWAY_SPEC, testHighwayBarrierContact } from './highwayLayout';
@@ -617,42 +617,32 @@ export function sampleDoubleWedgeHeight(x: number, z: number, wallZ: number): nu
 }
 
 /**
- * Samples permanent proving-ground road elevation (m) under any individual tire (wx, wz).
- * Covers the permanent BeamNG Suspension Articulation & Speed Bump Course at x = -13m (z = 22..75.2m)
- * plus low-speed traversal over the concrete ridges at z ≈ 99..108m.
+ * Samples permanent proving-ground road elevation (m) under any
+ * individual tire (wx, wz): the BeamNG suspension lanes (ribs/slats at
+ * x=-22, logs x=+31, whoops x=+49, twist x=-31 — analytic profiles in
+ * suspensionLanes.ts, bounds-gated per lane) plus low-speed traversal
+ * over the axle-breaker ridges at x=-22, z ~99..108.
  */
 export function sampleWorldGroundHeight(wx: number, wz: number): number {
-  const suspLaneX = SUSPENSION_COURSE_SPEC.laneX;
-  const lx = wx - suspLaneX;
-  if (Math.abs(lx) <= 3.6) {
-    let maxH = 0;
-    if (wz >= 18 && wz <= 80) {
-      for (let i = 0; i < SUSPENSION_COURSE_SPEC.bumps.length; i++) {
-        const b = SUSPENSION_COURSE_SPEC.bumps[i];
-        if (wx >= b.xMin && wx <= b.xMax) {
-          const dz = wz - b.z;
-          if (Math.abs(dz) < b.halfD) {
-            const h = b.height * 0.5 * (1 + Math.cos((Math.PI * dz) / b.halfD));
-            if (h > maxH) maxH = h;
-          }
+  let maxH = sampleSuspensionLanesHeight(wx, wz);
+  const lx = wx - PERMANENT_OBSTACLE_LANES.bumps;
+  if (
+    Math.abs(lx) <= 3.6 &&
+    wz >= GRID_MAP_SPEC.wallFrontZ - 5 &&
+    wz <= GRID_MAP_SPEC.wallFrontZ + 8
+  ) {
+    for (const ridge of OBSTACLE_SPEC.bumps.ridges) {
+      if (lx >= ridge.xMin && lx <= ridge.xMax) {
+        const dz = wz - (GRID_MAP_SPEC.wallFrontZ + ridge.zOff);
+        if (Math.abs(dz) < ridge.halfD) {
+          const u = dz / ridge.halfD;
+          const h = ridge.height * Math.max(0, 1 - u * u);
+          if (h > maxH) maxH = h;
         }
       }
     }
-    if (wz >= GRID_MAP_SPEC.wallFrontZ - 5 && wz <= GRID_MAP_SPEC.wallFrontZ + 8) {
-      for (const ridge of OBSTACLE_SPEC.bumps.ridges) {
-        if (lx >= ridge.xMin && lx <= ridge.xMax) {
-          const dz = wz - (GRID_MAP_SPEC.wallFrontZ + ridge.zOff);
-          if (Math.abs(dz) < ridge.halfD) {
-            const u = dz / ridge.halfD;
-            const h = ridge.height * Math.max(0, 1 - u * u);
-            if (h > maxH) maxH = h;
-          }
-        }
-      }
-    }
-    return maxH;
   }
-  return 0;
+  return maxH;
 }
 
 function clamp(v: number, min: number, max: number): number {

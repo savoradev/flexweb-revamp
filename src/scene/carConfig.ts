@@ -444,28 +444,73 @@ export const PERMANENT_OBSTACLE_LANES: Record<ImpactType, number> = {
 };
 
 /**
- * Permanent Suspension Articulation & Speed-Bump Test Strip (cleanly spaced on the left at x = -22 m)
- * so drivers can test 4-wheel spring/damper travel, bounce, and sway-bar roll in Free Drive with full clearance from the center wall.
+ * Permanent BeamNG-style suspension test lanes (Hugo's reference videos,
+ * 2026-12-24): light slab, yellow edge lines, black-painted element
+ * ends, no signage. Declarative spec shared by the analytic ground
+ * height (suspensionLanes.ts, per-tire collision) and the instanced
+ * geometry (buildStudio.ts) so visual and collision cannot drift.
+ *
+ * Placement (crash lanes at x=0,±22,±40,±58,±76,±94,±112,±130,±148,
+ * obstacles at z~102 — all untouched):
+ *  1. ribs   x=-22 (the old articulation strip band, replaced):
+ *            trapezoidal full-width ribs + half-height teeth between.
+ *  2. slats  x=-22 chained after the ribs: low rectangular washboard.
+ *  3. logs   x=+31 buffer (pole/offset40): staggered half-cylinders.
+ *  4. whoops x=+49 buffer (offset40/small25): smooth rounded domes.
+ *  5. twist  x=-31 buffer (bumps/ramp): continuous anti-phase sine
+ *            surface, no markings, slow articulation.
+ * Flat entry/exit on every lane; ~30 m of elements per lane.
  */
-export const SUSPENSION_COURSE_SPEC = {
-  laneX: -22,
-  bumps: [
-    // Asymmetric alternating articulation rollers (left / right / left / right)
-    { xMin: -25.0, xMax: -22.1, z: 22.0, halfD: 0.72, height: 0.22, kind: 'roller' as const },
-    { xMin: -21.9, xMax: -19.0, z: 27.5, halfD: 0.72, height: 0.24, kind: 'roller' as const },
-    { xMin: -25.0, xMax: -22.1, z: 33.0, halfD: 0.72, height: 0.26, kind: 'roller' as const },
-    { xMin: -21.9, xMax: -19.0, z: 38.5, halfD: 0.72, height: 0.26, kind: 'roller' as const },
-    // Full-width speed bumps (test pitch, rebound & bottoming out!)
-    { xMin: -25.2, xMax: -18.8, z: 46.0, halfD: 0.62, height: 0.20, kind: 'speedbump' as const },
-    { xMin: -25.2, xMax: -18.8, z: 53.0, halfD: 0.68, height: 0.25, kind: 'speedbump' as const },
-    { xMin: -25.2, xMax: -18.8, z: 60.5, halfD: 0.76, height: 0.30, kind: 'speedbump' as const },
-    // Fast washboard rumble strips
-    { xMin: -25.0, xMax: -19.0, z: 68.0, halfD: 0.34, height: 0.11, kind: 'washboard' as const },
-    { xMin: -25.0, xMax: -19.0, z: 70.4, halfD: 0.34, height: 0.11, kind: 'washboard' as const },
-    { xMin: -25.0, xMax: -19.0, z: 72.8, halfD: 0.34, height: 0.11, kind: 'washboard' as const },
-    { xMin: -25.0, xMax: -19.0, z: 75.2, halfD: 0.34, height: 0.11, kind: 'washboard' as const },
-  ],
-} as const;
+export type SuspensionLaneKind = 'ribs' | 'slats' | 'logs' | 'whoops' | 'twist';
+
+export interface SuspensionLaneSpec {
+  id: string;
+  kind: SuspensionLaneKind;
+  laneX: number;
+  /** Slab / surface extent along z (also the collision gate). */
+  zMin: number;
+  zMax: number;
+  /** Element width across x (twist: full surface width). */
+  width: number;
+  /** Centre z of the first element (twist: start of the sine waves). */
+  firstZ: number;
+  count: number;
+  /** Element spacing along z (twist: wavelength). */
+  pitch: number;
+  /** Element height (logs: half-cylinder radius; twist: sine amplitude). */
+  height: number;
+  /** Ribs only: triangular tooth height between ribs. */
+  toothHeight?: number;
+  /** Logs only: segment length and |centre offset| from lane centre. */
+  segmentLength?: number;
+  segmentOffset?: number;
+  /** Twist only: platform base height the sine surface sits on. */
+  baseHeight?: number;
+}
+
+export const SUSPENSION_LANES_SPEC: readonly SuspensionLaneSpec[] = [
+  {
+    id: 'ribs', kind: 'ribs', laneX: -22, zMin: 19.5, zMax: 54.0,
+    width: 2.9, firstZ: 22, count: 26, pitch: 1.15, height: 0.28, toothHeight: 0.14,
+  },
+  {
+    id: 'slats', kind: 'slats', laneX: -22, zMin: 54.0, zMax: 87.7,
+    width: 2.9, firstZ: 56, count: 40, pitch: 0.75, height: 0.12,
+  },
+  {
+    id: 'logs', kind: 'logs', laneX: 31, zMin: 19.5, zMax: 58.2,
+    width: 3.2, firstZ: 22, count: 26, pitch: 1.35, height: 0.15,
+    segmentLength: 1.55, segmentOffset: 0.82,
+  },
+  {
+    id: 'whoops', kind: 'whoops', laneX: 49, zMin: 19.0, zMax: 54.5,
+    width: 3.0, firstZ: 22, count: 9, pitch: 3.6, height: 0.30,
+  },
+  {
+    id: 'twist', kind: 'twist', laneX: -31, zMin: 17.0, zMax: 67.0,
+    width: 4.6, firstZ: 22, count: 8, pitch: 5.0, height: 0.33, baseHeight: 0.32,
+  },
+];
 
 export type SuspensionPresetId = 'stock' | 'track' | 'stance' | 'offroad' | 'lifted' | 'bouncy';
 

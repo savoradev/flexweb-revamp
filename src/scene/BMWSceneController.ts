@@ -37,6 +37,10 @@ import { HIGHWAY_SPEC } from './highwayLayout';
 import { ExternalObstacle, SmartTrafficManager } from './trafficAI';
 import { TrafficCarRenderer } from './trafficRenderer';
 import { GpuRainSystem } from './rainSystem';
+import {
+  ATMOSPHERE_TRANSITION_SEC,
+  AtmosphereBlender,
+} from './atmosphereTransition';
 import { StradaGradePipeline } from './stradaGrade';
 import {
   computeChaseCameraRig,
@@ -62,6 +66,12 @@ import {
   REPLAY_WHEEL_OFFSET,
   REPLAY_WHEEL_STRIDE,
 } from './replayBuffer';
+import {
+  ReplayCamBasis,
+  ReplayCamVec,
+  rigidReplayOnboardCamera,
+  translateReplayOrbitCamera,
+} from './replayCamera';
 import { JBeamGpuSkinningState } from './jbeamGpuSkinning';
 import {
   CarMeshDeformer,
@@ -328,6 +338,17 @@ export class BMWSceneController {
   private trafficCollisionCooldown = 0;
   private readonly trafficExtraObstacles: ExternalObstacle[] = [];
   private weather: WeatherId = 'clear';
+  // Animated weather/day-night transition (controller side, stepped in
+  // sync with the map rig's blender: same duration/easing). Registered
+  // vars below are the DISPLAYED values; applyAtmosphereTargets writes
+  // the logical targets inside blender.begin's capture.
+  private readonly atmosphere = new AtmosphereBlender();
+  private atmoSaturation = 0.944;
+  private atmoGradeStrength = 1.0;
+  private atmoRainDensity = 0;
+  private atmoWetAmount = 0;
+  private atmoHeadlightBoost = 0.45;
+  private atmoTailLightBoost = 0.35;
   // Crash replay: ring buffer of cage nodes + traffic, recorded live,
   // played back without touching live physics (snapshot/restore).
   private replayBuffer: ReplayRingBuffer | null = null;
@@ -358,6 +379,20 @@ export class BMWSceneController {
   // Replay; driving away again starts a fresh recording segment.
   private replayFrozen = false;
   private replaySettleSec = 0;
+  // Free camera during playback: once Hugo drags / zooms / pans (mouse
+  // or touch, via OrbitControls 'start'), the default chase/onboard
+  // framing stops being rewritten every frame and his chosen offset
+  // follows the replayed car instead (see replayCamera.ts). Picking a
+  // camera preset (C cycle / HUD buttons) hands control back to the
+  // default framing of that preset.
+  private replayCamUserControlled = false;
+  private replayCamHasPrev = false;
+  private readonly replayCamPrevAnchor: ReplayCamVec = { x: 0, y: 0.65, z: 0 };
+  private readonly replayCamAnchor: ReplayCamVec = { x: 0, y: 0.65, z: 0 };
+  private readonly replayCamPrevBasis: ReplayCamBasis = {
+    rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0, fx: 0, fy: 0, fz: 1,
+  };
+  private liveUserOrbitedSnapshot = false;
   public onReplayStateChange?: (active: boolean, availableSec: number) => void;
   private rainElapsedSec = 0;
 
@@ -471,6 +506,12 @@ export class BMWSceneController {
       this.cameraAnimating = false;
       if (this.physics.phase !== 'idle') {
         this.userOrbitedDuringCrash = true;
+      }
+      // Drag, wheel zoom and touch all funnel through OrbitControls
+      // 'start': grabbing the camera during a replay switches playback
+      // to the free follow so the chosen angle is never overwritten.
+      if (this.replayActive) {
+        this.replayCamUserControlled = true;
       }
     });
     this.controls.addEventListener('change', () => {
@@ -605,6 +646,45 @@ export class BMWSceneController {
     this.rainSystem = new GpuRainSystem(650);
     this.rainSystem.applyTheme(initialState.studio);
     this.scene.add(this.rainSystem.mesh);
+    // Controller-side transition bindings (saturation, grade strength,
+    // rain density, wet-car amount, vehicle-light boosts, rain streak
+    // colour/opacity). Initial displayed values match the boot state so
+    // the first user change eases from exactly what is on screen.
+    this.atmoGradeStrength = initialState.studio === 'daylight' ? 1.0 : 0.55;
+    this.atmoHeadlightBoost =
+      initialState.studio === 'midnight' ? 1.25 : initialState.studio === 'dark' ? 0.95 : 0.45;
+    this.atmoTailLightBoost =
+      initialState.studio === 'midnight' ? 1.4 : initialState.studio === 'dark' ? 1.05 : 0.35;
+    const regAtmo = (get: () => number, set: (v: number) => void) =>
+      this.atmosphere.registerNumber(get, set);
+    regAtmo(() => this.atmoSaturation, (v) => {
+      this.atmoSaturation = v;
+      this.gradePipeline?.setSaturation(v);
+    });
+    regAtmo(() => this.atmoGradeStrength, (v) => {
+      this.atmoGradeStrength = v;
+      this.gradePipeline?.setStrength(v);
+    });
+    regAtmo(() => this.atmoRainDensity, (v) => {
+      this.atmoRainDensity = v;
+      this.rainSystem.setDensity(v);
+    });
+    regAtmo(() => this.atmoWetAmount, (v) => {
+      this.atmoWetAmount = v;
+    });
+    regAtmo(() => this.atmoHeadlightBoost, (v) => {
+      this.atmoHeadlightBoost = v;
+    });
+    regAtmo(() => this.atmoTailLightBoost, (v) => {
+      this.atmoTailLightBoost = v;
+    });
+    regAtmo(
+      () => this.rainSystem.baseOpacityValue,
+      (v) => {
+        this.rainSystem.baseOpacityValue = v;
+      }
+    );
+    this.atmosphere.registerColor(this.rainSystem.colorValue);
     this.crashAudio = new CrashAudioEngine();
     this.crashAudio.setEngineProfile(initialState.carModel === 'bmw-x7-m60i' ? 'v8' : 'i6');
     this.physics.setVehicleModel(initialState.carModel);
@@ -1843,6 +1923,10 @@ export class BMWSceneController {
     }
     this.captureReplayVisual(this.liveVisualSnapshot);
     this.liveDebrisSnapshot = this.crashEffects.snapshotReplayDebris();
+    // Default framing until Hugo grabs the camera during playback.
+    this.liveUserOrbitedSnapshot = this.userOrbitedDuringCrash;
+    this.replayCamUserControlled = false;
+    this.replayCamHasPrev = false;
     this.replayActive = true;
     this.replayTimeSec = this.replayBuffer.replayStartTimeSec(6);
     this.replayEndTimeSec = this.replayBuffer.endTimeSec();
@@ -1890,6 +1974,27 @@ export class BMWSceneController {
       this.activeEntry.rig.steeringWheel.rotation.z =
         -this.liveVisualSnapshot[REPLAY_DAMAGE_OFFSET + 9] * 4.5;
     }
+    // Camera hand-back, no jump and no residual offset: a chase angle
+    // chosen during playback keeps orbiting the live wreck (same as
+    // orbiting during the crash itself); onboard snaps back onto the
+    // live eye point so driving away is never left with a frozen
+    // world-space camera; untouched playback restores the pre-replay
+    // orbit state and the live loop lerps to its default framing.
+    if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
+      this.userOrbitedDuringCrash = false;
+      this.updateOnboardCamera(this.state.camera, 1.0);
+    } else if (this.state.camera === 'chase') {
+      this.userOrbitedDuringCrash =
+        this.replayCamUserControlled || this.liveUserOrbitedSnapshot;
+      this.prevFollowX = this.physics.cabinCenterX;
+      this.prevFollowY = this.physics.cabinCenterY;
+      this.prevFollowZ = this.physics.cabinCenterZ;
+      this.hasPrevFollow = true;
+    } else {
+      this.userOrbitedDuringCrash = this.liveUserOrbitedSnapshot;
+    }
+    this.replayCamUserControlled = false;
+    this.replayCamHasPrev = false;
     this.shadowDirty = true;
     this.emitTelemetry(true, telemetry);
     this.onReplayStateChange?.(false, this.replayAvailableSec());
@@ -2150,11 +2255,76 @@ export class BMWSceneController {
     telemetry.speedKmh = meta.speedKmh;
     telemetry.rpm = meta.rpm;
     this.emitTelemetry(false, telemetry);
-    if (this.state.camera === 'chase') {
-      this.updateCrashChaseCamera(1 - Math.exp(-5.5 * dt));
-    } else if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
-      this.updateOnboardCamera(this.state.camera, 1 - Math.exp(-18.0 * dt));
+    // Camera: default framing until Hugo grabs it, then his chosen
+    // offset follows the replayed car with no snap-back. This used to
+    // rewrite the default chase/onboard pose every frame regardless of
+    // input, so dragging during a replay visibly fought the playback
+    // and forced the camera back to normal.
+    const camAnchor = this.replayCamAnchor;
+    camAnchor.x = this.physics.cabinCenterX;
+    camAnchor.y = this.physics.cabinCenterY;
+    camAnchor.z = this.physics.cabinCenterZ;
+    if (
+      !this.replayCamUserControlled &&
+      (this.state.camera === 'chase' ||
+        this.state.camera === 'cockpit' ||
+        this.state.camera === 'hood')
+    ) {
+      if (this.state.camera === 'chase') {
+        this.updateCrashChaseCamera(1 - Math.exp(-5.5 * dt));
+      } else {
+        this.updateOnboardCamera(this.state.camera, 1 - Math.exp(-18.0 * dt));
+      }
+    } else if (this.replayCamHasPrev) {
+      // User-grabbed chase/onboard, plus car-relative presets
+      // (hero/front/side/rear/wheel) even untouched: keep the offset,
+      // follow the replayed car. World-fixed presets
+      // (grid100/overview/wall) stay put, as live.
+      if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
+        // Look-around: eye + gaze carried rigidly with the cabin.
+        rigidReplayOnboardCamera(
+          this.camera.position,
+          this.controls.target,
+          this.replayCamPrevAnchor,
+          this.replayCamPrevBasis,
+          camAnchor,
+          this.physics.livePose
+        );
+        this.controls.update();
+      } else if (
+        this.state.camera === 'chase' ||
+        this.state.camera === 'hero' ||
+        this.state.camera === 'front' ||
+        this.state.camera === 'side' ||
+        this.state.camera === 'rear' ||
+        this.state.camera === 'wheel'
+      ) {
+        // Orbit: keep the exact angle/distance/pan, track the car.
+        translateReplayOrbitCamera(
+          this.camera.position,
+          this.controls.target,
+          this.replayCamPrevAnchor,
+          camAnchor
+        );
+        this.controls.update();
+      }
+      // grid100/overview/wall-side/wall-34: free orbit around a fixed
+      // lab viewpoint, nothing to follow.
     }
+    this.replayCamPrevAnchor.x = camAnchor.x;
+    this.replayCamPrevAnchor.y = camAnchor.y;
+    this.replayCamPrevAnchor.z = camAnchor.z;
+    const pose = this.physics.livePose;
+    this.replayCamPrevBasis.rx = pose.rx;
+    this.replayCamPrevBasis.ry = pose.ry;
+    this.replayCamPrevBasis.rz = pose.rz;
+    this.replayCamPrevBasis.ux = pose.ux;
+    this.replayCamPrevBasis.uy = pose.uy;
+    this.replayCamPrevBasis.uz = pose.uz;
+    this.replayCamPrevBasis.fx = pose.fx;
+    this.replayCamPrevBasis.fy = pose.fy;
+    this.replayCamPrevBasis.fz = pose.fz;
+    this.replayCamHasPrev = true;
     this.crashAudio.updateContinuousAudio({
       rpm: Math.max(820, meta.rpm),
       throttle: 0,
@@ -2303,6 +2473,8 @@ export class BMWSceneController {
     this.state.camera = presetId;
     const preset = getCameraPreset(presetId);
     this.targetFov = preset.fov;
+    this.replayCamUserControlled = false;
+    this.replayCamHasPrev = false;
 
     if (presetId === 'chase') {
       this.userOrbitedDuringCrash = false;
@@ -2387,31 +2559,41 @@ export class BMWSceneController {
       }
     }
     if (prev.studio !== next.studio) {
-      const envVariant = this.mapMode === 'lago' ? 'lago' : 'grid';
-      let cachedEnv = this.envRenderTargetCache.get(`${envVariant}:${next.studio}`);
-      if (!cachedEnv) {
-        cachedEnv = createAutomotiveStudioEnvironment(
-          this.renderer,
-          next.studio,
-          this.cloudRenderTarget.texture,
-          envVariant
-        );
-        this.envRenderTargetCache.set(`${envVariant}:${next.studio}`, cachedEnv);
-      }
-      this.envRenderTarget = cachedEnv;
-      this.scene.environment = this.envRenderTarget.texture;
-      this.studio.applyTheme(getStudioTheme(next.studio), this.scene, this.renderer);
-      this.applyQualityAndResolution();
-      this.gradePipeline?.setStrength(next.studio === 'daylight' ? 1.0 : 0.55);
-      this.rainSystem.applyTheme(next.studio);
-      this.trafficRenderer?.setNightMode(next.studio !== 'daylight');
-      this.studio.setWeather?.(this.weather);
-      this.updateVehicleLighting();
-      this.shadowDirty = true;
+      // Animated day/night transition. The env TEXTURE still swaps
+      // instantly (PMREM per theme); the animated environmentIntensity
+      // softens it. Rig applyTheme begins its transition, then
+      // setWeather re-begins from the same displayed state toward the
+      // same target (same tick: no jump, no double fade).
+      this.beginAtmosphereTransition(() => {
+        const envVariant = this.mapMode === 'lago' ? 'lago' : 'grid';
+        let cachedEnv = this.envRenderTargetCache.get(`${envVariant}:${next.studio}`);
+        if (!cachedEnv) {
+          cachedEnv = createAutomotiveStudioEnvironment(
+            this.renderer,
+            next.studio,
+            this.cloudRenderTarget.texture,
+            envVariant
+          );
+          this.envRenderTargetCache.set(`${envVariant}:${next.studio}`, cachedEnv);
+        }
+        this.envRenderTarget = cachedEnv;
+        this.scene.environment = this.envRenderTarget.texture;
+        this.studio.applyTheme(getStudioTheme(next.studio), this.scene, this.renderer);
+        this.applyQualityAndResolution();
+        this.applyAtmosphereTargets(next.studio, this.weather);
+        this.trafficRenderer?.setNightMode(next.studio !== 'daylight');
+        this.studio.setWeather?.(this.weather);
+        this.updateVehicleLighting();
+        this.shadowDirty = true;
+      });
     }
 
     if (cameraPresetTriggered) {
       this.userOrbitedDuringCrash = false;
+      // C cycle / HUD camera buttons work during playback too: the new
+      // preset's default framing takes over until Hugo grabs it again.
+      this.replayCamUserControlled = false;
+      this.replayCamHasPrev = false;
       const preset = getCameraPreset(cameraPresetTriggered);
       this.targetFov = preset.fov;
 
@@ -2441,7 +2623,10 @@ export class BMWSceneController {
           preset.target[2] + zOffset
         );
 
-        if (this.isSoftwareGl) {
+        // During replay the preset transition animation never runs
+        // (stepAnimations returns early for playback), so snap instead
+        // of leaving the camera frozen at the previous preset.
+        if (this.isSoftwareGl || this.replayActive) {
           this.camera.position.copy(_targetCamPos);
           this.controls.target.copy(_targetLookAt);
           this.camera.fov = this.computeResponsiveFov(this.targetFov, this.camera.aspect);
@@ -3303,9 +3488,9 @@ export class BMWSceneController {
 
   private updateVehicleLighting(telemetry?: CrashTelemetry): void {
     const mode = this.state.lightMode;
-    const isNight = this.state.studio === 'midnight';
-    const isDusk = this.state.studio === 'dark';
-    const nightBoost = isNight ? 1.25 : isDusk ? 0.95 : 0.45;
+    // Animated with the day/night transition (targets: day 0.45,
+    // dusk 0.95, midnight 1.25) instead of snapping on theme change.
+    const nightBoost = this.atmoHeadlightBoost;
 
     const dmgL = telemetry?.leftHeadlightDamage ?? 0;
     const dmgR = telemetry?.rightHeadlightDamage ?? 0;
@@ -3335,7 +3520,7 @@ export class BMWSceneController {
     const isBrakingNow = this.physics.phase === 'driving' && this.physics.driveIsBraking;
     const tailBase = mode === 'full' ? 28 : mode === 'drl' ? 16 : isBrakingNow ? 36 : 0;
     const tailBoost = isBrakingNow ? 1.85 : 1.0;
-    const tailNight = isNight ? 1.4 : isDusk ? 1.05 : 0.35;
+    const tailNight = this.atmoTailLightBoost;
     const tailIntensity = tailBase * tailBoost * tailNight;
     this.taillightGlowLight.intensity = tailIntensity > 0.2 ? tailIntensity : 0;
     this.taillightGlowLight.visible = true;
@@ -3455,27 +3640,33 @@ export class BMWSceneController {
     if (this.renderer.shadowMap.type !== desiredShadowType) {
       this.renderer.shadowMap.type = desiredShadowType;
     }
+    // Env intensity = animated per-map base x quality factor. The rig
+    // owns the displayed base (it animates during weather/day-night
+    // transitions) and writes base*factor; overwriting
+    // scene.environmentIntensity here would snap the transition.
+    const envQualityFactor =
+      q === 'low' ? 0.78 : q === 'medium' ? 0.92 : q === 'ultra' ? 1.06 : 1.0;
     if (q === 'low') {
       this.renderer.shadowMap.enabled = false;
       this.studio.setShadowQuality(false, 512);
-      this.scene.environmentIntensity = envBase * 0.78;
     } else if (q === 'medium') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 1024);
-      this.scene.environmentIntensity = envBase * 0.92;
     } else if (q === 'ultra') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 2048);
-      this.scene.environmentIntensity = envBase * 1.06;
     } else if (q === 'high') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 1536);
-      this.scene.environmentIntensity = envBase;
     } else {
       // 'auto': balanced 1024 shadow map + 4-tap PCF for smooth 60 FPS even during screen recording
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 1024);
-      this.scene.environmentIntensity = envBase;
+    }
+    if (this.studio.setEnvironmentQualityFactor) {
+      this.studio.setEnvironmentQualityFactor(envQualityFactor);
+    } else {
+      this.scene.environmentIntensity = envBase * envQualityFactor;
     }
 
     // 1b. Anisotropic filtering per tier (road grain/markings at grazing
@@ -3639,23 +3830,61 @@ export class BMWSceneController {
     }
   }
 
-  public setWeather(weather: WeatherId): void {
-    this.weather = weather;
+  /**
+   * Logical atmosphere targets for (studio, weather). Always writes the
+   * FULL set so an interrupted transition re-targets every value, never
+   * settling at a mid-fade saturation/density. Called inside
+   * atmosphere.begin's capture; displayed values are restored after.
+   */
+  private applyAtmosphereTargets(studio: StudioId, weather: WeatherId): void {
     const isRain = weather === 'rain';
     // STRADA recipe: saturation 0.944 clear, -0.091 under rain.
-    this.gradePipeline?.setSaturation(isRain ? 0.853 : 0.944);
-    this.rainSystem.setEnabled(isRain);
-    this.rainSystem.applyTheme(this.state.studio);
-    this.studio.setWeather?.(weather);
-    // Env intensity base is weather-aware per map (rain grey sky reflects
-    // far less); re-apply so base x quality factor takes effect now.
-    this.applyQualityAndResolution();
-    const amt = isRain ? 1.0 : 0.0;
+    this.atmoSaturation = isRain ? 0.853 : 0.944;
+    this.gradePipeline?.setSaturation(this.atmoSaturation);
+    this.atmoGradeStrength = studio === 'daylight' ? 1.0 : 0.55;
+    this.gradePipeline?.setStrength(this.atmoGradeStrength);
+    this.atmoRainDensity = isRain ? 1 : 0;
+    this.rainSystem.setDensity(this.atmoRainDensity);
+    this.atmoWetAmount = isRain ? 1 : 0;
+    this.atmoHeadlightBoost = studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : 0.45;
+    this.atmoTailLightBoost = studio === 'midnight' ? 1.4 : studio === 'dark' ? 1.05 : 0.35;
+    this.rainSystem.applyTheme(studio);
+  }
+
+  private applyWetCarState(): void {
     for (const fv of this.fleet) {
-      fv.gpuSkin.setRainState(amt, this.rainElapsedSec, Math.abs(fv.physics.carForwardSpeedMs));
+      fv.gpuSkin.setRainState(
+        this.atmoWetAmount,
+        this.rainElapsedSec,
+        Math.abs(fv.physics.carForwardSpeedMs)
+      );
     }
-    this.opponentGpuSkin.setRainState(amt, this.rainElapsedSec, Math.abs(this.opponentPhysics.carForwardSpeedMs));
+    this.opponentGpuSkin.setRainState(
+      this.atmoWetAmount,
+      this.rainElapsedSec,
+      Math.abs(this.opponentPhysics.carForwardSpeedMs)
+    );
+  }
+
+  /** Begin a synced controller+rig transition around an instant apply. */
+  private beginAtmosphereTransition(applyTarget: () => void): void {
+    this.atmosphere.begin(applyTarget, ATMOSPHERE_TRANSITION_SEC);
+    // Derived state was synced to targets during capture; re-apply the
+    // restored displayed values so the click frame does not jump.
+    this.updateVehicleLighting();
+    this.applyWetCarState();
     this.requestRender();
+  }
+
+  public setWeather(weather: WeatherId): void {
+    this.weather = weather;
+    this.beginAtmosphereTransition(() => {
+      this.applyAtmosphereTargets(this.state.studio, weather);
+      this.studio.setWeather?.(weather);
+      // Env base is weather-aware per map; quality factor is handed to
+      // the rig, which writes animatedBase*factor (exact when settled).
+      this.applyQualityAndResolution();
+    });
   }
 
   public setTrafficEnabled(enabled: boolean): void {
@@ -3669,7 +3898,20 @@ export class BMWSceneController {
 
   private stepAnimations(dt: number): boolean {
     let stillActive = false;
+    // Rig blender steps inside updateSky; controller blender steps here,
+    // same duration/easing. Both run before the replay early-return, so
+    // a transition started during playback still animates.
     this.studio.updateSky(dt);
+    const controllerWasActive = this.atmosphere.active;
+    const controllerTransitionActive = this.atmosphere.step(dt);
+    if (controllerTransitionActive || controllerWasActive) {
+      this.updateVehicleLighting();
+      this.applyWetCarState();
+    }
+    if (controllerTransitionActive || this.studio.atmosphereActive?.()) {
+      stillActive = true;
+      this.shadowDirty = true;
+    }
 
     if (this.replayActive) {
       this.stepReplayPlayback(dt);
@@ -3745,7 +3987,7 @@ export class BMWSceneController {
       stillActive = true;
     }
 
-    if (this.weather === 'rain') {
+    if (this.weather === 'rain' || this.atmoRainDensity > 0.001) {
       this.rainElapsedSec += dt;
       const p = this.physics.livePose;
       const spd = this.physics.carForwardSpeedMs;
@@ -3756,10 +3998,7 @@ export class BMWSceneController {
         p.fx * spd,
         p.fz * spd
       );
-      for (const fv of this.fleet) {
-        fv.gpuSkin.setRainState(1.0, this.rainElapsedSec, Math.abs(fv.physics.carForwardSpeedMs));
-      }
-      this.opponentGpuSkin.setRainState(1.0, this.rainElapsedSec, Math.abs(this.opponentPhysics.carForwardSpeedMs));
+      this.applyWetCarState();
       stillActive = true;
     }
 

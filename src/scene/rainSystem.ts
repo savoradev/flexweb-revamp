@@ -131,20 +131,54 @@ export class GpuRainSystem {
     this.mesh.renderOrder = 25;
   }
 
+  private density = 0;
+  private baseOpacity = 0.26;
+
+  /**
+   * Progressive rain density 0..1 for animated weather transitions:
+   * streak opacity scales with density, mesh visible as soon as
+   * density > 0 and hidden exactly at 0 (rain starts/stops gradually
+   * instead of popping at full strength).
+   */
+  public setDensity(density: number): void {
+    this.density = Math.max(0, Math.min(1, density));
+    this.mesh.visible = this.density > 0;
+    this.uniforms.uOpacity.value = this.baseOpacity * this.density;
+  }
+
+  public get densityValue(): number {
+    return this.density;
+  }
+
+  /** Theme base opacity (registered with the controller blender). */
+  public get baseOpacityValue(): number {
+    return this.baseOpacity;
+  }
+
+  public set baseOpacityValue(value: number) {
+    this.baseOpacity = value;
+    this.uniforms.uOpacity.value = value * this.density;
+  }
+
+  /** Live streak colour object (registered with the controller blender). */
+  public get colorValue(): THREE.Color {
+    return this.uniforms.uColor.value;
+  }
+
   public setEnabled(enabled: boolean): void {
-    this.mesh.visible = enabled;
+    this.setDensity(enabled ? 1 : 0);
   }
 
   public applyTheme(studio: StudioId): void {
     if (studio === 'midnight') {
       this.uniforms.uColor.value.set('#a8c4e4');
-      this.uniforms.uOpacity.value = 0.34;
+      this.baseOpacityValue = 0.34;
     } else if (studio === 'dark') {
       this.uniforms.uColor.value.set('#d8c4b0');
-      this.uniforms.uOpacity.value = 0.30;
+      this.baseOpacityValue = 0.30;
     } else {
       this.uniforms.uColor.value.set('#d4e2f0');
-      this.uniforms.uOpacity.value = 0.26;
+      this.baseOpacityValue = 0.26;
     }
   }
 

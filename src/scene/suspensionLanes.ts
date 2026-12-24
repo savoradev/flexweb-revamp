@@ -1,0 +1,148 @@
+import { SUSPENSION_LANES_SPEC, SuspensionLaneSpec } from './carConfig';
+
+/**
+ * Analytic ground height for the BeamNG-style suspension lanes.
+ * One function drives per-tire collision (softBodyPhysics
+ * sampleWorldGroundHeight) and the whoops/twist geometry sampling
+ * (buildStudio), so the surface the wheels feel is the surface drawn.
+ *
+ * Sharp visual edges (trapezoid ribs, rectangular slats) are softened
+ * by a few centimetres here for solver stability at 30-50 km/h; the
+ * geometry stays crisp. The vehicle solver additionally clamps ground
+ * rise rate / heave / pitch / roll, so no profile can catapult the car.
+ */
+
+function clamp01(v: number): number {
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+function smooth01(v: number): number {
+  const t = clamp01(v);
+  return t * t * (3 - 2 * t);
+}
+
+/** Rib trapezoid cross-section (visual: base half 0.44, top half 0.16). */
+export const RIB_BASE_HALF = 0.44;
+export const RIB_TOP_HALF = 0.16;
+/** Tooth triangle cross-section half-base. */
+export const TOOTH_BASE_HALF = 0.2;
+/** Slat depth half (visual box depth 0.44). */
+export const SLAT_HALF_DEPTH = 0.22;
+
+function ribsHeight(lane: SuspensionLaneSpec, wz: number): number {
+  const u = wz - lane.firstZ;
+  const k = Math.round(u / lane.pitch);
+  if (k < 0 || k >= lane.count) return 0;
+  const signedDz = u - k * lane.pitch;
+  const dz = Math.abs(signedDz);
+  // Trapezoid with ~5 cm edge softening on both flanks.
+  const rib =
+    lane.height *
+    smooth01((RIB_BASE_HALF + 0.05 - dz) / (RIB_BASE_HALF - RIB_TOP_HALF + 0.1));
+  // Half-height triangular tooth midway between ribs (interior only:
+  // flat entry before the first rib and flat exit after the last).
+  const towardInterior =
+    (signedDz > 0 && k < lane.count - 1) || (signedDz < 0 && k > 0);
+  const toothDz = Math.abs(dz - lane.pitch / 2);
+  const tooth = towardInterior
+    ? (lane.toothHeight ?? lane.height / 2) *
+      smooth01((TOOTH_BASE_HALF + 0.04 - toothDz) / (TOOTH_BASE_HALF + 0.04))
+    : 0;
+  return Math.max(rib, tooth);
+}
+
+function slatsHeight(lane: SuspensionLaneSpec, wz: number): number {
+  const u = wz - lane.firstZ;
+  const k = Math.round(u / lane.pitch);
+  if (k < 0 || k >= lane.count) return 0;
+  const dz = Math.abs(u - k * lane.pitch);
+  // Flat top, ~8 cm softened edges into the dark grooves.
+  return lane.height * smooth01((SLAT_HALF_DEPTH + 0.08 - dz) / 0.16);
+}
+
+function logsHeight(lane: SuspensionLaneSpec, lx: number, wz: number): number {
+  const u = wz - lane.firstZ;
+  const k = Math.round(u / lane.pitch);
+  if (k < 0 || k >= lane.count) return 0;
+  const dz = u - k * lane.pitch;
+  const r = lane.height;
+  if (Math.abs(dz) >= r) return 0;
+  // Staggered segments: even logs on the left, odd on the right.
+  const segLen = lane.segmentLength ?? 1.55;
+  const segOff = lane.segmentOffset ?? 0.82;
+  const centre = (k % 2 === 0 ? -1 : 1) * segOff;
+  const dx = Math.abs(lx - centre);
+  if (dx >= segLen / 2) return 0;
+  // Rounded segment ends: taper over the last 14 cm.
+  const endTaper = smooth01((segLen / 2 - dx) / 0.14);
+  return Math.sqrt(r * r - dz * dz) * endTaper;
+}
+
+function whoopsHeight(lane: SuspensionLaneSpec, wz: number): number {
+  const start = lane.firstZ - lane.pitch / 2;
+  const end = lane.firstZ + (lane.count - 1) * lane.pitch + lane.pitch / 2;
+  if (wz < start || wz > end) return 0;
+  // Continuous cosine whoops: valley 0, crest height, C1 everywhere.
+  return lane.height * 0.5 * (1 + Math.cos((2 * Math.PI * (wz - lane.firstZ)) / lane.pitch));
+}
+
+function twistHeight(lane: SuspensionLaneSpec, lx: number, wz: number): number {
+  const base = lane.baseHeight ?? 0.32;
+  const waveStart = lane.firstZ;
+  const waveEnd = lane.firstZ + lane.count * lane.pitch;
+  // Entry/exit ramps onto the platform (5 m each), amplitude fades in
+  // over the first wavelength and out over the last.
+  const liftEnv =
+    smooth01((wz - (waveStart - 5)) / 5) * smooth01((waveEnd + 5 - wz) / 5);
+  if (liftEnv <= 0) return 0;
+  const ampEnv =
+    smooth01((wz - waveStart) / lane.pitch) * smooth01((waveEnd - wz) / lane.pitch);
+  // Left/right traces in anti-phase: lateral factor is odd in lx, ~0.59
+  // at the wheel tracks (±0.79 m) so crest-to-trough at the tires is
+  // ~0.39 m, saturating toward the edges (surface stays above floor).
+  const s = Math.max(-2.2, Math.min(2.2, lx / 1.15));
+  const lat = s / (1 + 0.35 * s * s);
+  const sine = Math.sin((2 * Math.PI * (wz - waveStart)) / lane.pitch);
+  return base * liftEnv + lane.height * sine * lat * ampEnv * liftEnv;
+}
+
+/** Height of one lane at world (wx, wz); 0 outside its bounds. */
+export function sampleSuspensionLaneHeight(
+  lane: SuspensionLaneSpec,
+  wx: number,
+  wz: number
+): number {
+  const lx = wx - lane.laneX;
+  if (Math.abs(lx) > lane.width / 2 + 0.05) return 0;
+  if (wz < lane.zMin || wz > lane.zMax) return 0;
+  switch (lane.kind) {
+    case 'ribs':
+      return Math.abs(lx) <= lane.width / 2 ? ribsHeight(lane, wz) : 0;
+    case 'slats':
+      return Math.abs(lx) <= lane.width / 2 ? slatsHeight(lane, wz) : 0;
+    case 'logs':
+      return logsHeight(lane, lx, wz);
+    case 'whoops':
+      return Math.abs(lx) <= lane.width / 2 ? whoopsHeight(lane, wz) : 0;
+    case 'twist':
+      return twistHeight(lane, lx, wz);
+  }
+}
+
+/**
+ * Height over all suspension lanes. Bounds test per lane first (5 cheap
+ * rectangle checks), profile math only inside a lane — negligible next
+ * to the per-tire solver work, and open tarmac returns exact 0.
+ */
+export function sampleSuspensionLanesHeight(wx: number, wz: number): number {
+  let maxH = 0;
+  for (let i = 0; i < SUSPENSION_LANES_SPEC.length; i++) {
+    const lane = SUSPENSION_LANES_SPEC[i];
+    if (wz < lane.zMin || wz > lane.zMax) continue;
+    const lx = wx - lane.laneX;
+    if (Math.abs(lx) > lane.width / 2 + 0.05) continue;
+    const h = sampleSuspensionLaneHeight(lane, wx, wz);
+    if (h > maxH) maxH = h;
+  }
+  return maxH;
+}

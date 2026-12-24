@@ -5,6 +5,10 @@ import { MdbTrolleyState } from './softBodyPhysics';
 import { StudioRig } from './buildStudio';
 import { createCityTextureAtlas } from './cityTextures';
 import { HIGHWAY_SPEC, computeRecycledChunkZ } from './highwayLayout';
+import {
+  ATMOSPHERE_TRANSITION_SEC,
+  AtmosphereBlender,
+} from './atmosphereTransition';
 
 /**
  * Endless Divided Interstate Highway Environment ("Pacific Coast Expressway")
@@ -807,6 +811,59 @@ export function buildHighwayMap(
     }
   };
 
+  // Animated transitions: persistent background/fog + every value
+  // syncAtmosphereAndWetness writes registered with the blender.
+  const bgColor = new THREE.Color('#dce6f0');
+  const fogObj = new THREE.Fog('#dce6f0', 210, 490);
+  const atmosphere = new AtmosphereBlender();
+  let displayedExposure = 1.02;
+  let displayedEnvBase = 1.35;
+  let envQualityFactor = 1;
+  const setDisplayedExposure = (v: number) => {
+    displayedExposure = v;
+    if (lastRenderer) lastRenderer.toneMappingExposure = v;
+  };
+  const setDisplayedEnvBase = (v: number) => {
+    displayedEnvBase = v;
+    scene.environmentIntensity = v * envQualityFactor;
+  };
+  atmosphere.registerColor(bgColor);
+  atmosphere.registerColor(fogObj.color);
+  atmosphere.registerNumber(() => fogObj.near, (v) => { fogObj.near = v; });
+  atmosphere.registerNumber(() => fogObj.far, (v) => { fogObj.far = v; });
+  for (const c of [
+    skyUniforms.uZenith.value, skyUniforms.uMidSky.value, skyUniforms.uHorizon.value,
+    skyUniforms.uGround.value, skyUniforms.uCloudLit.value, skyUniforms.uCloudShade.value,
+    skyUniforms.uSunColor.value, puddleUniforms.uSkyHorizon.value,
+    puddleUniforms.uSkyZenith.value, roadMat.color,
+    keyLight.color, hemiLight.color, hemiLight.groundColor, rimLight.color,
+  ]) atmosphere.registerColor(c);
+  const regNum = (get: () => number, set: (v: number) => void) =>
+    atmosphere.registerNumber(get, set);
+  regNum(() => skyUniforms.uSunStrength.value, (v) => { skyUniforms.uSunStrength.value = v; });
+  regNum(() => skyUniforms.uCloudCoverage.value, (v) => { skyUniforms.uCloudCoverage.value = v; });
+  regNum(() => skyUniforms.uStarStrength.value, (v) => { skyUniforms.uStarStrength.value = v; });
+  regNum(() => lampGlowMat.emissiveIntensity, (v) => { lampGlowMat.emissiveIntensity = v; });
+  regNum(() => lightPoolMat.opacity, (v) => { lightPoolMat.opacity = v; });
+  regNum(() => reflectorAmberMat.emissiveIntensity, (v) => { reflectorAmberMat.emissiveIntensity = v; });
+  for (const sm of signMats) {
+    regNum(() => sm.emissiveIntensity, (v) => { sm.emissiveIntensity = v; });
+  }
+  regNum(() => streetLampIntensity, (v) => { streetLampIntensity = v; });
+  regNum(() => puddleUniforms.uRainAmount.value, (v) => { puddleUniforms.uRainAmount.value = v; });
+  regNum(() => puddleUniforms.uIsNight.value, (v) => { puddleUniforms.uIsNight.value = v; });
+  regNum(() => roadMat.envMapIntensity, (v) => { roadMat.envMapIntensity = v; });
+  regNum(() => roadMat.roughness, (v) => { roadMat.roughness = v; });
+  regNum(() => keyLight.intensity, (v) => { keyLight.intensity = v; });
+  regNum(() => hemiLight.intensity, (v) => { hemiLight.intensity = v; });
+  regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
+  regNum(() => displayedExposure, setDisplayedExposure);
+  regNum(() => displayedEnvBase, setDisplayedEnvBase);
+  atmosphere.registerTwilightWarm(skyUniforms.uSunColor.value, { r: 1, g: 0.3, b: 0.06 }, 0.45);
+  atmosphere.registerTwilightWarm(keyLight.color, { r: 1, g: 0.34, b: 0.08 }, 0.4);
+  let atmosphereReady = false;
+  let transitionWarm = false;
+
   const syncAtmosphereAndWetness = (targetScene: THREE.Scene, renderer?: THREE.WebGLRenderer) => {
     const isNight = currentThemeId === 'midnight';
     const isSunset = currentThemeId === 'dark';
@@ -817,20 +874,14 @@ export function buildHighwayMap(
         ? isNight ? '#090f1c' : isSunset ? '#494e5a' : '#8d99a6'
         : currentTheme.fogHex;
       const bgHex = isRain ? fogCol : currentTheme.bgHex;
-      if (targetScene.background instanceof THREE.Color) {
-        targetScene.background.set(bgHex);
-      } else {
-        targetScene.background = new THREE.Color(bgHex);
-      }
+      bgColor.set(bgHex);
+      targetScene.background = bgColor;
       const fogNear = isRain ? (isNight ? 85 : 105) : currentThemeId === 'daylight' ? 210 : 130;
       const fogFar = isRain ? (isNight ? 320 : 350) : currentThemeId === 'daylight' ? 490 : 390;
-      if (targetScene.fog instanceof THREE.Fog) {
-        targetScene.fog.color.set(fogCol);
-        targetScene.fog.near = fogNear;
-        targetScene.fog.far = fogFar;
-      } else {
-        targetScene.fog = new THREE.Fog(fogCol, fogNear, fogFar);
-      }
+      fogObj.color.set(fogCol);
+      fogObj.near = fogNear;
+      fogObj.far = fogFar;
+      targetScene.fog = fogObj;
     }
 
     if (currentThemeId === 'daylight') {
@@ -895,8 +946,18 @@ export function buildHighwayMap(
       rimLight.color.set(isNight ? '#ffdfa8' : currentTheme.rimColor);
       rimLight.intensity = isNight ? 0.30 : currentTheme.rimIntensity * (isRain ? 0.5 : 0.68);
       if (renderer) {
-        renderer.toneMappingExposure = currentTheme.exposure * (isNight ? 1.1 : isRain ? 0.86 : 1.0);
+        lastRenderer = renderer;
+        setDisplayedExposure(
+          currentTheme.exposure * (isNight ? 1.1 : isRain ? 0.86 : 1.0)
+        );
       }
+      setDisplayedEnvBase(
+        currentThemeId === 'daylight'
+          ? isRain
+            ? 0.55
+            : 1.35
+          : currentTheme.envIntensity * (isRain ? 0.7 : 1.0)
+      );
     }
     // Never flip keyLight.castShadow between Day and Night -> ZERO shader recompilation freeze!
     keyLight.castShadow = !isSoftwareGl && shadowsAllowed;
@@ -905,10 +966,31 @@ export function buildHighwayMap(
   return {
     group,
     applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+      const wasDaylight = currentThemeId === 'daylight';
       currentTheme = theme;
       currentThemeId = theme.id;
       lastRenderer = renderer;
-      syncAtmosphereAndWetness(targetScene, renderer);
+      if (!atmosphereReady) {
+        atmosphereReady = true;
+        syncAtmosphereAndWetness(targetScene, renderer);
+        return;
+      }
+      const warm =
+        wasDaylight !== (theme.id === 'daylight') ||
+        (atmosphere.active && transitionWarm);
+      transitionWarm = warm;
+      atmosphere.begin(
+        () => syncAtmosphereAndWetness(targetScene, renderer),
+        ATMOSPHERE_TRANSITION_SEC,
+        { twilightWarm: warm }
+      );
+      // PointLights were set to target intensity during capture.
+      updateNearestHighwayLamps(lastCarZ);
+    },
+    atmosphereActive: () => atmosphere.active,
+    setEnvironmentQualityFactor: (factor: number) => {
+      envQualityFactor = factor;
+      scene.environmentIntensity = displayedEnvBase * factor;
     },
     environmentIntensityBase: (theme: StudioTheme) =>
       theme.id === 'daylight'
@@ -918,7 +1000,18 @@ export function buildHighwayMap(
         : theme.envIntensity * (currentWeather === 'rain' ? 0.7 : 1.0),
     setWeather(weather: WeatherId) {
       currentWeather = weather;
-      syncAtmosphereAndWetness(scene, lastRenderer ?? undefined);
+      if (!atmosphereReady) {
+        syncAtmosphereAndWetness(scene, lastRenderer ?? undefined);
+        return;
+      }
+      const warm = atmosphere.active && transitionWarm;
+      transitionWarm = warm;
+      atmosphere.begin(
+        () => syncAtmosphereAndWetness(scene, lastRenderer ?? undefined),
+        ATMOSPHERE_TRANSITION_SEC,
+        { twilightWarm: warm }
+      );
+      updateNearestHighwayLamps(lastCarZ);
     },
     setShadowQuality(enabled: boolean, mapSize: number) {
       shadowsAllowed = enabled;
@@ -936,6 +1029,8 @@ export function buildHighwayMap(
     setImpactType(_type: ImpactType) {},
     updateFloorRotation(_deltaAngle: number) {},
     updateSky(dt: number) {
+      const wasActive = atmosphere.active;
+      if (atmosphere.step(dt) || wasActive) updateNearestHighwayLamps(lastCarZ);
       skyUniforms.uTime.value += dt;
       if (puddleUniforms.uRainAmount.value > 0.005) {
         puddleUniforms.uRainTime.value += dt;
