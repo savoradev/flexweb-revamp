@@ -101,13 +101,13 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     bumpMap: textures.paintFlakeBump,
     bumpScale: 0.00032,
     metalness: 0.12,
-    roughness: 0.22,
+    roughness: 0.19,
     ior: 1.50,
     reflectivity: 0.92,
     specularIntensity: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.060,
-    envMapIntensity: 1.0,
+    clearcoatRoughness: 0.070,
+    envMapIntensity: 1.15,
   });
 
   // Rich dark 2x2 twill carbon fiber for mirrors, splitter, skirts & bladed diffuser (readable weave & sculpting!)
@@ -141,9 +141,9 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   // Identical satin-black kidney grille / window rubber seals (strictly symmetrical, never silvery)
   const satinBlackTrim = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#0a0c10'),
-    metalness: 0.12,
-    roughness: 0.36,
-    envMapIntensity: 0.62,
+    metalness: 0.05,
+    roughness: 0.52,
+    envMapIntensity: 0.40,
   });
 
   // Gloss-black Shadowline window surround, roof ditch mouldings & slim B-pillars (crisp dark graphite gloss!)
@@ -196,7 +196,24 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
 
   // Realistic laminated optical windshield glass: crystal-clear view of cabin straight-on + crisp sky Fresnel reflections
   const windshieldGlass = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#192b36'),
+    color: new THREE.Color('#16242e'),
+    metalness: 0.0,
+    roughness: 0.016,
+    ior: 1.52,
+    reflectivity: 1.0,
+    specularIntensity: 1.0,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.014,
+    transparent: true,
+    opacity: 0.18,
+    depthWrite: false,
+    envMapIntensity: 1.25,
+    side: THREE.DoubleSide,
+  });
+  applyAutomotiveGlassFresnel(windshieldGlass, 0.16, 0.68); // direct: cabin/cockpit readable; grazing: near-black reflective like the reference
+
+  const tintedGlass = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color('#101c24'),
     metalness: 0.0,
     roughness: 0.016,
     ior: 1.52,
@@ -207,27 +224,10 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     transparent: true,
     opacity: 0.24,
     depthWrite: false,
-    envMapIntensity: 1.15,
+    envMapIntensity: 1.30,
     side: THREE.DoubleSide,
   });
-  applyAutomotiveGlassFresnel(windshieldGlass, 0.18, 0.62);
-
-  const tintedGlass = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#16242e'),
-    metalness: 0.0,
-    roughness: 0.016,
-    ior: 1.52,
-    reflectivity: 1.0,
-    specularIntensity: 1.0,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.014,
-    transparent: true,
-    opacity: 0.30,
-    depthWrite: false,
-    envMapIntensity: 1.10,
-    side: THREE.DoubleSide,
-  });
-  applyAutomotiveGlassFresnel(tintedGlass, 0.24, 0.66);
+  applyAutomotiveGlassFresnel(tintedGlass, 0.24, 0.74);
 
   // Crystal-clear flush curved polycarbonate headlight outer cover revealing sculpted inner projectors & reflectors
   const headlightLens = new THREE.MeshPhysicalMaterial({
@@ -325,7 +325,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     clearcoat: 1.0,
     clearcoatRoughness: 0.012,
     reflectivity: 1.0,
-    envMapIntensity: 2.45,
+    envMapIntensity: 1.9,
     side: THREE.DoubleSide,
   });
 
@@ -337,8 +337,8 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     bumpMap: textures.tireTreadBump,
     bumpScale: 0.028,
     metalness: 0.0,
-    roughness: 0.92,
-    envMapIntensity: 0.3,
+    roughness: 0.94,
+    envMapIntensity: 0.18,
   });
 
   const tireSidewall = new THREE.MeshStandardMaterial({
@@ -347,8 +347,8 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     bumpMap: textures.tireSidewallBump,
     bumpScale: 0.015,
     metalness: 0.0,
-    roughness: 0.88,
-    envMapIntensity: 0.3,
+    roughness: 0.90,
+    envMapIntensity: 0.18,
   });
 
   // Bi-Color Forged Performance Wheels: diamond-cut metallic spoke faces + rich satin gunmetal barrels
@@ -581,7 +581,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
 
   let baseRoughness = 0.16;
   let baseClearcoat = 1.0;
-  let baseClearcoatRoughness = 0.045;
+  let baseClearcoatRoughness = 0.070;
   let lastWindshieldDmg = -1;
   let lastBodyCrushRatio = -1;
   let lastAppliedHeadlightDmg = -1;
@@ -701,8 +701,8 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
         windshieldGlass.map = shouldCrack ? textures.crackedWindshield : null;
         windshieldGlass.emissiveMap = shouldCrack ? textures.crackedWindshield : null;
         windshieldGlass.emissive.set(shouldCrack ? '#dce8f6' : '#000000');
-        windshieldGlass.color.set(shouldCrack ? '#ffffff' : '#192b36');
-        windshieldGlass.opacity = shouldCrack ? 0.94 : 0.24;
+        windshieldGlass.color.set(shouldCrack ? '#ffffff' : '#16242e');
+        windshieldGlass.opacity = shouldCrack ? 0.94 : 0.18;
         windshieldGlass.needsUpdate = true;
       }
       if (shouldCrack) {

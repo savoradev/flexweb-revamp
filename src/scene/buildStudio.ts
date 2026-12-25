@@ -272,20 +272,33 @@ export function createAutomotiveStudioEnvironment(
     depthWrite: false,
     uniforms: {
       uCloudMap: { value: cloudTex },
+      // Day env = blue-hour teal sky (Hugo's dusk reference): pale cyan
+      // horizon, desaturated teal-blue zenith, so clearcoat streaks read
+      // cold against warm lights. Lago pushed further than Grid.
       uZenith: {
-        value: new THREE.Color(isDay ? '#1b4fa0' : isDark ? '#070d18' : '#010205'),
+        value: new THREE.Color(
+          isDay ? (isLago ? '#274b63' : '#2e5a80') : isDark ? '#070d18' : '#010205'
+        ),
       },
       uMidSky: {
-        value: new THREE.Color(isDay ? '#5e9ad8' : isDark ? '#142034' : '#02050c'),
+        value: new THREE.Color(
+          isDay ? (isLago ? '#5d8296' : '#6d97b5') : isDark ? '#142034' : '#02050c'
+        ),
       },
       uHorizon: {
-        value: new THREE.Color(isDay ? '#fff3df' : isDark ? '#3a4658' : '#060c18'),
+        value: new THREE.Color(
+          isDay ? (isLago ? '#cfe0e2' : '#e6eef0') : isDark ? '#3a4658' : '#060c18'
+        ),
       },
       uCloudLit: {
-        value: new THREE.Color(isDay ? '#fffdf8' : isDark ? '#6f829c' : '#121d30'),
+        value: new THREE.Color(
+          isDay ? (isLago ? '#d8e6e8' : '#eef4f2') : isDark ? '#6f829c' : '#121d30'
+        ),
       },
       uCloudShade: {
-        value: new THREE.Color(isDay ? '#68809f' : isDark ? '#141e2c' : '#03050a'),
+        value: new THREE.Color(
+          isDay ? (isLago ? '#3d5a66' : '#55708a') : isDark ? '#141e2c' : '#03050a'
+        ),
       },
       uGroundNear: {
         value: new THREE.Color(isDay ? '#0b0e13' : isDark ? '#04060a' : '#010102'),
@@ -297,9 +310,9 @@ export function createAutomotiveStudioEnvironment(
       // never a light source sitting on the car (Hugo, 2026-12-23: the
       // Grid glare read as the source itself). Was cloud 2.65 / horizon
       // 1.48 / sun 18 on Grid, sun 12 on Lago.
-      uCloudBoost: { value: isDay ? (isLago ? 1.60 : 1.90) : isDark ? 0.40 : 0.16 },
+      uCloudBoost: { value: isDay ? (isLago ? 1.25 : 1.65) : isDark ? 0.40 : 0.16 },
       uHorizonBoost: { value: isDay ? (isLago ? 1.0 : 1.15) : isDark ? 0.30 : 0.12 },
-      uSunBoost: { value: isDay ? 9.0 : isDark ? 0.15 : 0.05 },
+      uSunBoost: { value: isDay ? (isLago ? 4.5 : 7.0) : isDark ? 0.15 : 0.05 }, // diffuse dusk: no hard sun blob, broad sky streak
       uSunDir: {
         value: isLago
           ? new THREE.Vector3(-24, 15, 48).normalize()
@@ -408,7 +421,7 @@ export function createAutomotiveStudioEnvironment(
   // Soft sigma on both: real clearcoat reflections are broadened by orange
   // peel. Grid was 0.006 (razor mirror), which turned the env sun into a
   // hard white blob on the bodywork; 0.020 keeps a sun glint, not a lamp.
-  const rt = pmrem.fromScene(envScene, isLago ? 0.035 : 0.020);
+  const rt = pmrem.fromScene(envScene, isLago ? 0.055 : 0.030); // blurred elongated sky streaks on clearcoat
 
   domeGeo.dispose();
   domeMat.dispose();
@@ -456,7 +469,7 @@ function buildImpactWallAt100m(
     metalness: 0.78,
   });
   const hazardAccentMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#f97316'),
+    color: new THREE.Color('#cf6226'), // worn safety orange, desaturated
     roughness: 0.42,
     metalness: 0.15,
   });
@@ -695,7 +708,7 @@ function buildSpecialCrashBarriers(
   });
   const hazardTex = createHazardBarrierTexture();
   const orangeRailMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#f97316'),
+    color: new THREE.Color('#cf6226'), // worn safety orange, desaturated
     roughness: 0.42,
     metalness: 0.18,
   });
@@ -1341,9 +1354,9 @@ export function buildAutomotiveStudio(
     bumpMap: textures.floorGrainBump,
     bumpScale: 0.016,
     roughnessMap: textures.floorRoughnessMap,
-    roughness: 0.72,
-    metalness: 0.03,
-    envMapIntensity: 0.78,
+    roughness: 0.88,
+    metalness: 0.0,
+    envMapIntensity: 0.45,
   });
 
   // Rain puddles on the Grid concrete (same zero-extra-pass recipe as
@@ -1439,7 +1452,7 @@ export function buildAutomotiveStudio(
   const laneCenterZ = GRID_MAP_SPEC.wallFrontZ - laneLength / 2;
 
   const laneLineMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#f97316'),
+    color: new THREE.Color('#cf6226'), // worn safety orange, desaturated
     roughness: 0.55,
     metalness: 0.05,
     polygonOffset: true,
@@ -2179,7 +2192,7 @@ export function buildAutomotiveStudio(
     map: textures.contactShadow,
     color: new THREE.Color('#000000'),
     transparent: true,
-    opacity: 0.60,
+    opacity: 0.68,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -2,
@@ -2198,7 +2211,7 @@ export function buildAutomotiveStudio(
     map: textures.wheelShadow,
     color: new THREE.Color('#000000'),
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.80,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -3,
@@ -2253,8 +2266,8 @@ export function buildAutomotiveStudio(
     extraCarShadowMats.push(smat);
   }
 
-  let baseMainShadowOpacity = 0.60;
-  let baseWheelShadowOpacity = 0.72;
+  let baseMainShadowOpacity = 0.68;
+  let baseWheelShadowOpacity = 0.80;
   let footprintScaleX = 1.0;
   let footprintScaleZ = 1.0;
 
@@ -2263,15 +2276,15 @@ export function buildAutomotiveStudio(
   const skyUniforms = {
     uCloudMap: { value: cloudMap ?? null },
     uHasCloudMap: { value: cloudMap ? 1.0 : 0.0 },
-    uZenith: { value: new THREE.Color('#1a52a8') },
-    uMidSky: { value: new THREE.Color('#5d9ce0') },
-    uHorizon: { value: new THREE.Color('#e6edf4') },
+    uZenith: { value: new THREE.Color('#3d6fa8') },
+    uMidSky: { value: new THREE.Color('#82b1d8') },
+    uHorizon: { value: new THREE.Color('#eef2f4') },
     uGround: { value: new THREE.Color('#a6b0ba') },
     uCloudLit: { value: new THREE.Color('#fffdf8') },
     uCloudShade: { value: new THREE.Color('#7c93b2') },
     uSunColor: { value: new THREE.Color('#ffe8be') },
     uSunStrength: { value: 0.74 },
-    uCloudCoverage: { value: 0.42 },
+    uCloudCoverage: { value: 0.30 },
     uStarStrength: { value: 0.0 },
     uTime: { value: 0.0 },
   };
@@ -2679,8 +2692,8 @@ export function buildAutomotiveStudio(
       targetScene.background = bgColor;
       // Seamless horizon haze that completes before the 300m floor edge (mutated in-place -> zero recompile!)
       // Rain: grey fog, closer in, so the map reads overcast not washed white.
-      const fogNear = isRain ? 90 : theme.id === 'daylight' ? 140 : 85;
-      const fogFar = isRain ? 240 : theme.id === 'daylight' ? 285 : 245;
+      const fogNear = isRain ? 90 : theme.id === 'daylight' ? 180 : 85;
+      const fogFar = isRain ? 240 : theme.id === 'daylight' ? 320 : 245;
       const fogHex = isRain && theme.id === 'daylight' ? '#8d99a6' : theme.fogHex;
       fogObj.color.set(fogHex);
       fogObj.near = fogNear;
@@ -2688,15 +2701,17 @@ export function buildAutomotiveStudio(
       targetScene.fog = fogObj;
 
       if (theme.id === 'daylight') {
-        skyUniforms.uZenith.value.set('#1a52a8');
-        skyUniforms.uMidSky.value.set('#5d9ce0');
-        skyUniforms.uHorizon.value.set('#e2e8ef');
+        // Pale blue sky whitening at the horizon, near cloudless,
+        // like the reference test-pad footage (sun disc still visible).
+        skyUniforms.uZenith.value.set('#35648f');
+        skyUniforms.uMidSky.value.set('#74a3c4');
+        skyUniforms.uHorizon.value.set('#e8f0ee');
         skyUniforms.uGround.value.set('#a6b0ba');
         skyUniforms.uCloudLit.value.set('#fffdf8');
         skyUniforms.uCloudShade.value.set('#7c93b2');
         skyUniforms.uSunColor.value.set('#ffe8be');
         skyUniforms.uSunStrength.value = 0.74;
-        skyUniforms.uCloudCoverage.value = 0.42; // clear day: sun disc stays visible between cumulus
+        skyUniforms.uCloudCoverage.value = 0.30; // clear day: near cloudless, sun disc visible
         skyUniforms.uStarStrength.value = 0.0;
       } else if (theme.id === 'dark') {
         skyUniforms.uZenith.value.set('#050912');
@@ -2765,7 +2780,7 @@ export function buildAutomotiveStudio(
       floorMat.roughness = wetDay ? 0.38 : theme.floorRoughness;
       floorMat.metalness = theme.floorMetalness;
       // Zero phantom sky-reflection on the ground at dusk/night: pavement stays matte and only lights up under headlights!
-      floorMat.envMapIntensity = wetDay ? 0.95 : theme.id === 'daylight' ? 0.78 : theme.id === 'dark' ? 0.04 : 0.01;
+      floorMat.envMapIntensity = wetDay ? 0.95 : theme.id === 'daylight' ? 0.45 : theme.id === 'dark' ? 0.04 : 0.01;
       // Puddles reflect the actual sky of this theme/weather (grey in rain).
       puddleUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
       puddleUniforms.uIsNight.value = theme.id === 'daylight' ? 0.0 : 1.0;
@@ -2780,8 +2795,8 @@ export function buildAutomotiveStudio(
       }
 
       // Day: sun shadow does the work, blob is only contact AO. Night: blob anchors the car.
-      baseMainShadowOpacity = isRain ? 0.42 : theme.isLightUI ? 0.60 : theme.id === 'dark' ? 0.65 : 0.55; // diffuse rain light = softer contact shadow
-      baseWheelShadowOpacity = isRain ? 0.52 : theme.isLightUI ? 0.72 : theme.id === 'dark' ? 0.74 : 0.66;
+      baseMainShadowOpacity = isRain ? 0.46 : theme.isLightUI ? 0.68 : theme.id === 'dark' ? 0.65 : 0.55; // diffuse rain light = softer contact shadow
+      baseWheelShadowOpacity = isRain ? 0.56 : theme.isLightUI ? 0.80 : theme.id === 'dark' ? 0.74 : 0.66;
       mainShadowMat.color.set('#000000');
       wheelShadowMat.color.set('#000000');
       secondMainShadowMat.color.set('#000000');

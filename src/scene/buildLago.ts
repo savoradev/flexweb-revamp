@@ -1244,15 +1244,15 @@ export function buildLagoMap(
   // 7. Lush Multi-Species Instanced Forest (Birch + Arching Oak/Beech + Alpine Pine + Boulders + Ferns!)
   const birchBarkTex = createBirchBarkTexture(aniso);
   const oakFoliageTex = createFoliageClusterTexture(
-    ['#1e3419', '#2b4721', '#3d5e28', '#56782d', '#7a9436', '#a4ae40'],
+    ['#14251e', '#1d3629', '#2a4a36', '#3d5c3a', '#6d7038', '#a87c34'],
     aniso
   );
   const birchFoliageTex = createFoliageClusterTexture(
-    ['#2b4a22', '#44682b', '#678833', '#8ca43b', '#b5b848', '#d2c258'],
+    ['#1c3529', '#2c4d34', '#40603c', '#5f743e', '#9a843c', '#c49a44'],
     aniso
   );
   const fernFoliageTex = createFoliageClusterTexture(
-    ['#1f361a', '#2e4e22', '#456b2a', '#648532', '#7c943c'],
+    ['#152a20', '#20402c', '#2f5438', '#46663e', '#6d7a3a'],
     aniso
   );
 
@@ -1492,7 +1492,7 @@ export function buildLagoMap(
       dummy.scale.set(t.sc * 1.24, t.sc * 0.98, t.sc * 1.24);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.24 + (t.tint - 0.5) * 0.08, 0.42, 0.44 + t.tint * 0.16);
+      tmpColor.setHSL(0.33 + (t.tint - 0.5) * 0.06, 0.30, 0.34 + t.tint * 0.12);
       canopyInst.setColorAt(ci++, tmpColor);
 
       dummy.position.set(topX + t.leanX * 3.8, t.y + 11.6 * t.sc, topZ + t.leanZ * 3.8);
@@ -1500,7 +1500,7 @@ export function buildLagoMap(
       dummy.scale.set(t.sc * 0.96, t.sc * 0.86, t.sc * 0.96);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.22 + (t.tint - 0.5) * 0.08, 0.46, 0.52 + t.tint * 0.16);
+      tmpColor.setHSL(0.31 + (t.tint - 0.5) * 0.06, 0.32, 0.40 + t.tint * 0.12);
       canopyInst.setColorAt(ci++, tmpColor);
     });
     trunkInst.instanceMatrix.needsUpdate = true;
@@ -1530,7 +1530,7 @@ export function buildLagoMap(
       dummy.scale.set(t.sc * 1.14, t.sc * 1.06, t.sc * 1.14);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.20 + (t.tint - 0.5) * 0.07, 0.48, 0.52 + t.tint * 0.16);
+      tmpColor.setHSL(0.29 + (t.tint - 0.5) * 0.05, 0.34, 0.40 + t.tint * 0.12);
       canopyInst.setColorAt(ci++, tmpColor);
 
       dummy.position.set(topX, t.y + 12.2 * t.sc, topZ);
@@ -1538,7 +1538,7 @@ export function buildLagoMap(
       dummy.scale.set(t.sc * 0.86, t.sc * 0.9, t.sc * 0.86);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.18 + (t.tint - 0.5) * 0.06, 0.54, 0.58 + t.tint * 0.15);
+      tmpColor.setHSL(0.26 + (t.tint - 0.5) * 0.05, 0.36, 0.46 + t.tint * 0.11);
       canopyInst.setColorAt(ci++, tmpColor);
     });
     trunkInst.instanceMatrix.needsUpdate = true;
@@ -1557,7 +1557,7 @@ export function buildLagoMap(
       dummy.scale.set(p.sc, p.sc, p.sc);
       dummy.updateMatrix();
       pineInst.setMatrixAt(idx, dummy.matrix);
-      tmpColor.setHSL(0.35 + (p.tint - 0.5) * 0.05, 0.30, 0.22 + p.tint * 0.10);
+      tmpColor.setHSL(0.38 + (p.tint - 0.5) * 0.04, 0.26, 0.18 + p.tint * 0.08);
       pineInst.setColorAt(idx, tmpColor);
     });
     pineInst.instanceMatrix.needsUpdate = true;
@@ -1593,7 +1593,7 @@ export function buildLagoMap(
       dummy.scale.set(f.sc, f.sc * 0.75, f.sc);
       dummy.updateMatrix();
       fInst.setMatrixAt(idx, dummy.matrix);
-      tmpColor.setHSL(0.25 + ((idx * 13) % 10) * 0.008, 0.45, 0.42 + ((idx * 7) % 15) * 0.01);
+      tmpColor.setHSL(0.33 + ((idx * 13) % 10) * 0.006, 0.32, 0.32 + ((idx * 7) % 15) * 0.008);
       fInst.setColorAt(idx, tmpColor);
     });
     fInst.instanceMatrix.needsUpdate = true;
@@ -1753,7 +1753,7 @@ export function buildLagoMap(
   const envBase = () =>
     currentNight ? 0.26 : currentWeather === 'rain' ? 0.55 : 1.05;
   const exposureFor = () =>
-    currentNight ? 0.92 : currentWeather === 'rain' ? 0.94 : 1.12;
+    currentNight ? 0.92 : currentWeather === 'rain' ? 0.94 : 1.07; // blue-hour dusk, still readable
   let lastSnapX = Number.NaN;
   let lastSnapZ = Number.NaN;
   let skyElapsed = 0;
@@ -1764,7 +1764,7 @@ export function buildLagoMap(
   const bgColor = new THREE.Color('#c2d0da');
   const fogObj = new THREE.FogExp2('#c2d0da', 0.00165);
   const atmosphere = new AtmosphereBlender();
-  let displayedExposure = 1.12;
+  let displayedExposure = 1.07;
   let displayedEnvBase = 1.05;
   let envQualityFactor = 1;
   const setDisplayedExposure = (v: number) => {
@@ -1837,8 +1837,8 @@ export function buildLagoMap(
   const updateAtmosphere = () => {
     const isRain = currentWeather === 'rain';
     // Clear day reads dry (0.16); full wet mirror is reserved for rain, damp sheen at night
-    roadUniforms.uWetness.value = isRain ? 1.0 : currentNight ? 0.68 : 0.16;
-    roadMat.envMapIntensity = isRain ? 0.95 : currentNight ? 0.70 : 0.50;
+    roadUniforms.uWetness.value = isRain ? 1.0 : currentNight ? 0.68 : 0.34; // damp dusk sheen, broad specular not mirror
+    roadMat.envMapIntensity = isRain ? 0.95 : currentNight ? 0.70 : 0.68;
     roadUniforms.uIsNight.value = currentNight ? 1.0 : 0.0;
 
     if (currentNight) {
@@ -1926,49 +1926,52 @@ export function buildLagoMap(
       blobBaseOpacity = 0.52;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.56;
     } else {
-      // Iconic Golden-Hour Sun-Drenched Bosco Verde & Lago di Sera look!
-      skyUniforms.uZenith.value.set('#3e71b5');
-      skyUniforms.uMidSky.value.set('#86aacd');
-      skyUniforms.uHorizon.value.set('#dfe8f2');
-      skyUniforms.uGround.value.set('#3a483a');
-      skyUniforms.uCloudLit.value.set('#fff5dc');
-      skyUniforms.uCloudShade.value.set('#86939e');
-      skyUniforms.uSunColor.value.set('#ffda92');
-      skyUniforms.uSunStrength.value = 1.05;
+      // Blue-hour dusk forest (Hugo's Shorts reference): overcast cyan-grey
+      // sky, diffuse cold light, no hard sun; warm lanterns/lights carry
+      // the amber side. Day stays readable and transitions to Night/Rain
+      // through the same blender values.
+      skyUniforms.uZenith.value.set('#2c4f66');
+      skyUniforms.uMidSky.value.set('#5f8496');
+      skyUniforms.uHorizon.value.set('#c3d6d8');
+      skyUniforms.uGround.value.set('#22302c');
+      skyUniforms.uCloudLit.value.set('#cfdde0');
+      skyUniforms.uCloudShade.value.set('#465e6a');
+      skyUniforms.uSunColor.value.set('#ffd9a8');
+      skyUniforms.uSunStrength.value = 0.45;
       skyUniforms.uStarStrength.value = 0.0;
-      skyUniforms.uCloudCoverage.value = 0.46;
+      skyUniforms.uCloudCoverage.value = 0.64;
 
-      roadUniforms.uSkyHorizon.value.set('#dfe4ea');
-      roadUniforms.uSkyZenith.value.set('#5a7562');
-      waterUniforms.uDeepColor.value.set('#134650');
-      waterUniforms.uShallowColor.value.set('#276a6c');
-      waterUniforms.uSkyColor.value.set('#9ab7c8');
-      waterUniforms.uSunColor.value.set('#ffe09e');
-      waterUniforms.uFogColor.value.set('#c2d0da');
-      waterUniforms.uFogDensity.value = 0.00165;
+      roadUniforms.uSkyHorizon.value.set('#c3d6d8');
+      roadUniforms.uSkyZenith.value.set('#33504e');
+      waterUniforms.uDeepColor.value.set('#0e323c');
+      waterUniforms.uShallowColor.value.set('#1d4f52');
+      waterUniforms.uSkyColor.value.set('#7d9aa8');
+      waterUniforms.uSunColor.value.set('#e8c898');
+      waterUniforms.uFogColor.value.set('#93aeb6');
+      waterUniforms.uFogDensity.value = 0.00215;
 
-      bgColor.set('#c2d0da');
-      fogObj.color.set('#c2d0da');
-      fogObj.density = 0.00165;
+      bgColor.set('#93aeb6');
+      fogObj.color.set('#93aeb6');
+      fogObj.density = 0.00215; // aerial perspective, blue-grey distance
       scene.background = bgColor;
       scene.fog = fogObj;
 
-      keyLight.color.set('#ffe4b5');
-      keyLight.intensity = 3.0;
-      hemiLight.color.set('#8494a8');
-      hemiLight.groundColor.set('#3b4931');
-      // Forest shade stays deep like real footage; sun + env carry the highlights
-      hemiLight.intensity = 0.70;
-      // One sun only: rim is a faint sky bounce, not a second directional sun
-      rimLight.color.set('#c8def6');
-      rimLight.intensity = 0.20;
+      // Diffuse cold key (overcast dusk): soft shadows, no hard sun disc
+      // glare; hemi sky fill carries the blue-grey ambient.
+      keyLight.color.set('#cfe0ea');
+      keyLight.intensity = 2.35;
+      hemiLight.color.set('#7d99ac');
+      hemiLight.groundColor.set('#26332a');
+      hemiLight.intensity = 0.88;
+      rimLight.color.set('#a8c8d8');
+      rimLight.intensity = 0.24;
 
-      warmLanternMat.emissiveIntensity = 1.65;
-      leafUniforms.uLeafStrength.value = 0.38;
-      wheelPatchMat.opacity = 0.58;
-      godRayMat.opacity = 0.14;
-      for (const pl of lakePointLights) pl.intensity = 0;
-      blobBaseOpacity = 0.45;
+      warmLanternMat.emissiveIntensity = 2.6; // amber lanterns already on at dusk
+      leafUniforms.uLeafStrength.value = 0.16;
+      wheelPatchMat.opacity = 0.72;
+      godRayMat.opacity = 0.04;
+      for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 7.0;
+      blobBaseOpacity = 0.58;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.08;
     }
   };

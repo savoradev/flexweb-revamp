@@ -65,12 +65,12 @@ export function computeChaseCameraRig(
   const fovCurve = Math.pow(speedFrac, 0.8);
 
   const accelPull = isDriving ? clamp(longG * 0.56, -0.34, 0.78) : 0;
-  const distBack = lerp(5.55, 6.15, speedFrac) + accelPull;
+  const distBack = lerp(5.30, 5.95, speedFrac) + accelPull; // low close rear-3/4 pursuit (dusk reference)
   // Slightly drop camera closer to asphalt as speed rises to amplify ground optical flow
-  const camH = lerp(2.02, 1.74, speedFrac);
+  const camH = lerp(1.86, 1.62, speedFrac);
   const lookAheadZ = lerp(4.4, 8.2, speedFrac);
   const lookAtYOffset = lerp(0.06, -0.02, speedFrac);
-  const fov = 55 + 15 * fovCurve;
+  const fov = 55 + 16 * fovCurve;
 
   return {
     distBack,

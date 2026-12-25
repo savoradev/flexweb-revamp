@@ -347,7 +347,7 @@ export class BMWSceneController {
   // vars below are the DISPLAYED values; applyAtmosphereTargets writes
   // the logical targets inside blender.begin's capture.
   private readonly atmosphere = new AtmosphereBlender();
-  private atmoSaturation = 0.944;
+  private atmoSaturation = 0.92;
   private atmoGradeStrength = 1.0;
   private atmoRainDensity = 0;
   private atmoWetAmount = 0;
@@ -715,9 +715,9 @@ export class BMWSceneController {
     };
 
     const hlCoronaTex = makeCoronaTexture(
-      'rgba(255,255,255,1.0)',
-      'rgba(220,238,255,0.72)',
-      'rgba(165,208,255,0.22)'
+      'rgba(255,248,232,1.0)',
+      'rgba(255,222,176,0.72)',
+      'rgba(255,190,120,0.22)'
     );
     const tlCoronaTex = makeCoronaTexture(
       'rgba(255,80,90,1.0)',
@@ -3529,13 +3529,25 @@ export class BMWSceneController {
     this.taillightGlowLight.intensity = tailIntensity > 0.2 ? tailIntensity : 0;
     this.taillightGlowLight.visible = true;
 
-    const showTailHalo = false;
-    this.headlightSpriteL.visible = false;
-    this.headlightSpriteR.visible = false;
-    this.taillightSpriteL.visible = false;
-    this.taillightSpriteR.visible = false;
+    // Cheap fake-bloom coronas: the 4 additive sprites already existed but
+    // were disabled. Lights are the brightest points in the dusk reference,
+    // so head/tail halos scale with the animated night boost (faint by
+    // day, saturated red + warm white at night). 4 sprites, zero passes;
+    // real bloom (half-res, threshold 1.35) stays as-is.
+    const hlHalo = anyHeadlightOn && this.activeEntry ? 0.03 + nightBoost * 0.17 : 0;
+    const tlHalo =
+      tailIntensity > 0.2 && this.activeEntry ? (0.02 + tailNight * 0.15) * (isBrakingNow ? 1.5 : 1) : 0;
+    const setHalo = (sp: THREE.Sprite, opacity: number, scale: number) => {
+      sp.visible = opacity > 0.01;
+      (sp.material as THREE.SpriteMaterial).opacity = Math.min(0.55, opacity);
+      sp.scale.set(scale, scale, 1);
+    };
+    setHalo(this.headlightSpriteL, hlHalo * healthL, 0.42);
+    setHalo(this.headlightSpriteR, hlHalo * healthR, 0.42);
+    setHalo(this.taillightSpriteL, tlHalo, isBrakingNow ? 0.68 : 0.52);
+    setHalo(this.taillightSpriteR, tlHalo, isBrakingNow ? 0.68 : 0.52);
 
-    if (!anyHeadlightOn && tailIntensity <= 0.2 && !showTailHalo) return;
+    if (!anyHeadlightOn && tailIntensity <= 0.2) return;
 
     const isSuv = this.activeModelId === 'bmw-x7-m60i';
     const yLift = isSuv ? 0.24 : 0;
@@ -3556,6 +3568,8 @@ export class BMWSceneController {
     const hlY = 0.72 + yLift;
     this.headlightSpotL.position.set(0.68, hlY, 2.24);
     this.headlightSpotR.position.set(-0.68, hlY, 2.24);
+    this.headlightSpriteL.position.set(0.68, hlY, 2.30);
+    this.headlightSpriteR.position.set(-0.68, hlY, 2.30);
     this.headlightFillSpot.position.set(0, hlY + 0.02, 2.12);
 
     const tlY = isSuv ? 1.08 : 0.85;
@@ -3840,8 +3854,10 @@ export class BMWSceneController {
    */
   private applyAtmosphereTargets(studio: StudioId, weather: WeatherId): void {
     const isRain = weather === 'rain';
-    // STRADA recipe: saturation 0.944 clear, -0.091 under rain.
-    this.atmoSaturation = isRain ? 0.853 : 0.944;
+    // Decor saturation contained at 0.944 clear (reference footage is
+    // desaturated except the car, which the grade pass protects by
+    // chroma), -0.091 under rain grey.
+    this.atmoSaturation = isRain ? 0.83 : 0.92;
     this.gradePipeline?.setSaturation(this.atmoSaturation);
     this.atmoGradeStrength = studio === 'daylight' ? 1.0 : 0.55;
     this.gradePipeline?.setStrength(this.atmoGradeStrength);

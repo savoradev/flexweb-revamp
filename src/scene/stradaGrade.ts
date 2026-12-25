@@ -83,6 +83,7 @@ export class StradaGradePipeline {
         uTime: { value: 0 },
         uStrength: { value: 1.0 },
         uSaturation: { value: 0.944 },
+        uTexel: { value: new THREE.Vector2(1 / 1920, 1 / 1080) },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -96,6 +97,7 @@ export class StradaGradePipeline {
         uniform float uTime;
         uniform float uStrength;
         uniform float uSaturation;
+        uniform vec2 uTexel;
         varying vec2 vUv;
 
         float hash12(vec2 p) {
@@ -116,17 +118,58 @@ export class StradaGradePipeline {
           c = min(c, vec3(64.0));
           vec3 graded = c;
 
-          // Cooled shadows (recipe: +0.009/+0.011/+0.016 in the darks).
+          // Local clarity (unsharp mask, 4 taps): real-camera detail
+          // without raising exposure or bloom. Amount is small enough
+          // to avoid halos on bodywork edges.
+          vec3 blur = (
+            texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb +
+            texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb +
+            texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb +
+            texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb
+          ) * 0.25;
+          blur = clamp(blur, 0.0, 1.0);
+          graded += (graded - blur) * 0.16;
+
+          // Teal-and-amber split tone (Hugo's dusk-forest reference,
+          // 2026-12-25): teal/blue-night shadows, warm amber highlights,
+          // neutrals near-untouched. Pure ALU in the existing grade pass.
           float luma0 = dot(graded, vec3(0.2126, 0.7152, 0.0722));
           float shadowW = (1.0 - smoothstep(0.0, 0.45, luma0));
-          graded += vec3(0.009, 0.011, 0.016) * shadowW;
+          graded += vec3(-0.004, 0.010, 0.020) * shadowW;
+          graded = mix(graded, graded * vec3(0.94, 1.02, 1.08), shadowW * 0.55);
 
-          // Contrast 1.087 around the 0.345 pivot (recipe §10).
-          graded = (graded - 0.345) * 1.087 + 0.351;
+          float highW = smoothstep(0.50, 1.0, luma0);
+          graded += vec3(0.020, 0.008, -0.014) * highW;
 
-          // Saturation (recipe 0.944, lowered further under rain by caller).
+          // Greens pulled down toward dark blue-green (forest at dusk):
+          // only pixels where green clearly dominates are shifted, so
+          // paint/amber/reds keep their hue.
+          float greenness = clamp(graded.g - max(graded.r, graded.b), 0.0, 1.0);
+          float greenW = clamp(greenness * 2.4, 0.0, 0.55);
+          graded = mix(graded,
+            vec3(graded.r * 0.90, graded.g * 0.93, graded.b * 1.05 + greenness * 0.30),
+            greenW);
+
+          // Contrast around the 0.345 pivot + gentle filmic S-curve:
+          // deep but readable blacks, contained highlights.
+          graded = (graded - 0.345) * 1.10 + 0.349;
+          vec3 sCurve = graded * graded * (3.0 - 2.0 * graded);
+          graded = mix(graded, sCurve, 0.20);
+          // Teal toe lift so the deepest blacks stay readable, not crushed.
+          float toeW = 1.0 - smoothstep(0.0, 0.20, luma0);
+          graded += vec3(0.002, 0.007, 0.011) * toeW;
+
+          // Saturation: decor contained at uSaturation (0.944 clear,
+          // lowered under rain by caller) while already-saturated
+          // pixels (the car paint) are protected toward 1.0, like the
+          // reference footage: desaturated test pad, saturated car as
+          // the focal point. One extra smoothstep, zero extra passes.
           float luma = dot(graded, vec3(0.2126, 0.7152, 0.0722));
-          graded = mix(vec3(luma), graded, uSaturation);
+          float chroma = max(graded.r, max(graded.g, graded.b))
+                       - min(graded.r, min(graded.g, graded.b));
+          float satProtect = smoothstep(0.10, 0.38, chroma);
+          float satAmount = mix(uSaturation, 1.0, satProtect * 0.85);
+          graded = mix(vec3(luma), graded, satAmount);
 
           // Soft shoulder above 0.746 (0.65 slope). ACES already rolled
           // highlights off, but the first version's 0.85 slope let the
@@ -138,11 +181,11 @@ export class StradaGradePipeline {
           // untouched — the recipe's 1.033 base brightened the centre
           // where the car sits).
           vec2 p = vUv - 0.5;
-          graded *= 1.0 - 0.42 * dot(p, p);
+          graded *= 1.0 - 0.22 * dot(p, p); // light vignette (dusk reference), centre untouched
 
           // Fine grain ±0.0037, animated per frame.
           float grain = hash12(vUv * vec2(1920.0, 1080.0) + fract(uTime) * 271.0) - 0.5;
-          graded += grain * 0.0074;
+          graded += grain * 0.002; // minimal grain
 
           gl_FragColor = vec4(clamp(mix(c, graded, uStrength), 0.0, 1.0), 1.0);
         }
@@ -197,6 +240,10 @@ export class StradaGradePipeline {
     }
     this.composerWidth = this.width;
     this.composerHeight = this.height;
+    (this.gradePass.uniforms.uTexel.value as THREE.Vector2).set(
+      1 / Math.max(1, this.width * this.pixelRatio),
+      1 / Math.max(1, this.height * this.pixelRatio)
+    );
     // Bloom at half the render resolution (its internal targets then sit
     // at quarter render size): the halo is soft (radius 0.35, threshold
     // 1.35 HDR), so this is invisible but cuts the bloom chain's pixel

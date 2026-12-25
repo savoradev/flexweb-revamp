@@ -639,7 +639,7 @@ function applyDriverFacingDashboardUVs(mesh: THREE.Mesh): void {
 
 function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.30): THREE.MeshPhysicalMaterial {
   const sideGlass = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#16242e'),
+    color: new THREE.Color('#283a42'),
     metalness: 0.0,
     roughness: 0.016,
     ior: 1.52,
@@ -650,10 +650,10 @@ function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.30)
     transparent: true,
     opacity: Math.min(0.32, opacity),
     depthWrite: false,
-    envMapIntensity: 1.10,
+    envMapIntensity: 0.85,
     side: THREE.DoubleSide,
   });
-  applyAutomotiveGlassFresnel(sideGlass, 0.24, 0.66);
+  applyAutomotiveGlassFresnel(sideGlass, 0.16, 0.52);
   ownedMaterials.push(sideGlass);
   return sideGlass;
 }
@@ -775,6 +775,8 @@ function upgradeGltfMaterial(
   ownedTextures: THREE.Texture[],
   maxAniso: number,
   dashboardMat: THREE.MeshStandardMaterial,
+  centerScreenMat: THREE.MeshStandardMaterial,
+  combinedDashMat: THREE.MeshStandardMaterial,
   dashboardMeshes: Set<THREE.Mesh>,
   sharedTireMat: THREE.MeshStandardMaterial,
   sharedSideGlassMat: THREE.MeshPhysicalMaterial,
@@ -793,10 +795,11 @@ function upgradeGltfMaterial(
       return;
     }
     if (matName === 'etkc_screen' || /etkc_screen/i.test(mesh.name)) {
-      // One live screen only (Hugo: two interior screens, one hiding
-      // the speedometer): the centre infotainment stays dark trim; the
-      // live cluster is the plane added behind the steering wheel.
-      mesh.material = materials.glossBlackTrim;
+      // Hugo 2026-12-25: needle speedometer behind the wheel + ONE
+      // screen in the middle. This original centre screen is that one
+      // live infotainment display; the needle cluster is separate.
+      mesh.material = centerScreenMat;
+      dashboardMeshes.add(mesh);
       return;
     }
     // 1. Forged bi-color wheels & sculpted Michelin tires (NEVER bind wheel ARm4_main to body paint!)
@@ -941,7 +944,9 @@ function upgradeGltfMaterial(
       return;
     }
     if (matName === 'inmx7m60i_dashscreen' || /dashscreen/i.test(mesh.name)) {
-      mesh.material = dashboardMat;
+      // Wide curved surface: needle cluster driver-side + one centre
+      // screen drawn on it (navscreen subset stays hidden, no double).
+      mesh.material = combinedDashMat;
       dashboardMeshes.add(mesh);
       return;
     }
@@ -1067,7 +1072,9 @@ function upgradeGltfMaterial(
         mesh.visible = false;
         return;
       }
-      mesh.material = dashboardMat;
+      // Wide curved surface: needle cluster driver-side + one centre
+      // screen (Hugo 2026-12-25), not a digital cluster over the dials.
+      mesh.material = combinedDashMat;
       dashboardMeshes.add(mesh);
       return;
     }
@@ -1257,7 +1264,7 @@ export async function loadAdaptedGltfBMW(
   const ownedMaterials: THREE.Material[] = [];
   const ownedGeometries: THREE.BufferGeometry[] = [];
   const ownedTextures: THREE.Texture[] = [];
-  const dashboard = createLiveDashboardCluster(maxAniso);
+  const dashboard = createLiveDashboardCluster(maxAniso, variant);
   const dashboardMeshes = new Set<THREE.Mesh>();
 
   const rawScene = gltf.scene;
@@ -1527,7 +1534,7 @@ export async function loadAdaptedGltfBMW(
 
   // Shared per-car PBR materials (allocated ONCE per vehicle -> zero draw-call bloat, 60 FPS preserved!)
   const sharedTireMat = createPerformanceTireMaterial(ownedMaterials, localTireRadius, localTireHalfW);
-  const sharedSideGlassMat = createSideTintedGlass(ownedMaterials, 0.30);
+  const sharedSideGlassMat = createSideTintedGlass(ownedMaterials, 0.22);
   const sharedAlumMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#cfd8e4'),
     metalness: 0.90,
@@ -1728,6 +1735,8 @@ export async function loadAdaptedGltfBMW(
           ownedTextures,
           maxAniso,
           dashboard.material,
+          dashboard.centerMaterial,
+          dashboard.combinedMaterial,
           dashboardMeshes,
           sharedTireMat,
           sharedSideGlassMat,
@@ -2137,7 +2146,10 @@ export async function loadAdaptedGltfBMW(
       }
     }
 
-    // Recessed driver instrument cluster screen behind the F82 steering wheel for crisp cockpit telemetry
+    // Recessed ORIGINAL-style needle cluster behind the F82 steering
+    // wheel (model needles have no dial faces/pivots to animate, so the
+    // dials are rebuilt at the original binnacle; centre screen is the
+    // model's own etkc_screen, live infotainment).
     if (measuredSteerPos) {
       const screenW = 0.258;
       const screenH = 0.098;
@@ -2154,7 +2166,7 @@ export async function loadAdaptedGltfBMW(
       ownedGeometries.push(clusterGeo);
 
       const clusterMesh = new THREE.Mesh(clusterGeo, dashboard.material);
-      clusterMesh.name = 'ARm4_driver_digital_cluster';
+      clusterMesh.name = 'ARm4_driver_needle_cluster';
       clusterMesh.frustumCulled = false;
       applyDriverFacingDashboardUVs(clusterMesh);
       deformableGroup.add(clusterMesh);
@@ -2176,6 +2188,47 @@ export async function loadAdaptedGltfBMW(
       deformableGroup.add(frameMesh);
       deformableMeshes.push({ mesh: frameMesh, panel: 'interior' });
     }
+  }
+
+  // X7: the curved dashscreen's centre span is occluded by the dash
+  // brow trim, so the ONE centre screen is a separate unit mounted at
+  // the dash centre (needle cluster stays on the dashscreen driver
+  // side, drawn in the combined layout's left span only visually).
+  if (variant === 'x7' && measuredSteerPos) {
+    const screenW = 0.34;
+    const screenH = 0.13;
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.12, Math.PI, 0));
+    const centerPos = new THREE.Vector3(
+      measuredSteerPos.x - 0.38,
+      measuredSteerPos.y + 0.10,
+      measuredSteerPos.z + 0.24
+    );
+    const frameGeo = new THREE.BoxGeometry(screenW + 0.016, screenH + 0.014, 0.014);
+    frameGeo.applyMatrix4(
+      new THREE.Matrix4().compose(
+        centerPos.clone().add(new THREE.Vector3(0, 0, 0.008)),
+        q,
+        new THREE.Vector3(1, 1, 1)
+      )
+    );
+    frameGeo.computeBoundingSphere();
+    ownedGeometries.push(frameGeo);
+    const frameMesh = new THREE.Mesh(frameGeo, materials.interiorTrim);
+    frameMesh.name = 'inmx7m60i_center_screen_bezel';
+    frameMesh.frustumCulled = false;
+    deformableGroup.add(frameMesh);
+    deformableMeshes.push({ mesh: frameMesh, panel: 'interior' });
+
+    const screenGeo = new THREE.PlaneGeometry(screenW, screenH, 4, 2);
+    screenGeo.applyMatrix4(new THREE.Matrix4().compose(centerPos, q, new THREE.Vector3(1, 1, 1)));
+    screenGeo.computeBoundingSphere();
+    ownedGeometries.push(screenGeo);
+    const screenMesh = new THREE.Mesh(screenGeo, dashboard.centerMaterial);
+    screenMesh.name = 'inmx7m60i_center_screen';
+    screenMesh.frustumCulled = false;
+    applyDriverFacingDashboardUVs(screenMesh);
+    deformableGroup.add(screenMesh);
+    deformableMeshes.push({ mesh: screenMesh, panel: 'interior' });
   }
 
   // Attach accurately aligned SRS Airbags & 4-corner Hazard Lights inside the rigid cabin/headlight anchors

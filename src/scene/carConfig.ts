@@ -634,7 +634,7 @@ export const PAINT_FINISHES: PaintFinish[] = [
     metalness: 0.12,
     roughness: 0.22,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.060,
+    clearcoatRoughness: 0.075,
   },
   {
     id: 'frozen-blue',
@@ -654,7 +654,7 @@ export const PAINT_FINISHES: PaintFinish[] = [
     metalness: 0.12,
     roughness: 0.22,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.060,
+    clearcoatRoughness: 0.075,
   },
   {
     id: 'sao-paulo',
@@ -664,7 +664,7 @@ export const PAINT_FINISHES: PaintFinish[] = [
     metalness: 0.05,
     roughness: 0.20,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.060,
+    clearcoatRoughness: 0.075,
   },
   {
     id: 'twilight-purple',
@@ -674,7 +674,7 @@ export const PAINT_FINISHES: PaintFinish[] = [
     metalness: 0.14,
     roughness: 0.22,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.060,
+    clearcoatRoughness: 0.075,
   },
   {
     id: 'fire-orange',
@@ -684,7 +684,7 @@ export const PAINT_FINISHES: PaintFinish[] = [
     metalness: 0.08,
     roughness: 0.22,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.060,
+    clearcoatRoughness: 0.075,
   },
   {
     id: 'brooklyn-grey',
@@ -694,7 +694,7 @@ export const PAINT_FINISHES: PaintFinish[] = [
     metalness: 0.15,
     roughness: 0.23,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.065,
+    clearcoatRoughness: 0.080,
   },
   {
     id: 'black-sapphire',
@@ -704,7 +704,7 @@ export const PAINT_FINISHES: PaintFinish[] = [
     metalness: 0.15,
     roughness: 0.19,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.055,
+    clearcoatRoughness: 0.070,
   },
   {
     id: 'alpine-white',
@@ -714,7 +714,7 @@ export const PAINT_FINISHES: PaintFinish[] = [
     metalness: 0.03,
     roughness: 0.20,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.060,
+    clearcoatRoughness: 0.075,
   },
 ];
 
@@ -730,9 +730,9 @@ export const STUDIO_THEMES: StudioTheme[] = [
     label: 'Daylight',
     isLightUI: true,
     bgHex: '#7da8dc',
-    fogHex: '#e2e8ef',
+    fogHex: '#e8eef2',
     floorHex: '#dfdcd5',
-    floorRoughness: 0.72,
+    floorRoughness: 0.88,
     floorMetalness: 0.0,
     keyColor: '#ffeed2',
     keyIntensity: 2.55,

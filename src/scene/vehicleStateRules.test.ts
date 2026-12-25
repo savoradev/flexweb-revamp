@@ -85,7 +85,7 @@ test('paint material damage params restore exact factory gloss and matte/frozen 
   assert.equal(redClean.clearcoat, torontoRed.clearcoat);
   assert.equal(redClean.clearcoatRoughness, torontoRed.clearcoatRoughness);
   assert.equal(redClean.specularIntensity, 1.0);
-  assert.equal(redClean.envMapIntensity, 1.0);
+  assert.equal(redClean.envMapIntensity, 1.12); // dusk clearcoat sky-streak env (2026-12-25)
 
   const frozenBlue = getPaintFinish('frozen-blue');
   const matteClean = computeDamagedPaintMaterialParams(frozenBlue, 0);

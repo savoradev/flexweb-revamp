@@ -816,7 +816,7 @@ function buildFloorGrain(anisotropy: number): THREE.CanvasTexture {
 function buildFloorRoughness(anisotropy: number): THREE.CanvasTexture {
   const size = 512;
   const [canvas, ctx] = makeCanvas(size, size);
-  ctx.fillStyle = 'rgb(208,208,208)'; // ~0.82 base roughness
+  ctx.fillStyle = 'rgb(226,226,226)'; // ~0.89 base roughness: dry matte concrete
   ctx.fillRect(0, 0, size, size);
 
   let seed = 1831;
@@ -830,10 +830,10 @@ function buildFloorRoughness(anisotropy: number): THREE.CanvasTexture {
     const x = next() * size;
     const y = next() * size;
     const rad = 18 + next() * 48;
-    const v = next() > 0.45 ? Math.floor(138 + next() * 36) : Math.floor(215 + next() * 34);
+    const v = next() > 0.45 ? Math.floor(172 + next() * 34) : Math.floor(228 + next() * 24);
     const g = ctx.createRadialGradient(x, y, 2, x, y, rad);
     g.addColorStop(0, `rgba(${v},${v},${v},0.32)`);
-    g.addColorStop(1, `rgba(208,208,208,0)`);
+    g.addColorStop(1, `rgba(226,226,226,0)`);
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(x, y, rad, 0, Math.PI * 2);
@@ -844,7 +844,7 @@ function buildFloorRoughness(anisotropy: number): THREE.CanvasTexture {
   for (let i = 0; i < 18000; i++) {
     const x = next() * size;
     const y = next() * size;
-    const v = Math.floor(155 + next() * 92);
+    const v = Math.floor(178 + next() * 70);
     ctx.fillStyle = `rgb(${v},${v},${v})`;
     ctx.fillRect(x, y, 1.5, 1.5);
   }
@@ -864,7 +864,7 @@ function buildGridTile(
   ctx.fillRect(0, 0, size, size);
 
   // Subtle checkerboard quadrant tint (5m x 5m alternating concrete pour variation — preserves exact GridMap layout!)
-  ctx.fillStyle = isLight ? '#c2bfb8' : '#14181e';
+  ctx.fillStyle = isLight ? '#bebab0' : '#14181e';
   ctx.fillRect(0, 0, size / 2, size / 2);
   ctx.fillRect(size / 2, size / 2, size / 2, size / 2);
 
@@ -875,12 +875,12 @@ function buildGridTile(
   };
 
   // Natural poured-concrete surface weathering blotches & subtle oil/mineral tonal depth (CraSH.Lab pad look!)
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 300; i++) {
     const x = next() * size;
     const y = next() * size;
     const rad = 28 + next() * 82;
     const lighter = next() > 0.5;
-    const a = isLight ? 0.032 + next() * 0.038 : 0.04 + next() * 0.045;
+    const a = isLight ? 0.05 + next() * 0.06 : 0.04 + next() * 0.045;
     const g = ctx.createRadialGradient(x, y, 4, x, y, rad);
     g.addColorStop(
       0,
@@ -913,6 +913,52 @@ function buildGridTile(
         : `rgba(0,0,0,${alpha * 1.4})`;
     const s = 1.2 + next() * 1.6;
     ctx.fillRect(x, y, s, s);
+  }
+
+  // Test-pad weathering: beige dust drifts, grey-brown stains and
+  // faint tire scuffs so the pad reads as used concrete, not a clean
+  // render plane (reference crash-test footage). Light tile only;
+  // the dark tile keeps its night look.
+  if (isLight) {
+    for (let i = 0; i < 90; i++) {
+      const x = next() * size;
+      const y = next() * size;
+      const rad = 30 + next() * 130;
+      const dust = next() > 0.42;
+      const g = ctx.createRadialGradient(x, y, 2, x, y, rad);
+      g.addColorStop(0, dust ? `rgba(196, 182, 152, ${0.05 + next() * 0.07})` : `rgba(96, 92, 84, ${0.05 + next() * 0.08})`);
+      g.addColorStop(1, 'rgba(160,152,138,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Darker oil/tyre stains, small and sparse
+    for (let i = 0; i < 36; i++) {
+      const x = next() * size;
+      const y = next() * size;
+      const rad = 8 + next() * 30;
+      const g = ctx.createRadialGradient(x, y, 1, x, y, rad);
+      g.addColorStop(0, `rgba(58, 56, 50, ${0.08 + next() * 0.10})`);
+      g.addColorStop(1, 'rgba(58,56,50,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Faint curved tire scuff arcs
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 14; i++) {
+      const x = next() * size;
+      const y = next() * size;
+      const rad = 60 + next() * 220;
+      const a0 = next() * Math.PI * 2;
+      ctx.strokeStyle = `rgba(70, 68, 62, ${0.05 + next() * 0.06})`;
+      ctx.lineWidth = 5 + next() * 7;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, a0, a0 + 0.4 + next() * 0.9);
+      ctx.stroke();
+    }
   }
 
   // Subtle concrete hairline micro-seams inside 5m slabs for UE5 architectural realism
@@ -973,7 +1019,7 @@ function buildGridTile(
   ctx.strokeRect(0, 0, size, size);
 
   // Subtle orange proving-ground calibration corner cross-marks at every 10m intersection
-  ctx.fillStyle = isLight ? '#ea580c' : '#f97316';
+  ctx.fillStyle = isLight ? '#c65a24' : '#f97316'; // worn, desaturated paint
   const tickLen = 28;
   const tickW = 6;
   ctx.fillRect(0, 0, tickLen, tickW);
@@ -984,6 +1030,19 @@ function buildGridTile(
   ctx.fillRect(0, size - tickLen, tickW, tickLen);
   ctx.fillRect(size - tickLen, size - tickW, tickLen, tickW);
   ctx.fillRect(size - tickW, size - tickLen, tickW, tickLen);
+
+  // Chipped paint on the corner marks: concrete-coloured speckle eats
+  // into the orange so markings read worn, not freshly printed.
+  if (isLight) {
+    for (let i = 0; i < 260; i++) {
+      const corner = Math.floor(next() * 4);
+      const cx = corner % 2 === 0 ? next() * 34 : size - next() * 34;
+      const cy = corner < 2 ? next() * 12 : size - next() * 12;
+      const swap = next() > 0.5;
+      ctx.fillStyle = `rgba(204, 201, 194, ${0.35 + next() * 0.45})`;
+      ctx.fillRect(swap ? cy : cx, swap ? cx : cy, 1.5 + next() * 3, 1.5 + next() * 3);
+    }
+  }
 
   // 60 x 60 repeats over 600m x 600m floor = exact 10m per tile, 1m per minor grid square!
   return configureTexture(canvas, anisotropy, true, [60, 60]);

@@ -885,9 +885,9 @@ export function buildHighwayMap(
     }
 
     if (currentThemeId === 'daylight') {
-      skyUniforms.uZenith.value.set(isRain ? '#3d4a58' : '#1b53a6');
-      skyUniforms.uMidSky.value.set(isRain ? '#5f6c79' : '#639ee0');
-      skyUniforms.uHorizon.value.set(isRain ? '#939ea9' : '#dde7f2');
+      skyUniforms.uZenith.value.set(isRain ? '#3d4a58' : '#2e5a80');
+      skyUniforms.uMidSky.value.set(isRain ? '#5f6c79' : '#6d97b5');
+      skyUniforms.uHorizon.value.set(isRain ? '#939ea9' : '#dfe9ea');
       skyUniforms.uGround.value.set(isRain ? '#555d66' : '#7b8590');
       skyUniforms.uCloudLit.value.set(isRain ? '#9fa9b3' : '#fffdf8');
       skyUniforms.uCloudShade.value.set(isRain ? '#49535e' : '#7c93b2');
