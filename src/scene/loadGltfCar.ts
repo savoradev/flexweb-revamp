@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { BMW_DIMS } from './carConfig';
-import { applyAutomotiveGlassFresnel, CarMaterials } from './materials';
+import { applyAutomotiveGlassFresnel, CarMaterials, TIRE_SNOW_UNIFORM } from './materials';
 import {
   createAirbagTextileTextures,
   createLiveDashboardCluster,
@@ -678,6 +678,7 @@ function createPerformanceTireMaterial(
     envMapIntensity: 0.3,
   });
   tireMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTireSnow = TIRE_SNOW_UNIFORM;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -695,6 +696,7 @@ function createPerformanceTireMaterial(
       .replace(
         '#include <common>',
         `#include <common>
+        uniform float uTireSnow;
         varying vec3 vTireLocalPos;
         varying vec3 vTireLocalNorm;`
       )
@@ -730,7 +732,18 @@ function createPerformanceTireMaterial(
         sideRubber += vec3(0.030, 0.028, 0.025) * clamp(beadRing * 0.75 + shoulderRib * 0.75 + shoulderLug * 0.55, 0.0, 1.0);
         sideRubber += vec3(0.052, 0.049, 0.045) * letterTicks;
 
-        diffuseColor.rgb = mix(treadRubber, sideRubber, isSidewall);`
+        diffuseColor.rgb = mix(treadRubber, sideRubber, isSidewall);
+        if (uTireSnow > 0.01) {
+          // Snow packs into the tread grooves first, then dusts the
+          // tread blocks and the sidewall shoulder.
+          float snowPack = uTireSnow * (
+            treadCut * (1.0 - isSidewall) * 0.98 +
+            (1.0 - isSidewall) * 0.34 +
+            isSidewall * smoothstep(0.68, 0.98, tRad) * 0.38
+          );
+          diffuseColor.rgb = mix(
+            diffuseColor.rgb, vec3(0.80, 0.84, 0.88), clamp(snowPack, 0.0, 0.94));
+        }`
       )
       .replace(
         '#include <normal_fragment_maps>',
@@ -760,7 +773,7 @@ function createPerformanceTireMaterial(
         roughnessFactor = mix(0.92, 0.88, isSwR);`
       );
   };
-  tireMat.customProgramCacheKey = () => `perf-tire-sculpted-${rStr}-${wStr}`;
+  tireMat.customProgramCacheKey = () => `perf-tire-sculpted-snow-${rStr}-${wStr}`;
   ownedMaterials.push(tireMat);
   return tireMat;
 }

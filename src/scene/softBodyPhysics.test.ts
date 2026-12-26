@@ -1103,7 +1103,7 @@ test('Permanent Proving Ground: Free Drive detects simultaneous side-by-side obs
 
 test('BeamNG 4-Corner Suspension Physics & Tuning: ride height, camber, track width, and live articulation over speed bumps', () => {
   // 1. Verify ground height sampler returns positive elevation on the
-  // permanent suspension lanes (ribs at x=-22) & 0 on open tarmac
+  // permanent suspension lanes (ribs, first aligned lane) & 0 on open tarmac
   const ribsLane = SUSPENSION_LANES_SPEC[0];
   const bumpPeakY = sampleWorldGroundHeight(ribsLane.laneX, ribsLane.firstZ);
   const openTarmacY = sampleWorldGroundHeight(0, 30);

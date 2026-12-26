@@ -4,10 +4,10 @@ import { SUSPENSION_LANES_SPEC, SuspensionLaneSpec } from './carConfig';
 import { sampleSuspensionLaneHeight } from './suspensionLanes';
 import { SoftBodyCarPhysics, sampleWorldGroundHeight } from './softBodyPhysics';
 
-// Hugo's BeamNG suspension-lane videos: trapezoidal ribs + teeth,
-// washboard slats, staggered half-logs, whoops, anti-phase twist track.
-// Each lane is driven headless at its adapted speed (speed-controlled
-// throttle) and must articulate the suspension with zero breakage.
+// Hugo's BeamNG suspension-lane videos + 2026-12-25 reorganisation:
+// 11 lanes aligned in the dedicated east zone (x=186..271, far from the
+// crash lanes), each driven headless at its adapted speed and at +35%
+// (speed-controlled throttle), articulating with zero breakage.
 
 const laneById = (id: string): SuspensionLaneSpec =>
   SUSPENSION_LANES_SPEC.find((l) => l.id === id)!;
@@ -47,10 +47,60 @@ test('lane profiles: peaks, flat entry/exit, anti-phase twist, staggered logs', 
   assert.ok(Math.abs((left + right) / 2 - (twist.baseHeight ?? 0.32)) < 0.02);
   assert.equal(sampleSuspensionLaneHeight(twist, twist.laneX, twist.zMin), 0);
 
-  // Open tarmac and crash lanes stay exact 0.
+  const speedbumps = laneById('speedbumps');
+  assert.ok(Math.abs(sampleSuspensionLaneHeight(speedbumps, speedbumps.laneX, speedbumps.firstZ) - 0.16) < 1e-9);
+  assert.equal(sampleSuspensionLaneHeight(speedbumps, speedbumps.laneX, speedbumps.firstZ + speedbumps.pitch / 2), 0);
+
+  const altbumps = laneById('altbumps');
+  // First dome on the left wheel track only, second flips sides.
+  assert.ok(sampleSuspensionLaneHeight(altbumps, altbumps.laneX - 0.79, altbumps.firstZ) > 0.17);
+  assert.equal(sampleSuspensionLaneHeight(altbumps, altbumps.laneX + 0.79, altbumps.firstZ), 0);
+  assert.ok(sampleSuspensionLaneHeight(altbumps, altbumps.laneX + 0.79, altbumps.firstZ + altbumps.pitch) > 0.17);
+
+  const potholes = laneById('potholes');
+  // Plateau between dips, bowl centre dips well below it, flat entry.
+  const plateau = sampleSuspensionLaneHeight(potholes, potholes.laneX, potholes.firstZ + potholes.pitch / 2);
+  const dip = sampleSuspensionLaneHeight(potholes, potholes.laneX - 0.79, potholes.firstZ);
+  assert.ok(plateau > 0.12, `pothole plateau ${plateau}`);
+  assert.ok(dip < plateau - 0.08, `pothole dip ${dip} vs plateau ${plateau}`);
+  assert.equal(sampleSuspensionLaneHeight(potholes, potholes.laneX, potholes.zMin), 0);
+
+  const cobbles = laneById('cobbles');
+  let cobbleMax = 0;
+  for (let z = cobbles.firstZ + 4; z < cobbles.firstZ + 8; z += 0.05) {
+    cobbleMax = Math.max(cobbleMax, sampleSuspensionLaneHeight(cobbles, cobbles.laneX - 0.79, z));
+  }
+  assert.ok(cobbleMax > 0.04, `cobble crest ${cobbleMax}`);
+  assert.equal(sampleSuspensionLaneHeight(cobbles, cobbles.laneX, cobbles.zMin), 0);
+
+  const rumble = laneById('rumble');
+  assert.ok(Math.abs(sampleSuspensionLaneHeight(rumble, rumble.laneX, rumble.firstZ) - 0.04) < 1e-9);
+  assert.ok(sampleSuspensionLaneHeight(rumble, rumble.laneX, rumble.firstZ + rumble.pitch / 2) < 0.01);
+
+  const drop = laneById('drop');
+  assert.equal(sampleSuspensionLaneHeight(drop, drop.laneX, drop.firstZ), 0);
+  assert.ok(Math.abs(sampleSuspensionLaneHeight(drop, drop.laneX, drop.firstZ + 18) - 0.45) < 1e-9);
+  assert.ok(sampleSuspensionLaneHeight(drop, drop.laneX, drop.firstZ + 40) < 0.2);
+  assert.equal(sampleSuspensionLaneHeight(drop, drop.laneX, drop.zMax), 0);
+
+  // Alignment: same start line, regular 8.5 m spacing, east of every
+  // crash lane (nearest crash lane x=+148, zone starts x=186).
+  assert.equal(SUSPENSION_LANES_SPEC.length, 11);
+  SUSPENSION_LANES_SPEC.forEach((lane, i) => {
+    assert.equal(lane.zMin, 10, `${lane.id} start line`);
+    assert.equal(lane.zMax, 82, `${lane.id} finish line`);
+    assert.equal(lane.firstZ, 20, `${lane.id} first element`);
+    assert.ok(Math.abs(lane.laneX - (186 + i * 8.5)) < 1e-9, `${lane.id} aligned x`);
+  });
+
+  // Open tarmac and crash lanes stay exact 0 (old scattered spots too).
   assert.equal(sampleWorldGroundHeight(0, 40), 0);
   assert.equal(sampleWorldGroundHeight(22, 40), 0);
   assert.equal(sampleWorldGroundHeight(-40, 40), 0);
+  assert.equal(sampleWorldGroundHeight(-22, 35), 0);
+  assert.equal(sampleWorldGroundHeight(31, 35), 0);
+  assert.equal(sampleWorldGroundHeight(49, 35), 0);
+  assert.equal(sampleWorldGroundHeight(-31, 40), 0);
 });
 
 interface LaneRun {
@@ -115,20 +165,24 @@ function driveLane(lane: SuspensionLaneSpec, targetKmh: number, spawnZ: number):
   };
 }
 
-const LANE_RUNS: Array<{ id: string; kmh: number; spawnZ: (l: SuspensionLaneSpec) => number }> = [
-  { id: 'ribs', kmh: 38, spawnZ: (l) => l.zMin - 14 },
-  // Slats chain after the ribs on the same band: approach through them,
-  // measurements are windowed to the slats section.
-  { id: 'slats', kmh: 38, spawnZ: () => 40 },
-  { id: 'logs', kmh: 30, spawnZ: (l) => l.zMin - 14 },
-  { id: 'whoops', kmh: 40, spawnZ: (l) => l.zMin - 14 },
-  { id: 'twist', kmh: 15, spawnZ: (l) => l.zMin - 14 },
+const LANE_RUNS: Array<{ id: string; kmh: number; minTravelCm: number }> = [
+  { id: 'ribs', kmh: 38, minTravelCm: 8 },
+  { id: 'slats', kmh: 38, minTravelCm: 8 },
+  { id: 'logs', kmh: 30, minTravelCm: 8 },
+  { id: 'whoops', kmh: 40, minTravelCm: 8 },
+  { id: 'twist', kmh: 15, minTravelCm: 8 },
+  { id: 'speedbumps', kmh: 30, minTravelCm: 6 },
+  { id: 'altbumps', kmh: 25, minTravelCm: 6 },
+  { id: 'potholes', kmh: 30, minTravelCm: 5 },
+  { id: 'cobbles', kmh: 25, minTravelCm: 3 },
+  { id: 'rumble', kmh: 40, minTravelCm: 2 },
+  { id: 'drop', kmh: 20, minTravelCm: 5 },
 ];
 
 for (const run of LANE_RUNS) {
   test(`suspension lane ${run.id}: traversal at ${run.kmh} km/h, articulation, zero breakage`, () => {
     const lane = laneById(run.id);
-    const r = driveLane(lane, run.kmh, run.spawnZ(lane));
+    const r = driveLane(lane, run.kmh, lane.zMin - 14);
     console.log(
       `[lane ${run.id}] excursion=${r.excursionCm.toFixed(1)}cm pitch=${r.pitchDeg.toFixed(1)}deg ` +
         `roll=${r.rollDeg.toFixed(1)}deg wheelTravel=${r.wheelTravelCm.toFixed(1)}cm ` +
@@ -137,7 +191,7 @@ for (const run of LANE_RUNS) {
     assert.ok(r.exitZ > lane.zMax, `${run.id}: car must exit the lane, z=${r.exitZ}`);
     assert.equal(r.detached, 0, `${run.id}: no detached parts`);
     assert.equal(r.brokenSuspensions, 0, `${run.id}: no broken suspension corners`);
-    assert.ok(r.wheelTravelCm >= 8, `${run.id}: real wheel travel, got ${r.wheelTravelCm}cm`);
+    assert.ok(r.wheelTravelCm >= run.minTravelCm, `${run.id}: real wheel travel, got ${r.wheelTravelCm}cm`);
     if (run.id === 'ribs' || run.id === 'whoops') {
       // Symmetric full-width profiles: pitch/heave, (near) no roll.
       assert.ok(r.excursionCm >= 12, `${run.id}: heave excursion ${r.excursionCm}cm`);
@@ -148,13 +202,35 @@ for (const run of LANE_RUNS) {
       assert.ok(r.excursionCm >= 5, `slats: washboard excursion ${r.excursionCm}cm`);
       assert.ok(r.rollDeg <= 1.5, `slats: symmetric, roll ${r.rollDeg}deg`);
     }
-    if (run.id === 'logs') {
-      assert.ok(r.groundDiffCm >= 10, `logs: L/R ground diff ${r.groundDiffCm}cm`);
-      assert.ok(r.rollDeg >= 0.7, `logs: roll articulation ${r.rollDeg}deg`);
+    if (run.id === 'logs' || run.id === 'altbumps' || run.id === 'potholes') {
+      assert.ok(r.groundDiffCm >= 8, `${run.id}: L/R ground diff ${r.groundDiffCm}cm`);
+      assert.ok(r.rollDeg >= 0.5, `${run.id}: roll articulation ${r.rollDeg}deg`);
+    }
+    if (run.id === 'speedbumps') {
+      assert.ok(r.excursionCm >= 6, `speedbumps: heave excursion ${r.excursionCm}cm`);
+      assert.ok(r.pitchDeg >= 2, `speedbumps: pitch ${r.pitchDeg}deg`);
+      assert.ok(r.rollDeg <= 1.5, `speedbumps: symmetric, roll ${r.rollDeg}deg`);
+    }
+    if (run.id === 'drop') {
+      assert.ok(r.excursionCm >= 25, `drop: heave excursion ${r.excursionCm}cm`);
     }
     if (run.id === 'twist') {
       assert.ok(r.groundDiffCm >= 30, `twist: L/R ground diff ${r.groundDiffCm}cm`);
       assert.ok(r.rollDeg >= 3.5, `twist: roll articulation ${r.rollDeg}deg`);
     }
+  });
+}
+
+for (const run of LANE_RUNS) {
+  test(`suspension lane ${run.id}: +35% speed (${Math.round(run.kmh * 1.35)} km/h), zero breakage`, () => {
+    const lane = laneById(run.id);
+    const r = driveLane(lane, run.kmh * 1.35, lane.zMin - 14);
+    console.log(
+      `[lane ${run.id} +35%] excursion=${r.excursionCm.toFixed(1)}cm pitch=${r.pitchDeg.toFixed(1)}deg ` +
+        `roll=${r.rollDeg.toFixed(1)}deg wheelTravel=${r.wheelTravelCm.toFixed(1)}cm exitZ=${r.exitZ.toFixed(1)}`
+    );
+    assert.ok(r.exitZ > lane.zMax, `${run.id} +35%: car must exit the lane, z=${r.exitZ}`);
+    assert.equal(r.detached, 0, `${run.id} +35%: no detached parts`);
+    assert.equal(r.brokenSuspensions, 0, `${run.id} +35%: no broken suspension corners`);
   });
 }

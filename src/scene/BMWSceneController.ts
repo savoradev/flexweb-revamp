@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   BMW_DIMS,
+  CRASH_EXTENSION_SPEC,
   CaliperId,
   CameraPresetId,
   CarModelId,
@@ -16,11 +17,14 @@ import {
   StudioId,
   SuspensionTuning,
   WeatherId,
+  ZONE_ENTRIES,
+  ZoneId,
   getCaliperFinish,
   getCameraPreset,
   getCarModel,
   getPaintFinish,
   getStudioTheme,
+  isCrashExtensionType,
 } from './carConfig';
 import { dampValue } from './carMath';
 import { createProceduralTextures } from './textures';
@@ -37,6 +41,14 @@ import { HIGHWAY_SPEC } from './highwayLayout';
 import { ExternalObstacle, SmartTrafficManager } from './trafficAI';
 import { TrafficCarRenderer } from './trafficRenderer';
 import { GpuRainSystem } from './rainSystem';
+import {
+  GpuSnowSystem,
+  SnowSpraySystem,
+  SnowTrackRibbons,
+  snowGripForAmount,
+  snowRollingForAmount,
+  stepAccumulation,
+} from './snowSystem';
 import {
   ATMOSPHERE_TRANSITION_SEC,
   AtmosphereBlender,
@@ -58,8 +70,24 @@ import {
   DrivingControls,
   OBSTACLE_SPEC,
   SoftBodyCarPhysics,
+  sampleWorldGroundHeight,
 } from './softBodyPhysics';
 import { CrashAudioEngine } from './crashAudio';
+import {
+  GrabVec3,
+  applyGrabberForce,
+  clampGrabTarget,
+  pickNodeAlongRay,
+} from './nodeGrabber';
+import {
+  MAX_THROWABLES,
+  ThrowableBody,
+  ThrowableKind,
+  createThrowable,
+  stepThrowables,
+  throwSpeedForPower,
+} from './throwables';
+import { ThrowableMeshFactory } from './throwableMeshes';
 import {
   ReplayRingBuffer,
   REPLAY_DAMAGE_OFFSET,
@@ -128,12 +156,24 @@ declare global {
         impactType?: ImpactType
       ) => void;
       startFreeDrive: () => void;
+      teleportToZone: (zone: ZoneId) => void;
       setDrivingControls: (ctrl: Partial<DrivingControls>) => void;
       resetCrash: () => void;
       stepSim: (steps: number, dt?: number) => CrashTelemetry;
       getTelemetry: () => CrashTelemetry;
       setCamera: (preset: CameraPresetId) => void;
       setShowJBeam: (visible: boolean) => void;
+      setGrabberMode: (on: boolean) => boolean;
+      getGrabberState: () => { mode: boolean; hoverNodeId: number; grabbedNodeId: number };
+      throwObject: (kind: ThrowableKind, power01: number) => boolean;
+      dropObject: (kind: ThrowableKind) => boolean;
+      clearThrowables: () => void;
+      getThrowablesState: () => Array<{
+        kind: ThrowableKind;
+        x: number; y: number; z: number;
+        speed: number;
+        sleeping: boolean;
+      }>;
       setSlowMo: (scale: number) => void;
       setImpactType: (type: ImpactType) => void;
       setCarModel: (id: CarModelId) => void;
@@ -172,6 +212,17 @@ declare global {
         shards: { activeShards: number; unsettledShards: number; maxShardY: number; minShardY: number };
       };
       setSteerDeg: (deg: number) => void;
+      setWeather: (weather: WeatherId) => void;
+      /** Deterministically advance atmosphere + snow accumulation (verification). */
+      stepAtmosphereSeconds: (seconds: number) => void;
+      getSnowState: () => {
+        weather: WeatherId;
+        density: number;
+        ground: number;
+        car: number;
+        dirt: number;
+        grip: number;
+      };
     };
   }
 }
@@ -295,6 +346,32 @@ export class BMWSceneController {
   private prevFollowZ = 0;
   private hasPrevFollow = false;
   private showJBeam = false;
+  // Node grabber (BeamNG-style): drag a cage node with a capped spring.
+  private grabberMode = false;
+  private grabberHoverNodeId = -1;
+  private grabberNodeId = -1;
+  private grabberTarget: GrabVec3 = { x: 0, y: 0, z: 0 };
+  private grabberStart: GrabVec3 = { x: 0, y: 0, z: 0 };
+  private grabberPlanePoint = new THREE.Vector3();
+  private grabberPlaneNormal = new THREE.Vector3(0, 0, 1);
+  private grabberGroup: THREE.Group | null = null;
+  private grabberNodePositions: Float32Array | null = null;
+  private grabberNodeColors: Float32Array | null = null;
+  private grabberPointsGeo: THREE.BufferGeometry | null = null;
+  private grabberHighlight: THREE.Mesh | null = null;
+  private grabberTargetMarker: THREE.Mesh | null = null;
+  private grabberLineGeo: THREE.BufferGeometry | null = null;
+  private grabberLinePositions = new Float32Array(6);
+  public onGrabberModeChange?: (on: boolean) => void;
+  private readonly onGrabberPointerDown = (e: PointerEvent) => this.handleGrabberPointerDown(e);
+  private readonly onGrabberPointerMove = (e: PointerEvent) => this.handleGrabberPointerMove(e);
+  private readonly onGrabberPointerUp = (e: PointerEvent) => this.handleGrabberPointerUp(e);
+  // Throwable PBR props (wheel/rock/barrel/crate/cone).
+  private throwableFactory = new ThrowableMeshFactory();
+  private throwableGroup: THREE.Group | null = null;
+  private throwableEntries: Array<{ body: ThrowableBody; mesh: THREE.Group }> = [];
+  private throwableSoundCooldownSec = 0;
+  private throwableSpawnCount = 0;
   private hazardClock = 0;
   private autoHazardsTriggered = false;
   private autoHazardsDismissed = false;
@@ -335,6 +412,9 @@ export class BMWSceneController {
 
   private readonly mapMode: 'grid' | 'lago' | 'highway';
   private readonly rainSystem: GpuRainSystem;
+  private readonly snowSystem: GpuSnowSystem;
+  private readonly snowSpray: SnowSpraySystem;
+  private readonly snowTracks: SnowTrackRibbons;
   private trafficManager: SmartTrafficManager | null = null;
   private trafficRenderer: TrafficCarRenderer | null = null;
   private trafficEnabled = true;
@@ -351,6 +431,14 @@ export class BMWSceneController {
   private atmoGradeStrength = 1.0;
   private atmoRainDensity = 0;
   private atmoWetAmount = 0;
+  private atmoSnowDensity = 0;
+  // Snow accumulation (slower than the 5 s sky transition): ground
+  // cover ~22 s to full / ~28 s melt, car cover ~14 s / ~20 s, slush
+  // dirt builds while driving in snow and fades slowly out of it.
+  private snowGroundAmount = 0;
+  private snowCarAmount = 0;
+  private snowDirtAmount = 0;
+  private appliedSnowGrip = 1;
   private atmoHeadlightBoost = 0.45;
   private atmoTailLightBoost = 0.35;
   // Crash replay: ring buffer of cage nodes + traffic, recorded live,
@@ -643,6 +731,18 @@ export class BMWSceneController {
 
     this.jbeamVisualizer = new JBeamDebugVisualizer(this.physics);
     this.scene.add(this.jbeamVisualizer.group);
+    this.initGrabberVisuals();
+    this.throwableGroup = new THREE.Group();
+    this.throwableGroup.name = 'Throwables';
+    this.scene.add(this.throwableGroup);
+    this.installExternalForceHook(this.physics);
+    // Capture phase on the container: a pointer-down that hits a node is
+    // stopped before OrbitControls (on the canvas) ever sees it, so drag
+    // on a node pulls it and drag anywhere else orbits — no fight.
+    container.addEventListener('pointerdown', this.onGrabberPointerDown, true);
+    window.addEventListener('pointermove', this.onGrabberPointerMove);
+    window.addEventListener('pointerup', this.onGrabberPointerUp);
+    window.addEventListener('pointercancel', this.onGrabberPointerUp);
 
     this.crashEffects = new CrashEffectsSystem(this.textures.steamPuff, this.maxAniso);
     this.crashEffects.setPaintTint(getPaintFinish(initialState.paint).hex);
@@ -650,6 +750,15 @@ export class BMWSceneController {
     this.rainSystem = new GpuRainSystem(650);
     this.rainSystem.applyTheme(initialState.studio);
     this.scene.add(this.rainSystem.mesh);
+    this.snowSystem = new GpuSnowSystem(2600);
+    this.snowSystem.applyTheme(initialState.studio);
+    this.snowSystem.setPixelRatio(this.currentPixelRatio);
+    this.scene.add(this.snowSystem.mesh);
+    this.snowSpray = new SnowSpraySystem();
+    this.snowSpray.setPixelRatio(this.currentPixelRatio);
+    this.scene.add(this.snowSpray.mesh);
+    this.snowTracks = new SnowTrackRibbons();
+    this.scene.add(this.snowTracks.group);
     // Controller-side transition bindings (saturation, grade strength,
     // rain density, wet-car amount, vehicle-light boosts, rain streak
     // colour/opacity). Initial displayed values match the boot state so
@@ -676,6 +785,10 @@ export class BMWSceneController {
     regAtmo(() => this.atmoWetAmount, (v) => {
       this.atmoWetAmount = v;
     });
+    regAtmo(() => this.atmoSnowDensity, (v) => {
+      this.atmoSnowDensity = v;
+      this.snowSystem.setDensity(v);
+    });
     regAtmo(() => this.atmoHeadlightBoost, (v) => {
       this.atmoHeadlightBoost = v;
     });
@@ -689,6 +802,13 @@ export class BMWSceneController {
       }
     );
     this.atmosphere.registerColor(this.rainSystem.colorValue);
+    regAtmo(
+      () => this.snowSystem.baseOpacityValue,
+      (v) => {
+        this.snowSystem.baseOpacityValue = v;
+      }
+    );
+    this.atmosphere.registerColor(this.snowSystem.colorValue);
     this.crashAudio = new CrashAudioEngine();
     this.crashAudio.setEngineProfile(initialState.carModel === 'bmw-x7-m60i' ? 'v8' : 'i6');
     this.physics.setVehicleModel(initialState.carModel);
@@ -847,12 +967,31 @@ export class BMWSceneController {
       launchCrash: (speedKmh, startDistFromWallM, impactType) =>
         this.launchCrash(speedKmh, startDistFromWallM, impactType),
       startFreeDrive: () => this.startFreeDrive(),
+      teleportToZone: (zone) => this.teleportToZone(zone),
       setDrivingControls: (ctrl) => this.setDrivingControls(ctrl),
       resetCrash: () => this.resetCrash(),
       stepSim: (steps, dt = 1 / 60) => this.stepCrashSynchronously(steps, dt),
       getTelemetry: () => this.physics.getTelemetry(),
       setCamera: (preset) => this.snapCameraPreset(preset),
       setShowJBeam: (visible) => this.setShowJBeam(visible),
+      setGrabberMode: (on) => this.setGrabberMode(on),
+      getGrabberState: () => ({
+        mode: this.grabberMode,
+        hoverNodeId: this.grabberHoverNodeId,
+        grabbedNodeId: this.grabberNodeId,
+      }),
+      throwObject: (kind, power01) => this.throwObject(kind, power01),
+      dropObject: (kind) => this.dropObject(kind),
+      clearThrowables: () => this.clearThrowables(),
+      getThrowablesState: () =>
+        this.throwableEntries.map((e) => ({
+          kind: e.body.kind,
+          x: e.body.x,
+          y: e.body.y,
+          z: e.body.z,
+          speed: Math.hypot(e.body.vx, e.body.vy, e.body.vz),
+          sleeping: e.body.sleeping,
+        })),
       setSlowMo: (scale) => this.setSlowMo(scale),
       setImpactType: (type) => this.setImpactType(type),
       setCarModel: (id) => this.setCarModel(id),
@@ -898,6 +1037,27 @@ export class BMWSceneController {
       getMapMode: () => this.mapMode,
       getPlayerPos: () => ({ x: this.physics.cabinCenterX, z: this.physics.cabinCenterZ }),
       setTrafficEnabled: (enabled) => this.setTrafficEnabled(enabled),
+      setWeather: (weather) => this.setWeather(weather),
+      stepAtmosphereSeconds: (seconds) => {
+        const steps = Math.max(0, Math.min(3600, Math.round(seconds * 30)));
+        for (let i = 0; i < steps; i++) {
+          this.studio.updateSky(1 / 30);
+          this.atmosphere.step(1 / 30);
+          this.stepSnow(1 / 30);
+        }
+        this.updateVehicleLighting();
+        this.applyWetCarState();
+        this.shadowDirty = true;
+        this.requestRender();
+      },
+      getSnowState: () => ({
+        weather: this.weather,
+        density: this.atmoSnowDensity,
+        ground: this.snowGroundAmount,
+        car: this.snowCarAmount,
+        dirt: this.snowDirtAmount,
+        grip: this.appliedSnowGrip,
+      }),
       getVehicleStateSnapshot: () => {
         const detachedWheelCount = this.activeEntry
           ? this.activeEntry.rig.wheels.filter((w) => w.detached).length
@@ -1025,7 +1185,13 @@ export class BMWSceneController {
         phys.enableWorldObstacles = true;
       }
       phys.setVehicleModel(modelId);
+      phys.setSurfaceGrip(
+        snowGripForAmount(this.snowGroundAmount),
+        snowRollingForAmount(this.snowGroundAmount)
+      );
+      mats.setSnowAmount(this.snowCarAmount, this.snowDirtAmount);
       const skin = new JBeamGpuSkinningState(phys.nodes.length, phys.getNodeRestPositions());
+      skin.setSnowState(this.snowCarAmount, this.snowDirtAmount);
 
       const rig = await loadAdaptedGltfBMW(spec.modelUrl, mats, this.maxAniso, spec.variant);
       if (this.disposed) {
@@ -1150,7 +1316,9 @@ export class BMWSceneController {
 
     this.activeVehicleId = target.id;
     this.materials = target.materials;
+    this.releaseGrab();
     this.physics = target.physics;
+    this.installExternalForceHook(this.physics);
     this.gpuSkin = target.gpuSkin;
     this.gltfEntries = target.entries;
     this.activeEntry = target.activeEntry;
@@ -1564,6 +1732,8 @@ export class BMWSceneController {
     startDistFromWallM?: number,
     impactType?: ImpactType
   ): void {
+    this.releaseGrab();
+    this.physics.endExternalInteraction();
     if (impactType) {
       this.impactType = impactType;
       this.studio.setImpactType(impactType);
@@ -1670,6 +1840,7 @@ export class BMWSceneController {
       this.impactType === 'blocks' ||
       this.impactType === 'wedge' ||
       this.impactType === 'bumps' ||
+      isCrashExtensionType(this.impactType) ||
       this.impactType === 'side-mdb' ||
       this.impactType === 'side-pole' ||
       this.impactType === 'c2c-headon' ||
@@ -1694,7 +1865,28 @@ export class BMWSceneController {
   }
 
   public startFreeDrive(): void {
+    this.beginFreeDrive(() => this.physics.startFreeDrive(), 0);
+  }
+
+  /**
+   * One-click access to the far Grid zones (suspension east / crash
+   * west): clean repaired car at the zone entry, facing down the
+   * lanes, chase camera snapped behind it. Grid map only — the zones
+   * do not exist on Lago/Highway.
+   */
+  public teleportToZone(zone: ZoneId): void {
+    if (this.mapMode !== 'grid' || !this.activeEntry) return;
+    const entry = ZONE_ENTRIES[zone];
+    this.beginFreeDrive(
+      () => this.physics.teleportFreeDrive(entry.x, entry.z, entry.yawRad),
+      entry.yawRad
+    );
+  }
+
+  private beginFreeDrive(placeCar: () => void, yawRad: number): void {
     if (!this.activeEntry) return;
+    this.releaseGrab();
+    this.physics.endExternalInteraction();
     this.clearReplayRecording();
     this.hideOpponentCar();
     this.activeEntry.deformer.reset();
@@ -1704,8 +1896,8 @@ export class BMWSceneController {
     this.autoHazardsDismissed = false;
     this.autoSlowMoTriggered = false;
     this.autoSlowMoElapsed = 0;
-    this.chaseDirX = 0;
-    this.chaseDirZ = 1;
+    this.chaseDirX = Math.sin(yawRad);
+    this.chaseDirZ = Math.cos(yawRad);
     this.activeEntry.rig.hazardLights.setState(this.state.hazardsOn);
     this.crashEffects.reset();
     this.materials.applyCrashDamage(0, 0, 0, 0);
@@ -1721,7 +1913,7 @@ export class BMWSceneController {
     this.crashAudio.unlock();
     this.clearCameraShakeOffset();
     this.physics.setImpactType(this.impactType);
-    this.physics.startFreeDrive();
+    placeCar();
     this.userOrbitedDuringCrash = false;
     this.hasPrevFollow = false;
 
@@ -1775,7 +1967,15 @@ export class BMWSceneController {
   }
 
   public resetCrash(): void {
+    this.releaseGrab();
     this.clearReplayRecording();
+    // Repair returns a clean car: snow cover + slush dirt wiped (they
+    // re-accumulate over ~14 s if it is still snowing).
+    this.snowCarAmount = 0;
+    this.snowDirtAmount = 0;
+    this.snowTracks.clear();
+    this.snowSpray.clear();
+    this.applyWetCarState();
     // Force factory-new transient controls (doors closed, wheels straight, no residual spin)
     this.state.doorsOpen = false;
     this.currentDoorAngle = 0;
@@ -1904,6 +2104,11 @@ export class BMWSceneController {
    * the wreck stays where it was.
    */
   public startReplay(): boolean {
+    // Grabber is disabled during replay: playback rewrites node positions
+    // from the recording, a live tether would fight it. Objects/grab state
+    // are restored untouched when replay ends (mode must be re-enabled).
+    this.setGrabberMode(false);
+    if (this.throwableGroup) this.throwableGroup.visible = false;
     if (this.replayActive) {
       this.stopReplay();
       return false;
@@ -1946,6 +2151,7 @@ export class BMWSceneController {
   public stopReplay(): void {
     if (!this.replayActive) return;
     this.replayActive = false;
+    if (this.throwableGroup) this.throwableGroup.visible = true;
     if (this.liveNodeSnapshot) {
       this.physics.applyNodePositions(this.liveNodeSnapshot);
     }
@@ -2371,6 +2577,462 @@ export class BMWSceneController {
     return this.slowMoScale;
   }
 
+
+  // ------------------------------------------------------------------
+  // Node grabber: BeamNG-style mouse tether on the soft-body cage.
+  // G / HUD button toggles; hover highlights a node, drag on a node pulls
+  // it with a capped spring inside the physics substep, drag elsewhere
+  // orbits, release lets the physics settle. Disabled during Replay.
+  // ------------------------------------------------------------------
+
+  private installExternalForceHook(phys: SoftBodyCarPhysics): void {
+    phys.externalForceHook = (h) => {
+      if (phys !== this.physics) return;
+      if (this.grabberNodeId >= 0) {
+        const node = phys.nodes[this.grabberNodeId];
+        if (node) applyGrabberForce(node, this.grabberTarget);
+      }
+      // Props step inside the 1000 Hz solver substep while external
+      // interaction is live, so car contact and cage deformation are one
+      // coupled integrator. Otherwise they step at frame rate (below).
+      if (this.throwableEntries.length > 0 && phys.externalInteractionActive) {
+        stepThrowables(
+          this.throwableEntries.map((e) => e.body),
+          h,
+          this.throwableEnv()
+        );
+      }
+    };
+  }
+
+  private throwableGroundY(x: number, z: number): number {
+    if (this.mapMode === 'lago') return sampleLagoGroundHeight(x, z);
+    if (this.mapMode === 'grid') return sampleWorldGroundHeight(x, z);
+    return 0;
+  }
+
+  private throwableEnv() {
+    const launching =
+      this.physics.phase === 'accelerating' || this.physics.phase === 'cruising';
+    return {
+      groundY: (x: number, z: number) => this.throwableGroundY(x, z),
+      // No prop interference with a crash launch approach.
+      carNodes: launching ? null : this.physics.nodes,
+      onCarContact: (_body: ThrowableBody, intensity01: number) => {
+        this.physics.wakeForExternalInteraction();
+        if (this.throwableSoundCooldownSec <= 0 && intensity01 > 0.14) {
+          this.throwableSoundCooldownSec = 0.14;
+          this.crashAudio.playImpact(
+            Math.min(1.2, 0.25 + intensity01),
+            false,
+            this.getEffectiveSlowMoScale()
+          );
+        }
+      },
+    };
+  }
+
+  /** Throw a prop from the camera along its view direction. Power 0..1. */
+  public throwObject(kind: ThrowableKind, power01: number): boolean {
+    if (this.replayActive) return false;
+    const power = Math.max(0, Math.min(1, power01));
+    const dir = new THREE.Vector3();
+    this.camera.getWorldDirection(dir);
+    const cabin = new THREE.Vector3(
+      this.physics.cabinCenterX,
+      this.physics.cabinCenterY,
+      this.physics.cabinCenterZ
+    );
+    const camDist = this.camera.position.distanceTo(cabin);
+    let origin: THREE.Vector3;
+    if (camDist > 3) {
+      origin = this.camera.position.clone().addScaledVector(dir, 1.3);
+    } else {
+      // Cockpit/hood camera: spawn ahead of the car, not inside it.
+      const pose = this.physics.livePose;
+      const fl = Math.hypot(pose.fx, pose.fz) || 1;
+      origin = new THREE.Vector3(
+        cabin.x + (pose.fx / fl) * 3.4,
+        cabin.y + 0.7,
+        cabin.z + (pose.fz / fl) * 3.4
+      );
+    }
+    const speed = throwSpeedForPower(power);
+    const vel = dir.clone().multiplyScalar(speed);
+    vel.y += 1.4 + 2.6 * power;
+    this.spawnThrowable(kind, origin, vel, power);
+    return true;
+  }
+
+  /** Drop a prop just in front of the car (spawn/place without throwing). */
+  public dropObject(kind: ThrowableKind): boolean {
+    if (this.replayActive) return false;
+    const pose = this.physics.livePose;
+    const fl = Math.hypot(pose.fx, pose.fz) || 1;
+    const fx = pose.fx / fl;
+    const fz = pose.fz / fl;
+    const x = this.physics.cabinCenterX + fx * 3.4;
+    const z = this.physics.cabinCenterZ + fz * 3.4;
+    const origin = new THREE.Vector3(x, this.throwableGroundY(x, z) + 1.15, z);
+    this.spawnThrowable(kind, origin, new THREE.Vector3(fx * 0.4, 0, fz * 0.4), 0.15);
+    return true;
+  }
+
+  private spawnThrowable(
+    kind: ThrowableKind,
+    origin: THREE.Vector3,
+    vel: THREE.Vector3,
+    power: number
+  ): void {
+    // Perf-safe cap: oldest prop is removed first.
+    while (this.throwableEntries.length >= MAX_THROWABLES) {
+      const old = this.throwableEntries.shift();
+      if (old) this.throwableGroup?.remove(old.mesh);
+    }
+    this.throwableSpawnCount++;
+    const spin = this.throwableSpawnCount % 2 === 0 ? 1 : -1;
+    let angVel = { x: spin * (1.5 + 3 * power), y: spin * 1.2, z: -spin * (1 + 2.5 * power) };
+    if (kind === 'wheel') {
+      // Backspin around the axle perpendicular to travel: rolls on landing.
+      const speed = Math.hypot(vel.x, vel.z);
+      if (speed > 0.5) {
+        angVel = { x: (vel.z / speed) * speed * 1.6, y: 0, z: (-vel.x / speed) * speed * 1.6 };
+      }
+    }
+    const body = createThrowable(
+      kind,
+      { x: origin.x, y: origin.y, z: origin.z },
+      { x: vel.x, y: vel.y, z: vel.z },
+      angVel
+    );
+    const mesh = this.throwableFactory.build(kind);
+    mesh.position.set(body.x, body.y, body.z);
+    this.throwableGroup?.add(mesh);
+    this.throwableEntries.push({ body, mesh });
+    this.shadowDirty = true;
+    this.requestRender();
+  }
+
+  public clearThrowables(): void {
+    for (const e of this.throwableEntries) this.throwableGroup?.remove(e.mesh);
+    this.throwableEntries = [];
+    if (this.grabberNodeId < 0) this.physics.endExternalInteraction();
+    this.requestRender();
+  }
+
+  public throwableCount(): number {
+    return this.throwableEntries.length;
+  }
+
+  /**
+   * Frame-rate prop stepping + lifecycle. While external interaction is
+   * live the solver hook steps props at 1000 Hz instead; here we only
+   * sync meshes, expire far-away props and end external interaction once
+   * nothing awake is near the car (so the wreck can settle again).
+   */
+  private stepThrowablesFrame(dt: number): boolean {
+    if (this.throwableEntries.length === 0) return false;
+    this.throwableSoundCooldownSec = Math.max(0, this.throwableSoundCooldownSec - dt);
+    if (!this.physics.externalInteractionActive) {
+      stepThrowables(
+        this.throwableEntries.map((e) => e.body),
+        dt * this.getEffectiveSlowMoScale(),
+        this.throwableEnv()
+      );
+    }
+    const cx = this.physics.cabinCenterX;
+    const cz = this.physics.cabinCenterZ;
+    let anyAwake = false;
+    let anyAwakeNearCar = false;
+    this.throwableEntries = this.throwableEntries.filter((e) => {
+      const far = Math.hypot(e.body.x - cx, e.body.z - cz) > 90 || e.body.y < -10;
+      if (far) {
+        this.throwableGroup?.remove(e.mesh);
+        return false;
+      }
+      e.mesh.position.set(e.body.x, e.body.y, e.body.z);
+      e.mesh.quaternion.set(e.body.qx, e.body.qy, e.body.qz, e.body.qw);
+      if (!e.body.sleeping) {
+        anyAwake = true;
+        if (Math.hypot(e.body.x - cx, e.body.z - cz) < 9) anyAwakeNearCar = true;
+      }
+      return true;
+    });
+    if (anyAwake) this.shadowDirty = true;
+    if (
+      this.physics.externalInteractionActive &&
+      this.grabberNodeId < 0 &&
+      !anyAwakeNearCar
+    ) {
+      this.physics.endExternalInteraction();
+    }
+    return anyAwake;
+  }
+
+  private initGrabberVisuals(): void {
+    const group = new THREE.Group();
+    group.name = 'NodeGrabber';
+    group.visible = false;
+    const count = this.physics.nodes.length;
+    this.grabberNodePositions = new Float32Array(count * 3);
+    this.grabberNodeColors = new Float32Array(count * 3);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this.grabberNodePositions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(this.grabberNodeColors, 3));
+    this.grabberPointsGeo = geo;
+    const points = new THREE.Points(
+      geo,
+      new THREE.PointsMaterial({
+        size: 0.075,
+        sizeAttenuation: true,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    points.frustumCulled = false;
+    points.renderOrder = 30;
+    group.add(points);
+
+    const highlight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.07, 20, 14),
+      new THREE.MeshBasicMaterial({
+        color: 0xffb020,
+        transparent: true,
+        opacity: 0.9,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    highlight.renderOrder = 31;
+    highlight.visible = false;
+    highlight.frustumCulled = false;
+    this.grabberHighlight = highlight;
+    group.add(highlight);
+
+    const targetMarker = new THREE.Mesh(
+      new THREE.SphereGeometry(0.035, 14, 10),
+      new THREE.MeshBasicMaterial({
+        color: 0xff5030,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    targetMarker.renderOrder = 31;
+    targetMarker.visible = false;
+    targetMarker.frustumCulled = false;
+    this.grabberTargetMarker = targetMarker;
+    group.add(targetMarker);
+
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(this.grabberLinePositions, 3));
+    this.grabberLineGeo = lineGeo;
+    const line = new THREE.Line(
+      lineGeo,
+      new THREE.LineBasicMaterial({
+        color: 0xffb020,
+        transparent: true,
+        opacity: 0.9,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    line.renderOrder = 31;
+    line.frustumCulled = false;
+    line.visible = false;
+    line.name = 'grabber-tether';
+    group.add(line);
+
+    this.grabberGroup = group;
+    this.scene.add(group);
+    this.updateGrabberVisuals();
+  }
+
+  private updateGrabberVisuals(): void {
+    if (!this.grabberNodePositions || !this.grabberNodeColors || !this.grabberPointsGeo) return;
+    const nodes = this.physics.nodes;
+    const pos = this.grabberNodePositions;
+    const col = this.grabberNodeColors;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      pos[i * 3] = n.x;
+      pos[i * 3 + 1] = n.y;
+      pos[i * 3 + 2] = n.z;
+      if (i === this.grabberNodeId) {
+        col[i * 3] = 1.0; col[i * 3 + 1] = 0.32; col[i * 3 + 2] = 0.12;
+      } else if (i === this.grabberHoverNodeId) {
+        col[i * 3] = 1.0; col[i * 3 + 1] = 0.85; col[i * 3 + 2] = 0.15;
+      } else {
+        col[i * 3] = 0.15; col[i * 3 + 1] = 0.85; col[i * 3 + 2] = 0.9;
+      }
+    }
+    this.grabberPointsGeo.attributes.position.needsUpdate = true;
+    this.grabberPointsGeo.attributes.color.needsUpdate = true;
+
+    const focusId = this.grabberNodeId >= 0 ? this.grabberNodeId : this.grabberHoverNodeId;
+    const focus = focusId >= 0 ? nodes[focusId] : null;
+    if (this.grabberHighlight) {
+      this.grabberHighlight.visible = !!focus;
+      if (focus) {
+        this.grabberHighlight.position.set(focus.x, focus.y, focus.z);
+        const mat = this.grabberHighlight.material as THREE.MeshBasicMaterial;
+        mat.color.setHex(this.grabberNodeId >= 0 ? 0xff5030 : 0xffb020);
+      }
+    }
+    const dragging = this.grabberNodeId >= 0 && focus;
+    if (this.grabberTargetMarker) {
+      this.grabberTargetMarker.visible = !!dragging;
+      if (dragging) {
+        this.grabberTargetMarker.position.set(
+          this.grabberTarget.x,
+          this.grabberTarget.y,
+          this.grabberTarget.z
+        );
+      }
+    }
+    const line = this.grabberGroup?.getObjectByName('grabber-tether');
+    if (line) line.visible = !!dragging;
+    if (dragging && this.grabberLineGeo) {
+      this.grabberLinePositions[0] = focus.x;
+      this.grabberLinePositions[1] = focus.y;
+      this.grabberLinePositions[2] = focus.z;
+      this.grabberLinePositions[3] = this.grabberTarget.x;
+      this.grabberLinePositions[4] = this.grabberTarget.y;
+      this.grabberLinePositions[5] = this.grabberTarget.z;
+      this.grabberLineGeo.attributes.position.needsUpdate = true;
+    }
+  }
+
+  public isGrabberMode(): boolean {
+    return this.grabberMode;
+  }
+
+  /** Toggle grabber mode. Refused during Replay. Returns the actual mode. */
+  public setGrabberMode(on: boolean): boolean {
+    if (on && this.replayActive) return false;
+    if (this.grabberMode === on) return this.grabberMode;
+    this.grabberMode = on;
+    if (!on) {
+      this.releaseGrab();
+      this.grabberHoverNodeId = -1;
+      this.renderer.domElement.style.cursor = '';
+    }
+    if (this.grabberGroup) this.grabberGroup.visible = on;
+    if (on) this.updateGrabberVisuals();
+    this.onGrabberModeChange?.(on);
+    this.requestRender();
+    return this.grabberMode;
+  }
+
+  private releaseGrab(): void {
+    if (this.grabberNodeId >= 0) {
+      this.grabberNodeId = -1;
+      this.controls.enabled = true;
+      const propAwakeNearCar = this.throwableEntries.some(
+        (e) =>
+          !e.body.sleeping &&
+          Math.hypot(
+            e.body.x - this.physics.cabinCenterX,
+            e.body.z - this.physics.cabinCenterZ
+          ) < 9
+      );
+      if (!propAwakeNearCar) this.physics.endExternalInteraction();
+      this.renderer.domElement.style.cursor = this.grabberMode ? 'grab' : '';
+      this.updateGrabberVisuals();
+      this.requestRender();
+    }
+  }
+
+  private grabberRay(e: PointerEvent): { origin: GrabVec3; dir: GrabVec3 } | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return null;
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, this.camera);
+    return {
+      origin: {
+        x: raycaster.ray.origin.x,
+        y: raycaster.ray.origin.y,
+        z: raycaster.ray.origin.z,
+      },
+      dir: { x: raycaster.ray.direction.x, y: raycaster.ray.direction.y, z: raycaster.ray.direction.z },
+    };
+  }
+
+  private handleGrabberPointerDown(e: PointerEvent): void {
+    if (!this.grabberMode || this.replayActive) return;
+    if (e.target !== this.renderer.domElement) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const ray = this.grabberRay(e);
+    if (!ray) return;
+    const pick = pickNodeAlongRay(this.physics.nodes, ray.origin, ray.dir);
+    if (!pick) return; // miss: OrbitControls gets the drag, camera orbits
+    if (!this.physics.wakeForExternalInteraction()) return; // crash launch running
+    e.preventDefault();
+    e.stopPropagation();
+    const node = this.physics.nodes[pick.nodeId];
+    this.grabberNodeId = pick.nodeId;
+    this.grabberHoverNodeId = pick.nodeId;
+    this.grabberStart = { x: node.x, y: node.y, z: node.z };
+    this.grabberTarget = { x: node.x, y: node.y, z: node.z };
+    this.grabberPlanePoint.set(node.x, node.y, node.z);
+    this.camera.getWorldDirection(this.grabberPlaneNormal);
+    this.controls.enabled = false;
+    this.renderer.domElement.style.cursor = 'grabbing';
+    this.updateGrabberVisuals();
+    this.requestRender();
+  }
+
+  private handleGrabberPointerMove(e: PointerEvent): void {
+    if (!this.grabberMode || this.replayActive) return;
+    if (this.grabberNodeId >= 0) {
+      const ray = this.grabberRay(e);
+      if (!ray) return;
+      const n = this.grabberPlaneNormal;
+      const denom = ray.dir.x * n.x + ray.dir.y * n.y + ray.dir.z * n.z;
+      if (Math.abs(denom) < 1e-6) return;
+      const t =
+        ((this.grabberPlanePoint.x - ray.origin.x) * n.x +
+          (this.grabberPlanePoint.y - ray.origin.y) * n.y +
+          (this.grabberPlanePoint.z - ray.origin.z) * n.z) /
+        denom;
+      if (t < 0) return;
+      const raw = {
+        x: ray.origin.x + ray.dir.x * t,
+        y: ray.origin.y + ray.dir.y * t,
+        z: ray.origin.z + ray.dir.z * t,
+      };
+      const groundY =
+        this.mapMode === 'lago' ? sampleLagoGroundHeight(raw.x, raw.z) + 0.06 : 0.06;
+      this.grabberTarget = clampGrabTarget(raw, this.grabberStart, groundY);
+      this.updateGrabberVisuals();
+      this.requestRender();
+      return;
+    }
+    if (e.target !== this.renderer.domElement) return;
+    const ray = this.grabberRay(e);
+    if (!ray) return;
+    const pick = pickNodeAlongRay(this.physics.nodes, ray.origin, ray.dir);
+    const hover = pick ? pick.nodeId : -1;
+    if (hover !== this.grabberHoverNodeId) {
+      this.grabberHoverNodeId = hover;
+      this.renderer.domElement.style.cursor = hover >= 0 ? 'grab' : '';
+      this.updateGrabberVisuals();
+      this.requestRender();
+    }
+  }
+
+  private handleGrabberPointerUp(_e: PointerEvent): void {
+    if (this.grabberNodeId >= 0) this.releaseGrab();
+  }
+
   public setShowJBeam(visible: boolean): void {
     this.showJBeam = visible;
     this.jbeamVisualizer.setVisible(visible);
@@ -2702,8 +3364,9 @@ export class BMWSceneController {
 
   private getActiveBackstopWallZ(): number {
     const type = this.physics.impactType;
-    const offset =
-      type === 'ramp'
+    const offset = isCrashExtensionType(type)
+      ? CRASH_EXTENSION_SPEC[type].backstopOffset
+      : type === 'ramp'
         ? OBSTACLE_SPEC.ramp.backstopOffset
         : type === 'pillars'
           ? OBSTACLE_SPEC.pillars.backstopOffset
@@ -3743,6 +4406,8 @@ export class BMWSceneController {
       this.currentPixelRatio = this.maxPixelRatio;
     }
     this.renderer.setPixelRatio(this.currentPixelRatio);
+    this.snowSystem?.setPixelRatio(this.currentPixelRatio);
+    this.snowSpray?.setPixelRatio(this.currentPixelRatio);
 
     // 3. STRADA grade / bloom gating per quality tier: 'low' skips the
     // composer entirely, medium + software GL keep the cheap grade pass
@@ -3854,19 +4519,26 @@ export class BMWSceneController {
    */
   private applyAtmosphereTargets(studio: StudioId, weather: WeatherId): void {
     const isRain = weather === 'rain';
+    const isSnow = weather === 'snow';
     // Decor saturation contained at 0.944 clear (reference footage is
     // desaturated except the car, which the grade pass protects by
-    // chroma), -0.091 under rain grey.
-    this.atmoSaturation = isRain ? 0.83 : 0.92;
+    // chroma), -0.091 under rain grey, cold desat under snow.
+    this.atmoSaturation = isRain ? 0.83 : isSnow ? 0.86 : 0.92;
     this.gradePipeline?.setSaturation(this.atmoSaturation);
     this.atmoGradeStrength = studio === 'daylight' ? 1.0 : 0.55;
     this.gradePipeline?.setStrength(this.atmoGradeStrength);
     this.atmoRainDensity = isRain ? 1 : 0;
     this.rainSystem.setDensity(this.atmoRainDensity);
+    this.atmoSnowDensity = isSnow ? 1 : 0;
+    this.snowSystem.setDensity(this.atmoSnowDensity);
     this.atmoWetAmount = isRain ? 1 : 0;
-    this.atmoHeadlightBoost = studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : 0.45;
-    this.atmoTailLightBoost = studio === 'midnight' ? 1.4 : studio === 'dark' ? 1.05 : 0.35;
+    // Snow day: headlights/tail lights on for visibility in the white.
+    this.atmoHeadlightBoost =
+      studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : isSnow ? 0.75 : 0.45;
+    this.atmoTailLightBoost =
+      studio === 'midnight' ? 1.4 : studio === 'dark' ? 1.05 : isSnow ? 0.5 : 0.35;
     this.rainSystem.applyTheme(studio);
+    this.snowSystem.applyTheme(studio);
   }
 
   private applyWetCarState(): void {
@@ -3876,11 +4548,94 @@ export class BMWSceneController {
         this.rainElapsedSec,
         Math.abs(fv.physics.carForwardSpeedMs)
       );
+      fv.gpuSkin.setSnowState(this.snowCarAmount, this.snowDirtAmount);
+      fv.materials.setSnowAmount(this.snowCarAmount, this.snowDirtAmount);
     }
     this.opponentGpuSkin.setRainState(
       this.atmoWetAmount,
       this.rainElapsedSec,
       Math.abs(this.opponentPhysics.carForwardSpeedMs)
+    );
+    this.opponentGpuSkin.setSnowState(this.snowCarAmount, this.snowDirtAmount);
+    this.opponentMaterials.setSnowAmount(this.snowCarAmount, this.snowDirtAmount);
+  }
+
+  /**
+   * Snow accumulation + grip + spray/tracks, stepped with real dt.
+   * Ground cover drives the rig ground shader and the tire grip
+   * (dry 1.0 -> packed snow 0.38 + ploughing resistance); car cover
+   * and slush dirt drive the body shader / wheel materials. Returns
+   * true while anything is still animating (keeps the loop alive).
+   */
+  private stepSnow(dt: number): boolean {
+    const snowing = this.weather === 'snow';
+    const prevGround = this.snowGroundAmount;
+    const prevCar = this.snowCarAmount;
+    const prevDirt = this.snowDirtAmount;
+    this.snowGroundAmount = stepAccumulation(
+      this.snowGroundAmount, snowing ? 1 : 0, dt, 1 / 22, 1 / 28
+    );
+    this.snowCarAmount = stepAccumulation(
+      this.snowCarAmount, snowing ? 1 : 0, dt, 1 / 14, 1 / 20
+    );
+    const speed = Math.abs(this.physics.carForwardSpeedMs);
+    if (snowing && this.snowGroundAmount > 0.2 && speed > 2) {
+      // Slush spray builds with road speed, saturating ~25 m/s.
+      this.snowDirtAmount = Math.min(
+        1,
+        this.snowDirtAmount + (Math.min(speed, 25) / 25 / 9) * dt
+      );
+    } else if (!snowing) {
+      this.snowDirtAmount = stepAccumulation(this.snowDirtAmount, 0, dt, 0, 1 / 30);
+    }
+
+    if (Math.abs(this.snowGroundAmount - prevGround) > 0.0004) {
+      this.studio.setSnowAmount?.(this.snowGroundAmount);
+      const grip = snowGripForAmount(this.snowGroundAmount);
+      if (Math.abs(grip - this.appliedSnowGrip) > 0.002) {
+        this.appliedSnowGrip = grip;
+        const rolling = snowRollingForAmount(this.snowGroundAmount);
+        for (const fv of this.fleet) fv.physics.setSurfaceGrip(grip, rolling);
+        this.opponentPhysics.setSurfaceGrip(grip, rolling);
+      }
+    }
+    if (
+      Math.abs(this.snowCarAmount - prevCar) > 0.0004 ||
+      Math.abs(this.snowDirtAmount - prevDirt) > 0.0004
+    ) {
+      this.applyWetCarState();
+    }
+
+    const pose = this.physics.livePose;
+    const groundY = this.physics.cabinCenterY - 0.65;
+    if (this.weather === 'snow' || this.atmoSnowDensity > 0.001) {
+      this.snowSystem.update(
+        dt,
+        this.physics.cabinCenterX,
+        groundY,
+        this.physics.cabinCenterZ
+      );
+    }
+    // Rear contact patches from the live pose (rear axle -1.33 m,
+    // track half 0.80 m: close enough for spray/track emitters on
+    // every model, SUV included).
+    const rearX = this.physics.cabinCenterX - pose.fx * 1.33;
+    const rearZ = this.physics.cabinCenterZ - pose.fz * 1.33;
+    const emitters = [
+      { x: rearX + pose.rx * 0.8, y: groundY, z: rearZ + pose.rz * 0.8 },
+      { x: rearX - pose.rx * 0.8, y: groundY, z: rearZ - pose.rz * 0.8 },
+    ];
+    this.snowSpray.update(
+      dt, emitters, -pose.fx, -pose.fz,
+      this.physics.carForwardSpeedMs, this.snowGroundAmount
+    );
+    this.snowTracks.update(dt, emitters, pose.rx, pose.rz, this.snowGroundAmount);
+
+    return (
+      this.atmoSnowDensity > 0.001 ||
+      this.snowGroundAmount > 0.001 ||
+      this.snowCarAmount > 0.001 ||
+      this.snowDirtAmount > 0.001
     );
   }
 
@@ -3934,6 +4689,10 @@ export class BMWSceneController {
     if (this.replayActive) {
       this.stepReplayPlayback(dt);
       return true;
+    }
+
+    if (this.stepThrowablesFrame(dt)) {
+      stillActive = true;
     }
 
     // Live Ultra-Smart AI Traffic (City & Endless Highway)
@@ -4017,6 +4776,10 @@ export class BMWSceneController {
         p.fz * spd
       );
       this.applyWetCarState();
+      stillActive = true;
+    }
+
+    if (this.stepSnow(dt)) {
       stillActive = true;
     }
 
@@ -4378,6 +5141,10 @@ export class BMWSceneController {
       }
     }
 
+    if (this.grabberMode) {
+      this.updateGrabberVisuals();
+      if (this.grabberNodeId >= 0) stillActive = true;
+    }
     this.recordReplayFrame(dt * this.getEffectiveSlowMoScale());
     return stillActive;
   }
@@ -4472,9 +5239,19 @@ export class BMWSceneController {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostHandler);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredHandler);
 
+    this.container.removeEventListener('pointerdown', this.onGrabberPointerDown, true);
+    window.removeEventListener('pointermove', this.onGrabberPointerMove);
+    window.removeEventListener('pointerup', this.onGrabberPointerUp);
+    window.removeEventListener('pointercancel', this.onGrabberPointerUp);
+    this.throwableFactory.dispose();
+    this.grabberPointsGeo?.dispose();
+    this.grabberLineGeo?.dispose();
     this.jbeamVisualizer.dispose();
     this.crashEffects.dispose();
     this.rainSystem.dispose();
+    this.snowSystem.dispose();
+    this.snowSpray.dispose();
+    this.snowTracks.dispose();
     this.trafficRenderer?.dispose();
     this.trafficRenderer = null;
     this.trafficManager = null;

@@ -36,6 +36,8 @@ export class JBeamGpuSkinningState {
     uRainAmount: { value: number };
     uRainTime: { value: number };
     uRainSpeedMs: { value: number };
+    uSnowAmount: { value: number };
+    uSnowDirt: { value: number };
   };
 
   private readonly patchedMaterials = new WeakSet<THREE.Material>();
@@ -89,6 +91,8 @@ export class JBeamGpuSkinningState {
       uRainAmount: { value: 0 },
       uRainTime: { value: 0 },
       uRainSpeedMs: { value: 0 },
+      uSnowAmount: { value: 0 },
+      uSnowDirt: { value: 0 },
     };
 
     // Dedicated GPU-deformed shadow depth material so real-time car shadows match crumpled bodywork!
@@ -102,6 +106,17 @@ export class JBeamGpuSkinningState {
     this.uniforms.uRainAmount.value = amount;
     this.uniforms.uRainTime.value = timeSec;
     this.uniforms.uRainSpeedMs.value = speedMs;
+  }
+
+  /**
+   * Snow cover on the bodywork (0..1 accumulation) + slush dirt spray
+   * low on the car (0..1, builds while driving in snow). Evaluated in
+   * the fragment shader from rest position/normal: top faces whiten
+   * patchily first, wheel arches pack, sills/rear get brown-grey spray.
+   */
+  public setSnowState(amount: number, dirt: number): void {
+    this.uniforms.uSnowAmount.value = Math.max(0, Math.min(1, amount));
+    this.uniforms.uSnowDirt.value = Math.max(0, Math.min(1, dirt));
   }
 
   public setNodeRestPositions(restPositions: Float32Array): void {
@@ -517,12 +532,14 @@ JBeamDeformResult jbeamEvaluateDeform() {
   float dAsymDx = (cos(warpU * 1.95 + warpV * 0.95 + 0.64) * 1.95 - 0.28 * sin(warpU * 3.1 - warpV * 1.9) * 3.1) * ca;
   res.creaseWave = clamp(0.5 - 0.5 * ridgeVal, 0.0, 1.0);
 
-  // Hinged panel rotations (physical JBeam drives the hood V-fold; latch pop adds only a subtle unlatched gap once structural bend develops)
+  // Hinged panel rotations. Hood (Hugo 2026-12-26): full hinge angle like
+  // doors/trunk — the old *0.12 scale meant a popped latch lifted the hood
+  // by ~2 degrees on screen, so it never visibly opened. The physics angle
+  // is already gated by measured latch-support deformation.
   if (pCode == 1 && uHingeAngles.x > 0.005) {
     float hLever = max(0.0, rz - 0.72);
-    float latchGate = smoothstep(0.18, 0.65, bend);
-    float sH = sin(uHingeAngles.x * 0.12) * latchGate;
-    float cH = (1.0 - cos(uHingeAngles.x * 0.12)) * latchGate;
+    float sH = sin(uHingeAngles.x);
+    float cH = 1.0 - cos(uHingeAngles.x);
     disp += uPoseUp * (sH * hLever) - uPoseFwd * (cH * hLever);
     if (rz > 0.72) {
       colZ += (uPoseUp * sH - uPoseFwd * cH) * uCarScale.z;
@@ -567,21 +584,28 @@ JBeamDeformResult jbeamEvaluateDeform() {
       vec2 frontBell = jbeamBell(rz, 2.02 + shiftZ * 0.42, 2.45);
       vec2 midBell = jbeamBell(rz, 1.48 + shiftZ, 2.55);
       vec2 secondaryBell = jbeamBell(rz, 1.04 + shiftZ * 0.58, 3.05);
-      float kFront = -(0.022 + bend * 0.028) * hoodBendGate;
-      float kMid = (0.024 + bend * 0.036) * hoodBendGate;
-      float kSec = -(0.011 + bend * 0.015) * hoodBendGate;
-      float rAmp = (0.0038 * noseEdgeMask * combined) + (0.0105 * hoodBendGate);
+      // Hugo 2026-12-26: crease amplitudes roughly doubled (mid crest was
+      // capped near 6cm, invisible next to the nodal fold) + lateral edge
+      // curl so the hood sides lift instead of sagging below the centre.
+      float kFront = -(0.04 + bend * 0.055) * hoodBendGate;
+      float kMid = (0.045 + bend * 0.07) * hoodBendGate;
+      float kSec = -(0.02 + bend * 0.03) * hoodBendGate;
+      float rAmp = (0.006 * noseEdgeMask * combined) + (0.02 * hoodBendGate);
       float skinClearance = 0.016 * clearGate;
+      float edgeCurl =
+        smoothstep(0.42, 0.72, abs(rx)) * (1.0 - smoothstep(0.8, 0.98, abs(rx))) *
+        (0.03 + bend * 0.05) * hoodBendGate * (midBell.x + 0.5 * secondaryBell.x);
       float hoodUp =
         skinClearance +
         frontBell.x * kFront +
         midBell.x * kMid +
         secondaryBell.x * kSec +
+        edgeCurl +
         ridgeVal * rAmp +
-        asymWave * 0.0068 * hoodBendGate;
+        asymWave * 0.012 * hoodBendGate;
       float dHoodDz =
         (frontBell.y * kFront + midBell.y * kMid + secondaryBell.y * kSec + dRidgeDz * rAmp) * uCarScale.z;
-      float dHoodDx = (dRidgeDx * rAmp + dAsymDx * 0.0068 * hoodBendGate) * uCarScale.x;
+      float dHoodDx = (dRidgeDx * rAmp + dAsymDx * 0.012 * hoodBendGate) * uCarScale.x;
       disp += uPoseUp * hoodUp - uPoseFwd * (frontBell.x * (0.012 * noseEdgeMask * combined + 0.032 * hoodBendGate));
       colZ += uPoseUp * dHoodDz;
       colX += uPoseUp * dHoodDx;
@@ -715,10 +739,10 @@ export function patchMaterialForJBeamGpuSkinning(
 ): void {
   const prevCompile = mat.onBeforeCompile;
   const cacheSuffix = isDepthOnly
-    ? 'jbeam-gpu-depth-v10'
+    ? 'jbeam-gpu-depth-v11'
     : isCarPaint
-      ? 'jbeam-gpu-paint-v10'
-      : 'jbeam-gpu-std-v10';
+      ? 'jbeam-gpu-paint-v11'
+      : 'jbeam-gpu-std-v11';
 
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
@@ -742,6 +766,8 @@ export function patchMaterialForJBeamGpuSkinning(
     shader.uniforms.uRainAmount = state.uniforms.uRainAmount;
     shader.uniforms.uRainTime = state.uniforms.uRainTime;
     shader.uniforms.uRainSpeedMs = state.uniforms.uRainSpeedMs;
+    shader.uniforms.uSnowAmount = state.uniforms.uSnowAmount;
+    shader.uniforms.uSnowDirt = state.uniforms.uSnowDirt;
 
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
@@ -860,6 +886,8 @@ export function patchMaterialForJBeamGpuSkinning(
       uniform float uRainAmount;
       uniform float uRainTime;
       uniform float uRainSpeedMs;
+      uniform float uSnowAmount;
+      uniform float uSnowDirt;
       varying float vJBeamDmg;
       varying float vJBeamSoot;
       varying vec3 vJBeamRestPos;
@@ -993,7 +1021,53 @@ export function patchMaterialForJBeamGpuSkinning(
         float totalMask = clamp(max(L1.z, bMask * 0.85), 0.0, 1.0);
         float totalCrest = clamp(max(L1.w, bCrest * 0.82), 0.0, 1.0);
         return vec4(totalGrad, totalMask, totalCrest);
+      }
+      // Snow cover + slush dirt (returns vec2(snowMask, dirtMask)).
+      // Top faces (hood/roof/trunk/glass/mirrors) whiten patchily as
+      // amount grows; snow packs into the wheel arches; brown-grey
+      // spray fans out low behind each wheel and over the rear face.
+      // Exterior gate keeps the cabin (seats/dash) snow-free. No pow()
+      // of a possibly-negative base anywhere (NaN guard, see rain).
+      vec2 jbeamEvalSnowDirt(vec3 restPos, vec3 restNorm, float amount, float dirt) {
+        float exterior = clamp(
+          max(max(abs(restPos.x) - 0.58, restPos.y - 1.04), abs(restPos.z) - 1.95) * 6.0,
+          0.0, 1.0);
+        // Hood/trunk centres sit inside that gate (x~0, y<1.04) yet are
+        // exterior; seats/dash stay excluded by the |z| threshold.
+        exterior = max(exterior,
+          smoothstep(1.0, 1.35, abs(restPos.z)) * smoothstep(0.78, 0.90, restPos.y));
+        float n1 = jbeamSootNoise(restPos.xz * 5.0);
+        float n2 = jbeamSootNoise(restPos.xz * 17.0 + vec2(3.1, 7.7));
+        float patchN = n1 * 0.65 + n2 * 0.35;
+        float topFace = smoothstep(0.46, 0.82, restNorm.y);
+        float heightGate = smoothstep(0.52, 0.92, restPos.y);
+        float cover = smoothstep(1.02 - amount * 1.15, 1.22 - amount * 1.15, patchN);
+        // restNorm is mesh-local (GLB node axes), so hood/roof/trunk
+        // zones in car space carry the cover where normals mislead.
+        float zoneTop = max(
+          smoothstep(0.95, 1.25, restPos.z) * smoothstep(0.70, 0.84, restPos.y),
+          max(smoothstep(1.22, 1.32, restPos.y),
+              smoothstep(1.35, 1.65, -restPos.z) * smoothstep(0.80, 0.92, restPos.y)));
+        float snow = max(topFace * heightGate, zoneTop) * cover;
+        // Packed snow ring inside the wheel arches.
+        vec2 dF = vec2(restPos.z - 1.53, restPos.y - 0.34);
+        vec2 dR = vec2(restPos.z + 1.33, restPos.y - 0.34);
+        float arch = max(smoothstep(0.45, 0.36, length(dF)), smoothstep(0.45, 0.36, length(dR)));
+        arch *= smoothstep(0.55, 0.80, abs(restPos.x)) * smoothstep(0.78, 0.45, restPos.y);
+        snow = max(snow, arch * amount * 0.42 * (0.55 + 0.45 * n2));
+        // Slush spray: fans behind front/rear wheels, rear face, sills.
+        float lowGate = smoothstep(0.66, 0.16, restPos.y);
+        float sideGate = smoothstep(0.45, 0.78, abs(restPos.x));
+        float dzF = (restPos.z - 0.82) / 0.62;
+        float dzR = (restPos.z + 1.98) / 0.62;
+        float fan = max(exp(-dzF * dzF), exp(-dzR * dzR));
+        float rearFace = smoothstep(1.90, 2.35, -restPos.z) * smoothstep(0.98, 0.42, restPos.y);
+        float streak = 0.45 + 0.55 * jbeamSootNoise(vec2(restPos.z * 20.0, restPos.y * 6.0));
+        float dirtMask = dirt * lowGate * streak *
+          (sideGate * fan + rearFace * 0.85 + sideGate * 0.32);
+        return vec2(clamp(snow, 0.0, 1.0) * exterior, clamp(dirtMask, 0.0, 1.0) * exterior);
       }`
+
       )
       .replace(
         '#include <clipping_planes_fragment>',
@@ -1003,6 +1077,54 @@ export function patchMaterialForJBeamGpuSkinning(
           if (abs(vJBeamRestPos.z - (uChassisSplitZ + tearN)) < 0.085) discard;
         }`
       );
+
+    // Snow cover + slush dirt on every lit car material (paint, glass,
+    // trim, carbon roof...). Masks are declared at color_fragment and
+    // reused by the roughness stage later in main(). Amount 0 = the
+    // exact previous shader result (branch skipped, masks stay 0).
+    if (shader.fragmentShader.includes('#include <color_fragment>')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float jbSnowMask = 0.0;
+        float jbDirtMask = 0.0;
+        if (uSnowAmount > 0.01 || uSnowDirt > 0.01) {
+          vec2 jbSD = jbeamEvalSnowDirt(vJBeamRestPos, vJBeamRestNorm, uSnowAmount, uSnowDirt);
+          jbSnowMask = jbSD.x;
+          jbDirtMask = jbSD.y;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.02, 1.04, 1.07), jbSnowMask * 0.99);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.125, 0.10, 0.075), jbDirtMask * 0.78);
+          diffuseColor.a = max(diffuseColor.a, jbSnowMask * 0.94);
+        }`
+      );
+    }
+    // Snow/dirt are dielectric: kill paint metalness under the mask,
+    // otherwise the metallic flake tints the snow layer green.
+    if (
+      shader.fragmentShader.includes('#include <color_fragment>') &&
+      shader.fragmentShader.includes('#include <metalnessmap_fragment>')
+    ) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = mix(metalnessFactor, 0.0, max(jbSnowMask, jbDirtMask));`
+      );
+    }
+    if (
+      shader.fragmentShader.includes('#include <color_fragment>') &&
+      shader.fragmentShader.includes('#include <roughnessmap_fragment>')
+    ) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        if (jbSnowMask > 0.01) {
+          roughnessFactor = mix(roughnessFactor, 0.88, jbSnowMask);
+        }
+        if (jbDirtMask > 0.01) {
+          roughnessFactor = mix(roughnessFactor, 0.95, jbDirtMask);
+        }`
+      );
+    }
 
     if (hasNormalMaps) {
       shader.fragmentShader = shader.fragmentShader

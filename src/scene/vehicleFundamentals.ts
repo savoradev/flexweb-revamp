@@ -1574,6 +1574,21 @@ export class VehicleFundamentalsSim {
     );
   }
 
+  /**
+   * Surface grip scale (1 = dry tarmac, ~0.38 = packed snow) plus extra
+   * rolling-resistance coefficient. Written to every wheel; survives
+   * resetPose (wheel.reset does not touch surface fields).
+   */
+  setSurfaceGrip(gripScale: number, extraRollingResistance = 0): void {
+    const grip = Math.max(0.05, Math.min(1.2, gripScale));
+    for (const axle of this.axles) {
+      for (const wheel of [axle.left, axle.right]) {
+        wheel.surfaceGrip = grip;
+        wheel.surfaceRollingResistance = Math.max(0, extraRollingResistance);
+      }
+    }
+  }
+
   resetPose(
     x = 0,
     z = 0,

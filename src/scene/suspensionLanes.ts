@@ -106,6 +106,104 @@ function twistHeight(lane: SuspensionLaneSpec, lx: number, wz: number): number {
   return base * liftEnv + lane.height * sine * lat * ampEnv * liftEnv;
 }
 
+/** Speed-bump half-depth (visual prism follows the same cosine). */
+export const SPEEDBUMP_HALF_DEPTH = 1.1;
+
+function speedbumpsHeight(lane: SuspensionLaneSpec, wz: number): number {
+  const u = wz - lane.firstZ;
+  const k = Math.round(u / lane.pitch);
+  if (k < 0 || k >= lane.count) return 0;
+  const dz = Math.abs(u - k * lane.pitch);
+  if (dz >= SPEEDBUMP_HALF_DEPTH) return 0;
+  // Raised cosine: C1 at crest and at the flat entry/exit of each bump.
+  return lane.height * 0.5 * (1 + Math.cos((Math.PI * dz) / SPEEDBUMP_HALF_DEPTH));
+}
+
+/** One-wheel dome radii (x across, z along); centres on the wheel tracks. */
+export const ALTBUMP_RX = 0.58;
+export const ALTBUMP_RZ = 0.85;
+export const ALTBUMP_TRACK = 0.79;
+
+function altbumpsHeight(lane: SuspensionLaneSpec, lx: number, wz: number): number {
+  const u = wz - lane.firstZ;
+  const k = Math.round(u / lane.pitch);
+  if (k < 0 || k >= lane.count) return 0;
+  const dz = (u - k * lane.pitch) / ALTBUMP_RZ;
+  const centre = (k % 2 === 0 ? -1 : 1) * ALTBUMP_TRACK;
+  const dx = (lx - centre) / ALTBUMP_RX;
+  const r2 = dx * dx + dz * dz;
+  if (r2 >= 1) return 0;
+  // Elliptical raised-cosine dome: one wheel climbs, the other stays flat.
+  return lane.height * 0.5 * (1 + Math.cos(Math.PI * Math.sqrt(r2)));
+}
+
+/** Pothole dip radius; dips alternate between the two wheel tracks. */
+export const POTHOLE_RADIUS = 0.62;
+
+function potholesHeight(lane: SuspensionLaneSpec, lx: number, wz: number): number {
+  const base = lane.baseHeight ?? 0.14;
+  const start = lane.firstZ - 4;
+  const end = lane.firstZ + (lane.count - 1) * lane.pitch + 4;
+  // Entry/exit ramps onto the plateau (4 m each).
+  const liftEnv = smooth01((wz - start) / 4) * smooth01((end - wz) / 4);
+  if (liftEnv <= 0) return 0;
+  // Lateral edge taper so the plateau sides are not a cliff.
+  const edge = smooth01((lane.width / 2 - Math.abs(lx)) / 0.35);
+  let h = base * liftEnv * edge;
+  const u = wz - lane.firstZ;
+  const k = Math.round(u / lane.pitch);
+  if (k >= 0 && k < lane.count) {
+    const centre = (k % 2 === 0 ? -1 : 1) * ALTBUMP_TRACK;
+    const dx = lx - centre;
+    const dz = u - k * lane.pitch;
+    const r = Math.sqrt(dx * dx + dz * dz) / POTHOLE_RADIUS;
+    if (r < 1) {
+      // Smooth bowl dipping `height` below the plateau (never below 0.02).
+      h -= lane.height * 0.5 * (1 + Math.cos(Math.PI * r)) * liftEnv;
+    }
+  }
+  return Math.max(0, h);
+}
+
+function cobblesHeight(lane: SuspensionLaneSpec, lx: number, wz: number): number {
+  const start = lane.firstZ;
+  const end = lane.firstZ + (lane.count - 1) * lane.pitch;
+  // Fade the pavé in/out over 2 m so entry and exit stay flat.
+  const env = smooth01((wz - start) / 2) * smooth01((end - wz) / 2);
+  if (env <= 0) return 0;
+  const edge = smooth01((lane.width / 2 - Math.abs(lx)) / 0.3);
+  // Offset dome grid: each cobble is a rounded stone, grooves between.
+  // Phase puts cobble crests near both wheel tracks (±0.79 m).
+  const px = Math.abs(Math.sin((Math.PI * (lx + 0.035)) / lane.pitch));
+  const pz = Math.abs(Math.sin((Math.PI * (wz - start)) / lane.pitch));
+  return lane.height * Math.pow(px * pz, 0.7) * env * edge;
+}
+
+/** Rumble strip half-depth (visual box depth 0.16). */
+export const RUMBLE_HALF_DEPTH = 0.08;
+
+function rumbleHeight(lane: SuspensionLaneSpec, wz: number): number {
+  const u = wz - lane.firstZ;
+  const k = Math.round(u / lane.pitch);
+  if (k < 0 || k >= lane.count) return 0;
+  const dz = Math.abs(u - k * lane.pitch);
+  return lane.height * smooth01((RUMBLE_HALF_DEPTH + 0.05 - dz) / 0.1);
+}
+
+function dropHeight(lane: SuspensionLaneSpec, wz: number): number {
+  // Ramp up (firstZ..+10), plateau, then three smoothed step-downs
+  // (+25, +35, +45) back to flat. Steps are softened over 0.9 m so the
+  // drop works the suspension instead of clipping the floor.
+  const u = wz - lane.firstZ;
+  if (u < 0 || u > 50) return 0;
+  const h = lane.height;
+  let y = h * smooth01(u / 10);
+  y -= h * 0.34 * smooth01((u - 25) / 0.9);
+  y -= h * 0.33 * smooth01((u - 35) / 0.9);
+  y -= h * 0.33 * smooth01((u - 45) / 0.9);
+  return Math.max(0, y);
+}
+
 /** Height of one lane at world (wx, wz); 0 outside its bounds. */
 export function sampleSuspensionLaneHeight(
   lane: SuspensionLaneSpec,
@@ -126,11 +224,23 @@ export function sampleSuspensionLaneHeight(
       return Math.abs(lx) <= lane.width / 2 ? whoopsHeight(lane, wz) : 0;
     case 'twist':
       return twistHeight(lane, lx, wz);
+    case 'speedbumps':
+      return Math.abs(lx) <= lane.width / 2 ? speedbumpsHeight(lane, wz) : 0;
+    case 'altbumps':
+      return altbumpsHeight(lane, lx, wz);
+    case 'potholes':
+      return potholesHeight(lane, lx, wz);
+    case 'cobbles':
+      return cobblesHeight(lane, lx, wz);
+    case 'rumble':
+      return Math.abs(lx) <= lane.width / 2 ? rumbleHeight(lane, wz) : 0;
+    case 'drop':
+      return Math.abs(lx) <= lane.width / 2 ? dropHeight(lane, wz) : 0;
   }
 }
 
 /**
- * Height over all suspension lanes. Bounds test per lane first (5 cheap
+ * Height over all suspension lanes. Bounds test per lane first (11 cheap
  * rectangle checks), profile math only inside a lane — negligible next
  * to the per-tire solver work, and open tarmac returns exact 0.
  */

@@ -35,6 +35,13 @@ export function applyAutomotiveGlassFresnel(
   mat.customProgramCacheKey = () => `auto-glass-fresnel-${dStr}-${gStr}`;
 }
 
+/**
+ * Shared snow-cover uniform for the procedural GLB tire material
+ * (loadGltfCar): setSnowAmount writes it, the tire shader packs snow
+ * into the tread grooves and whitens the sidewall shoulder.
+ */
+export const TIRE_SNOW_UNIFORM = { value: 0 };
+
 export interface CarMaterials {
   paint: THREE.MeshPhysicalMaterial;
   carbon: THREE.MeshPhysicalMaterial;
@@ -91,6 +98,12 @@ export interface CarMaterials {
    * (F82 headsignal). Rear/mirror dedicated signals blink in all cases.
    */
   setFrontSignalSwitchback: (mode: 'drl' | 'optic' | null) => void;
+  /**
+   * Snow on the wheels: tires/rims whiten and roughen with the car
+   * snow amount, low parts pick up brown-grey slush dirt. Amount 0
+   * restores the exact factory colours/roughness.
+   */
+  setSnowAmount: (amount: number, dirt: number) => void;
   dispose: () => void;
 }
 
@@ -579,6 +592,19 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     headlightLens.roughness = headlightDamage > 0.3 ? 0.02 + headlightDamage * 0.42 : 0.015;
   };
 
+  // Snow wheel/dirt state (base colours captured for exact restore).
+  let lastSnowAmount = -1;
+  let lastSnowDirt = -1;
+  const TIRE_TREAD_BASE = tireTread.color.clone();
+  const TIRE_SIDE_BASE = tireSidewall.color.clone();
+  const ALLOY_MACHINED_BASE = alloyMachined.color.clone();
+  const ALLOY_DARK_BASE = alloyForgedDark.color.clone();
+  const ROTOR_BASE = brakeRotor.color.clone();
+  const SATIN_BASE = satinBlackTrim.color.clone();
+  const PANEL_GAP_BASE = panelGapDark.color.clone();
+  const SNOW_TINT = new THREE.Color('#f2f5f8');
+  const SLUSH_TINT = new THREE.Color('#6b5f4e');
+
   let baseRoughness = 0.16;
   let baseClearcoat = 1.0;
   let baseClearcoatRoughness = 0.070;
@@ -712,6 +738,31 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
         windshieldGlass.emissiveIntensity = 0;
         windshieldGlass.roughness = 0.016;
       }
+    },
+    setSnowAmount(amount: number, dirt: number) {
+      const a = Math.max(0, Math.min(1, amount));
+      const d = Math.max(0, Math.min(1, dirt));
+      if (Math.abs(a - lastSnowAmount) < 0.004 && Math.abs(d - lastSnowDirt) < 0.004) return;
+      lastSnowAmount = a;
+      lastSnowDirt = d;
+      TIRE_SNOW_UNIFORM.value = a;
+      // Tire maps are dark; pushing the tint to near-white lifts the
+      // rubber to packed-snow grey while the tread pattern still reads.
+      tireTread.color.copy(TIRE_TREAD_BASE).lerp(SNOW_TINT, a * 0.92);
+      tireSidewall.color.copy(TIRE_SIDE_BASE).lerp(SNOW_TINT, a * 0.88);
+      tireTread.roughness = 0.94 + a * 0.05;
+      tireSidewall.roughness = 0.90 + a * 0.08;
+      // Rims: snow packed in the spokes = pale, matte, less metallic.
+      alloyMachined.color.copy(ALLOY_MACHINED_BASE).lerp(SNOW_TINT, a * 0.55);
+      alloyMachined.roughness = 0.21 + a * 0.42;
+      alloyMachined.metalness = 0.94 - a * 0.45;
+      alloyForgedDark.color.copy(ALLOY_DARK_BASE).lerp(SNOW_TINT, a * 0.62);
+      alloyForgedDark.roughness = 0.28 + a * 0.4;
+      alloyForgedDark.metalness = 0.88 - a * 0.42;
+      brakeRotor.color.copy(ROTOR_BASE).lerp(SLUSH_TINT, Math.max(a * 0.35, d * 0.4));
+      // Slush dirt low on the car (sills / arch liners / splitter).
+      satinBlackTrim.color.copy(SATIN_BASE).lerp(SLUSH_TINT, d * 0.5);
+      panelGapDark.color.copy(PANEL_GAP_BASE).lerp(SLUSH_TINT, d * 0.45);
     },
     dispose() {
       for (const m of all) m.dispose();

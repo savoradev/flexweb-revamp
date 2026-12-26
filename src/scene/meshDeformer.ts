@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BMW_DIMS, GRID_MAP_SPEC } from './carConfig';
+import { BMW_DIMS, CRASH_EXTENSION_SPEC, GRID_MAP_SPEC, isCrashExtensionType } from './carConfig';
 import { JBeamGpuSkinningState } from './jbeamGpuSkinning';
 import { sampleLagoGroundHeight } from './lagoLayout';
 import { PanelKind, RigidAnchorRecord } from './loadGltfCar';
@@ -679,8 +679,9 @@ export class CarMeshDeformer {
       physics?.enableWorldObstacles === true ||
       physics?.lagoMapMode === true ||
       physics?.highwayMapMode === true;
-    const backstopOff =
-      impactType === 'ramp'
+    const backstopOff = isCrashExtensionType(impactType)
+      ? CRASH_EXTENSION_SPEC[impactType].backstopOffset
+      : impactType === 'ramp'
         ? OBSTACLE_SPEC.ramp.backstopOffset
         : impactType === 'pillars'
           ? OBSTACLE_SPEC.pillars.backstopOffset
@@ -1354,11 +1355,19 @@ export class CarMeshDeformer {
               const frontCurl = uFront * uFront * (3 - 2 * uFront);
               const uRidge = Math.max(0, 1 - Math.abs(rz - 1.54) * 2.63157895);
               const midCrease = uRidge * uRidge * (3 - 2 * uRidge);
+              // Mirror of the GPU hood creases (Hugo 2026-12-26): deeper
+              // front curl + mid crest + lateral edge curl.
+              const edgeCurlCpu =
+                Math.min(1, Math.max(0, (Math.abs(rx) - 0.42) / 0.3)) *
+                (1 - Math.min(1, Math.max(0, (Math.abs(rx) - 0.8) / 0.18))) *
+                (d2 * 0.03 + bend * 0.03) *
+                midCrease;
               const hoodLocalUp =
-                -frontCurl * d2 * 0.042 +
-                midCrease * (d2 * 0.034 + bend * 0.022) +
+                -frontCurl * d2 * 0.085 +
+                midCrease * (d2 * 0.07 + bend * 0.04) +
+                edgeCurlCpu +
                 broadWave * 0.008 +
-                asymWave * 0.009 * d2;
+                asymWave * 0.014 * d2;
               dx += pux * hoodLocalUp;
               dy += puy * hoodLocalUp;
               dz += puz * hoodLocalUp;
@@ -1856,8 +1865,9 @@ export class RigidAnchorSystem {
   public update(physics: SoftBodyCarPhysics, dt: number): boolean {
     const cabinPose = physics.livePose;
     const clampedDt = Math.min(0.04, Math.max(0.0005, dt));
-    const backstopOff =
-      physics.impactType === 'ramp'
+    const backstopOff = isCrashExtensionType(physics.impactType)
+      ? CRASH_EXTENSION_SPEC[physics.impactType].backstopOffset
+      : physics.impactType === 'ramp'
         ? OBSTACLE_SPEC.ramp.backstopOffset
         : physics.impactType === 'pillars'
           ? OBSTACLE_SPEC.pillars.backstopOffset

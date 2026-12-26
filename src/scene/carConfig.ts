@@ -35,7 +35,17 @@ export type ImpactType =
   | 'split-wall'
   | 'narrow-gate'
   | 'step-drop'
-  | 'bumps';
+  | 'bumps'
+  // Crash-zone west extension (Hugo 2026-12-25: more crash elements,
+  // organised like the suspension zone). Spec-driven primitives in
+  // CRASH_EXTENSION_SPEC below, shared by physics + geometry.
+  | 'deformable-offset'
+  | 'truck-underride'
+  | 'guardrail'
+  | 'corner45'
+  | 'parked-car'
+  | 'foam-wall'
+  | 'barrels';
 
 export interface CarModelSpec {
   id: CarModelId;
@@ -229,11 +239,60 @@ export const IMPACT_TYPE_PRESETS: ImpactTypePreset[] = [
     description: '4 staggered concrete bumps at high speed',
     category: 'beamng',
   },
+  {
+    id: 'deformable-offset',
+    label: 'Deformable 40%',
+    tag: 'Honeycomb Offset Barrier',
+    description: 'Crushable honeycomb offset barrier, softer than rigid',
+    category: 'barrier',
+  },
+  {
+    id: 'truck-underride',
+    label: 'Truck Underride',
+    tag: 'Trailer Rear Underride',
+    description: 'Nose slides under the trailer, cabin meets the box',
+    category: 'barrier',
+  },
+  {
+    id: 'guardrail',
+    label: 'Guardrail Scrape',
+    tag: 'Converging W-Beam Rail',
+    description: 'Long steel guardrail converging into the driver side',
+    category: 'beamng',
+  },
+  {
+    id: 'corner45',
+    label: 'Corner 45°',
+    tag: 'Angled Wall Deflection',
+    description: 'Concrete wall corner at 45 degrees, deflects the car',
+    category: 'beamng',
+  },
+  {
+    id: 'parked-car',
+    label: 'Parked Car',
+    tag: 'Rear-End Parked Car',
+    description: 'Full rear-end impact into a parked car',
+    category: 'beamng',
+  },
+  {
+    id: 'foam-wall',
+    label: 'Foam Block Wall',
+    tag: 'Crash-Through Blocks',
+    description: 'Stacked foam blocks you plow straight through',
+    category: 'beamng',
+  },
+  {
+    id: 'barrels',
+    label: 'Water Barrels',
+    tag: 'Barrel Row Plow',
+    description: 'Staggered water barrels that slow and scatter',
+    category: 'beamng',
+  },
 ];
 
 export type CaliperId = 'm-red' | 'm-gold' | 'm-blue';
 export type StudioId = 'daylight' | 'dark' | 'midnight';
-export type WeatherId = 'clear' | 'rain';
+export type WeatherId = 'clear' | 'rain' | 'snow';
 
 export type GraphicsQualityId = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
 
@@ -441,27 +500,224 @@ export const PERMANENT_OBSTACLE_LANES: Record<ImpactType, number> = {
   'side-mdb': 0,
   'c2c-headon': 0,
   'c2c-tbone': 0,
+  // West crash extension: same 18 m rhythm, obstacles aligned z~102.
+  'deformable-offset': -166,
+  'truck-underride': -184,
+  guardrail: -202,
+  corner45: -220,
+  'parked-car': -238,
+  'foam-wall': -256,
+  barrels: -274,
 };
 
 /**
- * Permanent BeamNG-style suspension test lanes (Hugo's reference videos,
- * 2026-12-24): light slab, yellow edge lines, black-painted element
- * ends, no signage. Declarative spec shared by the analytic ground
- * height (suspensionLanes.ts, per-tire collision) and the instanced
- * geometry (buildStudio.ts) so visual and collision cannot drift.
+ * Crash-zone west extension (Hugo 2026-12-25: "ajoute encore plus de
+ * trucs de crash, bien organisés aussi"). Seven new permanent lanes
+ * continuing the existing crash row westward at the same 18 m spacing
+ * (x=-166..-274, obstacles aligned on the z~102 line, approach lanes
+ * parallel) — the east suspension zone (x=186..271) and its 38 m
+ * buffer after narrow-gate (x=+148) are untouched.
  *
- * Placement (crash lanes at x=0,±22,±40,±58,±76,±94,±112,±130,±148,
- * obstacles at z~102 — all untouched):
- *  1. ribs   x=-22 (the old articulation strip band, replaced):
- *            trapezoidal full-width ribs + half-height teeth between.
- *  2. slats  x=-22 chained after the ribs: low rectangular washboard.
- *  3. logs   x=+31 buffer (pole/offset40): staggered half-cylinders.
- *  4. whoops x=+49 buffer (offset40/small25): smooth rounded domes.
- *  5. twist  x=-31 buffer (bumps/ramp): continuous anti-phase sine
- *            surface, no markings, slow articulation.
- * Flat entry/exit on every lane; ~30 m of elements per lane.
+ * Declarative primitives shared by the contact solver
+ * (softBodyPhysics.ts) and the geometry (buildStudio.ts) so visual and
+ * collision cannot drift. Coordinates are lane-local: cx = lateral
+ * offset from lane centre (+X = driver side), czOff = centre offset
+ * from GRID_MAP_SPEC.wallFrontZ. softness 0 = rigid concrete/steel,
+ * 1 = pass-through foam; the solver derives push-out, normal-velocity
+ * kill and spring resistance from it.
  */
-export type SuspensionLaneKind = 'ribs' | 'slats' | 'logs' | 'whoops' | 'twist';
+export type CrashExtensionType =
+  | 'deformable-offset'
+  | 'truck-underride'
+  | 'guardrail'
+  | 'corner45'
+  | 'parked-car'
+  | 'foam-wall'
+  | 'barrels';
+
+export interface CrashPrimitive {
+  shape: 'box' | 'cylinder';
+  cx: number;
+  czOff: number;
+  halfW: number; // box half width (cylinder: radius)
+  halfD: number; // box half depth (cylinder: radius)
+  yMin: number;
+  yMax: number;
+  angleDeg?: number; // box yaw, THREE rotation.y convention
+  softness: number;
+  style:
+    | 'honeycomb'
+    | 'trailer'
+    | 'underride-bar'
+    | 'guardrail'
+    | 'concrete'
+    | 'car-body'
+    | 'car-cabin'
+    | 'foam'
+    | 'barrel'
+    | 'trailer-wheel'
+    | 'landing-gear'
+    | 'side-guard';
+}
+
+export interface CrashExtensionSpec {
+  primitives: readonly CrashPrimitive[];
+  backstopOffset: number;
+  /** Recommended test speed shown in reports/HUD copy. */
+  advisedKmh: number;
+}
+
+export const CRASH_ZONE = {
+  // Painted organisation border around the whole crash field (existing
+  // row + west extension). Suspension zone east stays separate.
+  xMin: -283,
+  xMax: 157,
+  zMin: -8,
+  zMax: 118,
+  laneSpacing: 18,
+} as const;
+
+export const CRASH_EXTENSION_SPEC: Record<CrashExtensionType, CrashExtensionSpec> = {
+  'deformable-offset': {
+    advisedKmh: 64,
+    backstopOffset: 14,
+    primitives: [
+      // Honeycomb block, driver-side 40% face at z=wallFrontZ.
+      { shape: 'box', cx: 1.55, czOff: 0.75, halfW: 1.5, halfD: 0.75, yMin: 0, yMax: 1.5, softness: 0.45, style: 'honeycomb' },
+    ],
+  },
+  'truck-underride': {
+    advisedKmh: 50,
+    backstopOffset: 18,
+    primitives: [
+      // Real 13.6 m semi-trailer (Hugo 2026-12-26 refonte, visual in
+      // buildTruckTrailer.ts): rear face z=wallFrontZ-0.25, floor at
+      // y=1.02 so the nose/hood slide under and the cabin meets the
+      // box, roof 3.95, width 2.55. Collision = visual.
+      { shape: 'box', cx: 0, czOff: 6.55, halfW: 1.275, halfD: 6.8, yMin: 1.02, yMax: 3.95, softness: 0.05, style: 'trailer' },
+      // Rear underride guard bar the bumper hits first (holds at
+      // 50 km/h; the cabin engages the box higher up).
+      { shape: 'box', cx: 0, czOff: 0.0, halfW: 1.15, halfD: 0.12, yMin: 0.42, yMax: 0.64, softness: 0.3, style: 'underride-bar' },
+      // Tandem dual wheels: what the nose reaches if it gets deep
+      // under the trailer at high speed.
+      { shape: 'box', cx: -1.0, czOff: 1.95, halfW: 0.28, halfD: 0.52, yMin: 0, yMax: 1.04, softness: 0.18, style: 'trailer-wheel' },
+      { shape: 'box', cx: 1.0, czOff: 1.95, halfW: 0.28, halfD: 0.52, yMin: 0, yMax: 1.04, softness: 0.18, style: 'trailer-wheel' },
+      { shape: 'box', cx: -1.0, czOff: 3.25, halfW: 0.28, halfD: 0.52, yMin: 0, yMax: 1.04, softness: 0.18, style: 'trailer-wheel' },
+      { shape: 'box', cx: 1.0, czOff: 3.25, halfW: 0.28, halfD: 0.52, yMin: 0, yMax: 1.04, softness: 0.18, style: 'trailer-wheel' },
+      // Cyclist side guards between tandem and landing gear.
+      { shape: 'box', cx: -1.24, czOff: 7.75, halfW: 0.04, halfD: 3.3, yMin: 0.36, yMax: 0.74, softness: 0.35, style: 'side-guard' },
+      { shape: 'box', cx: 1.24, czOff: 7.75, halfW: 0.04, halfD: 3.3, yMin: 0.36, yMax: 0.74, softness: 0.35, style: 'side-guard' },
+      // Landing gear legs (parked trailer, no tractor).
+      { shape: 'box', cx: -0.95, czOff: 11.6, halfW: 0.1, halfD: 0.1, yMin: 0, yMax: 1.02, softness: 0.1, style: 'landing-gear' },
+      { shape: 'box', cx: 0.95, czOff: 11.6, halfW: 0.1, halfD: 0.1, yMin: 0, yMax: 1.02, softness: 0.1, style: 'landing-gear' },
+    ],
+  },
+  guardrail: {
+    advisedKmh: 80,
+    backstopOffset: 34,
+    primitives: [
+      // W-beam rail converging into the driver side: clear of the
+      // mirror at entry (z=wallFrontZ-7, x~+1.95), biting the flank
+      // by z=wallFrontZ+15 (x~+0.75). Posts are visual, behind rail.
+      { shape: 'box', cx: 1.35, czOff: 4, halfW: 0.16, halfD: 11, yMin: 0.32, yMax: 0.88, angleDeg: -3.15, softness: 0, style: 'guardrail' },
+    ],
+  },
+  corner45: {
+    advisedKmh: 64,
+    backstopOffset: 20,
+    primitives: [
+      { shape: 'box', cx: 0.9, czOff: 1.4, halfW: 3.4, halfD: 0.55, yMin: 0, yMax: 2.2, angleDeg: 45, softness: 0, style: 'concrete' },
+    ],
+  },
+  'parked-car': {
+    advisedKmh: 50,
+    backstopOffset: 16,
+    primitives: [
+      { shape: 'box', cx: 0, czOff: 2.4, halfW: 0.92, halfD: 2.35, yMin: 0.26, yMax: 0.92, softness: 0.85, style: 'car-body' },
+      { shape: 'box', cx: 0, czOff: 2.15, halfW: 0.8, halfD: 1.15, yMin: 0.92, yMax: 1.42, softness: 0.75, style: 'car-cabin' },
+    ],
+  },
+  'foam-wall': {
+    advisedKmh: 64,
+    backstopOffset: 30,
+    primitives: [
+      { shape: 'box', cx: 0, czOff: 0.9, halfW: 2.6, halfD: 0.9, yMin: 0, yMax: 1.8, softness: 0.97, style: 'foam' },
+    ],
+  },
+  barrels: {
+    advisedKmh: 64,
+    backstopOffset: 20,
+    primitives: [
+      { shape: 'cylinder', cx: -1.5, czOff: 0.0, halfW: 0.32, halfD: 0.32, yMin: 0, yMax: 0.92, softness: 0.55, style: 'barrel' },
+      { shape: 'cylinder', cx: -0.5, czOff: 0.0, halfW: 0.32, halfD: 0.32, yMin: 0, yMax: 0.92, softness: 0.55, style: 'barrel' },
+      { shape: 'cylinder', cx: 0.5, czOff: 0.0, halfW: 0.32, halfD: 0.32, yMin: 0, yMax: 0.92, softness: 0.55, style: 'barrel' },
+      { shape: 'cylinder', cx: 1.5, czOff: 0.0, halfW: 0.32, halfD: 0.32, yMin: 0, yMax: 0.92, softness: 0.55, style: 'barrel' },
+      { shape: 'cylinder', cx: -1.0, czOff: 1.5, halfW: 0.32, halfD: 0.32, yMin: 0, yMax: 0.92, softness: 0.55, style: 'barrel' },
+      { shape: 'cylinder', cx: 0.0, czOff: 1.5, halfW: 0.32, halfD: 0.32, yMin: 0, yMax: 0.92, softness: 0.55, style: 'barrel' },
+      { shape: 'cylinder', cx: 1.0, czOff: 1.5, halfW: 0.32, halfD: 0.32, yMin: 0, yMax: 0.92, softness: 0.55, style: 'barrel' },
+      { shape: 'cylinder', cx: -0.5, czOff: 3.0, halfW: 0.32, halfD: 0.32, yMin: 0, yMax: 0.92, softness: 0.55, style: 'barrel' },
+      { shape: 'cylinder', cx: 0.5, czOff: 3.0, halfW: 0.32, halfD: 0.32, yMin: 0, yMax: 0.92, softness: 0.55, style: 'barrel' },
+    ],
+  },
+};
+
+export const CRASH_EXTENSION_TYPES = Object.keys(
+  CRASH_EXTENSION_SPEC
+) as CrashExtensionType[];
+
+export function isCrashExtensionType(type: ImpactType): type is CrashExtensionType {
+  return type in CRASH_EXTENSION_SPEC;
+}
+
+/** Front-most z offset (rel. wallFrontZ) of an extension obstacle. */
+export function crashExtensionEntryOffset(type: CrashExtensionType): number {
+  let entry = Infinity;
+  for (const p of CRASH_EXTENSION_SPEC[type].primitives) {
+    const a = ((p.angleDeg ?? 0) * Math.PI) / 180;
+    const zExtent = Math.abs(Math.cos(a)) * p.halfD + Math.abs(Math.sin(a)) * p.halfW;
+    entry = Math.min(entry, p.czOff - zExtent);
+  }
+  return entry;
+}
+
+/**
+ * Permanent BeamNG-style suspension test lanes (Hugo's reference videos
+ * 2026-12-24, reorganised 2026-12-25 at his request: more elements,
+ * every lane aligned, far from the crash lanes). Declarative spec
+ * shared by the analytic ground height (suspensionLanes.ts, per-tire
+ * collision) and the instanced geometry (buildStudio.ts) so visual and
+ * collision cannot drift.
+ *
+ * Dedicated suspension zone east of the proving ground: crash lanes run
+ * x=-148..+148 (obstacles at z~102, untouched); the 11 suspension lanes
+ * sit at x=186..271 in regular 8.5 m steps — 38 m clear of the nearest
+ * crash lane (narrow-gate, x=+148) — all parallel, same start line
+ * (slab z=10), first element z=20, elements end z~65-68, flat exit to
+ * z=82. Flat entry/exit on every lane.
+ *  1. ribs       trapezoidal full-width ribs + half-height teeth.
+ *  2. slats      low rectangular washboard.
+ *  3. logs       staggered half-cylinders, alternating sides.
+ *  4. whoops     smooth rounded cosine domes.
+ *  5. twist      continuous anti-phase sine surface, slow articulation.
+ *  6. speedbumps full-width rounded speed bumps in series.
+ *  7. altbumps   one-wheel domes alternating left/right.
+ *  8. potholes   raised plateau with alternating wheel-track dips.
+ *  9. cobbles    cobblestone pavé dome grid.
+ * 10. rumble     fine transverse rumble strips.
+ * 11. drop       ramp up, plateau, stepped drop back to flat.
+ */
+export const SUSPENSION_ZONE = {
+  xMin: 180.5,
+  xMax: 276.5,
+  zMin: 10,
+  zMax: 82,
+  laneSpacing: 8.5,
+  firstLaneX: 186,
+} as const;
+
+export type SuspensionLaneKind =
+  | 'ribs' | 'slats' | 'logs' | 'whoops' | 'twist'
+  | 'speedbumps' | 'altbumps' | 'potholes' | 'cobbles' | 'rumble' | 'drop';
 
 export interface SuspensionLaneSpec {
   id: string;
@@ -470,47 +726,93 @@ export interface SuspensionLaneSpec {
   /** Slab / surface extent along z (also the collision gate). */
   zMin: number;
   zMax: number;
-  /** Element width across x (twist: full surface width). */
+  /** Element width across x (twist/potholes/cobbles/drop: surface width). */
   width: number;
   /** Centre z of the first element (twist: start of the sine waves). */
   firstZ: number;
   count: number;
   /** Element spacing along z (twist: wavelength). */
   pitch: number;
-  /** Element height (logs: half-cylinder radius; twist: sine amplitude). */
+  /** Element height (logs: half-cylinder radius; twist: sine amplitude;
+   *  potholes: dip depth below the plateau). */
   height: number;
   /** Ribs only: triangular tooth height between ribs. */
   toothHeight?: number;
   /** Logs only: segment length and |centre offset| from lane centre. */
   segmentLength?: number;
   segmentOffset?: number;
-  /** Twist only: platform base height the sine surface sits on. */
+  /** Twist/potholes: platform base height the surface sits on. */
   baseHeight?: number;
 }
 
+const lane = (
+  index: number,
+  spec: Omit<SuspensionLaneSpec, 'laneX' | 'zMin' | 'zMax' | 'firstZ'>
+): SuspensionLaneSpec => ({
+  ...spec,
+  laneX: SUSPENSION_ZONE.firstLaneX + index * SUSPENSION_ZONE.laneSpacing,
+  zMin: SUSPENSION_ZONE.zMin,
+  zMax: SUSPENSION_ZONE.zMax,
+  firstZ: 20,
+});
+
 export const SUSPENSION_LANES_SPEC: readonly SuspensionLaneSpec[] = [
-  {
-    id: 'ribs', kind: 'ribs', laneX: -22, zMin: 19.5, zMax: 54.0,
-    width: 2.9, firstZ: 22, count: 26, pitch: 1.15, height: 0.28, toothHeight: 0.14,
-  },
-  {
-    id: 'slats', kind: 'slats', laneX: -22, zMin: 54.0, zMax: 87.7,
-    width: 2.9, firstZ: 56, count: 40, pitch: 0.75, height: 0.12,
-  },
-  {
-    id: 'logs', kind: 'logs', laneX: 31, zMin: 19.5, zMax: 58.2,
-    width: 3.2, firstZ: 22, count: 26, pitch: 1.35, height: 0.15,
-    segmentLength: 1.55, segmentOffset: 0.82,
-  },
-  {
-    id: 'whoops', kind: 'whoops', laneX: 49, zMin: 19.0, zMax: 54.5,
-    width: 3.0, firstZ: 22, count: 9, pitch: 3.6, height: 0.30,
-  },
-  {
-    id: 'twist', kind: 'twist', laneX: -31, zMin: 17.0, zMax: 67.0,
-    width: 4.6, firstZ: 22, count: 8, pitch: 5.0, height: 0.33, baseHeight: 0.32,
-  },
+  lane(0, { id: 'ribs', kind: 'ribs', width: 2.9, count: 40, pitch: 1.15, height: 0.28, toothHeight: 0.14 }),
+  lane(1, { id: 'slats', kind: 'slats', width: 2.9, count: 64, pitch: 0.75, height: 0.12 }),
+  lane(2, { id: 'logs', kind: 'logs', width: 3.2, count: 36, pitch: 1.35, height: 0.15, segmentLength: 1.55, segmentOffset: 0.82 }),
+  lane(3, { id: 'whoops', kind: 'whoops', width: 3.0, count: 14, pitch: 3.6, height: 0.30 }),
+  lane(4, { id: 'twist', kind: 'twist', width: 4.6, count: 9, pitch: 5.0, height: 0.33, baseHeight: 0.32 }),
+  lane(5, { id: 'speedbumps', kind: 'speedbumps', width: 3.2, count: 11, pitch: 4.5, height: 0.16 }),
+  lane(6, { id: 'altbumps', kind: 'altbumps', width: 3.2, count: 21, pitch: 2.3, height: 0.18 }),
+  lane(7, { id: 'potholes', kind: 'potholes', width: 3.6, count: 14, pitch: 3.4, height: 0.12, baseHeight: 0.14 }),
+  lane(8, { id: 'cobbles', kind: 'cobbles', width: 3.4, count: 86, pitch: 0.55, height: 0.08 }),
+  lane(9, { id: 'rumble', kind: 'rumble', width: 3.0, count: 157, pitch: 0.30, height: 0.04 }),
+  lane(10, { id: 'drop', kind: 'drop', width: 3.4, count: 3, pitch: 10, height: 0.45 }),
 ];
+
+/**
+ * Direct zone access (2026-12-26): the suspension zone (east,
+ * x=186..271) and the crash-zone west extension (x=-166..-274) sit
+ * ~220 m from the spawn, so the HUD offers one-click teleports to each
+ * zone entry instead of a long drive to find them. Entries are derived
+ * from the zone specs so they cannot drift from the painted borders:
+ * car centred on the zone, on the spawn line (z=0), facing +Z down the
+ * lanes — suspension: 10 m flat to the slab, 20 m to the first
+ * element; crash: the full ~102 m approach to the obstacle row.
+ * Both spots are flat tarmac clear of lamps and obstacles.
+ */
+export type ZoneId = 'suspension' | 'crash';
+
+export interface ZoneEntry {
+  id: ZoneId;
+  label: string;
+  tag: string;
+  x: number;
+  z: number;
+  yawRad: number;
+}
+
+export const ZONE_ENTRIES: Record<ZoneId, ZoneEntry> = {
+  suspension: {
+    id: 'suspension',
+    label: 'Suspension Zone',
+    tag: 'Teleport to the 11 suspension lanes (east), car repaired',
+    x: (SUSPENSION_ZONE.xMin + SUSPENSION_ZONE.xMax) / 2,
+    z: 0,
+    yawRad: 0,
+  },
+  crash: {
+    id: 'crash',
+    label: 'Crash Zone',
+    tag: 'Teleport to the west crash lanes, car repaired',
+    x:
+      (CRASH_ZONE.xMin +
+        (PERMANENT_OBSTACLE_LANES['double-wedge'] - CRASH_ZONE.laneSpacing / 2)) /
+      2,
+    z: 0,
+    yawRad: 0,
+  },
+};
 
 export type SuspensionPresetId = 'stock' | 'track' | 'stance' | 'offroad' | 'lifted' | 'bouncy';
 

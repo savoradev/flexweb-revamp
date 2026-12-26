@@ -1220,7 +1220,8 @@ function buildWallFrontFace(anisotropy: number): THREE.CanvasTexture {
 export function createLaneMarkerTexture(
   label: string,
   anisotropy: number,
-  isLight: boolean
+  isLight: boolean,
+  fontPx = 116
 ): THREE.CanvasTexture {
   const w = 512;
   const h = 256;
@@ -1236,7 +1237,7 @@ export function createLaneMarkerTexture(
   ctx.fillRect(24, h - 38, w - 48, 14);
 
   ctx.fillStyle = fg;
-  ctx.font = '800 116px "Outfit", sans-serif';
+  ctx.font = `800 ${fontPx}px "Outfit", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, w / 2, h / 2 + 4);

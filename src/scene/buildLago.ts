@@ -720,6 +720,7 @@ export function buildLagoMap(
 
   // 2. Damp Reflective Mountain Tarmac Shader (matches the signature wet-sheen alpine road in reference!)
   const roadUniforms = {
+    uSnowAmount: { value: 0.0 },
     uWetness: { value: 0.16 }, // Clear day: mostly dry matte asphalt, faint damp patches only
     uRainTime: { value: 0.0 },
     uIsNight: { value: 0.0 },
@@ -748,6 +749,7 @@ export function buildLagoMap(
   });
 
   roadMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSnowAmount = roadUniforms.uSnowAmount;
     shader.uniforms.uWetness = roadUniforms.uWetness;
     shader.uniforms.uRainTime = roadUniforms.uRainTime;
     shader.uniforms.uIsNight = roadUniforms.uIsNight;
@@ -771,6 +773,7 @@ export function buildLagoMap(
         '#include <common>',
         `#include <common>
          varying vec3 vLagoWorldPos;
+         uniform float uSnowAmount;
          uniform float uWetness;
          uniform float uRainTime;
          uniform float uIsNight;
@@ -785,8 +788,25 @@ export function buildLagoMap(
          }`
       )
       .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         float lgSnow = 0.0;
+         if (uSnowAmount > 0.01) {
+           float sn1 = lgNoise(vLagoWorldPos.xz * vec2(0.05, 0.04));
+           float sn2 = lgNoise(vLagoWorldPos.xz * vec2(0.3, 0.24) + vec2(6.2, 1.8));
+           float sn3 = lgNoise(vLagoWorldPos.xz * 1.6 + vec2(2.4, 8.8));
+           float snMask = sn1 * 0.55 + sn2 * 0.30 + sn3 * 0.15;
+           lgSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
+           vec3 snowAlbedo = mix(vec3(0.66, 0.71, 0.78), vec3(0.83, 0.86, 0.90), sn3);
+           diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, lgSnow * 0.97);
+         }`
+      )
+      .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
+         if (lgSnow > 0.01) {
+           roughnessFactor = mix(roughnessFactor, 0.92, lgSnow);
+         }
          float lgPuddle = 0.0;
          if (uWetness > 0.01) {
            float p1 = lgNoise(vLagoWorldPos.xz * vec2(0.09, 0.065));
@@ -812,7 +832,7 @@ export function buildLagoMap(
          }`
       );
   };
-  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-v2';
+  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-snow-v3';
   disposables.push(roadMat);
 
   // 3. Build Curved Spline Road, Crisp Markings, W-Beam Guardrails & Lakefront Stone Balustrade
@@ -1751,9 +1771,25 @@ export function buildLagoMap(
   let lastRenderer: THREE.WebGLRenderer | null = null;
   // Rain env/exposure: grey sky reflects and lights far less than clear day.
   const envBase = () =>
-    currentNight ? 0.26 : currentWeather === 'rain' ? 0.55 : 1.05;
+    currentNight
+      ? currentWeather === 'snow'
+        ? 0.34
+        : 0.26
+      : currentWeather === 'rain'
+        ? 0.55
+        : currentWeather === 'snow'
+          ? 0.8
+          : 1.05;
   const exposureFor = () =>
-    currentNight ? 0.92 : currentWeather === 'rain' ? 0.94 : 1.07; // blue-hour dusk, still readable
+    currentNight
+      ? currentWeather === 'snow'
+        ? 1.0
+        : 0.92
+      : currentWeather === 'rain'
+        ? 0.94
+        : currentWeather === 'snow'
+          ? 0.98
+          : 1.07; // blue-hour dusk, still readable
   let lastSnapX = Number.NaN;
   let lastSnapZ = Number.NaN;
   let skyElapsed = 0;
@@ -1836,22 +1872,25 @@ export function buildLagoMap(
 
   const updateAtmosphere = () => {
     const isRain = currentWeather === 'rain';
-    // Clear day reads dry (0.16); full wet mirror is reserved for rain, damp sheen at night
-    roadUniforms.uWetness.value = isRain ? 1.0 : currentNight ? 0.68 : 0.34; // damp dusk sheen, broad specular not mirror
-    roadMat.envMapIntensity = isRain ? 0.95 : currentNight ? 0.70 : 0.68;
+    const isSnow = currentWeather === 'snow';
+    // Clear day reads dry (0.16); full wet mirror is reserved for rain,
+    // damp sheen at night; snow cover replaces the wet look entirely.
+    roadUniforms.uWetness.value = isSnow ? 0.10 : isRain ? 1.0 : currentNight ? 0.68 : 0.34;
+    roadMat.envMapIntensity = isSnow ? 0.32 : isRain ? 0.95 : currentNight ? 0.70 : 0.68;
+    roadMat.color.set(isSnow ? (currentNight ? '#a7b4c0' : '#e2e8ec') : '#9ca2a8');
     roadUniforms.uIsNight.value = currentNight ? 1.0 : 0.0;
 
     if (currentNight) {
-      skyUniforms.uZenith.value.set(isRain ? '#04070d' : '#060c19');
-      skyUniforms.uMidSky.value.set(isRain ? '#090e18' : '#0c182c');
-      skyUniforms.uHorizon.value.set(isRain ? '#121824' : '#18253a');
-      skyUniforms.uGround.value.set('#05070b');
-      skyUniforms.uCloudLit.value.set('#1f2a3c');
-      skyUniforms.uCloudShade.value.set('#0b1019');
+      skyUniforms.uZenith.value.set(isSnow ? '#0a1220' : isRain ? '#04070d' : '#060c19');
+      skyUniforms.uMidSky.value.set(isSnow ? '#16233a' : isRain ? '#090e18' : '#0c182c');
+      skyUniforms.uHorizon.value.set(isSnow ? '#2e425c' : isRain ? '#121824' : '#18253a');
+      skyUniforms.uGround.value.set(isSnow ? '#232f3c' : '#05070b');
+      skyUniforms.uCloudLit.value.set(isSnow ? '#354c68' : '#1f2a3c');
+      skyUniforms.uCloudShade.value.set(isSnow ? '#101a29' : '#0b1019');
       skyUniforms.uSunColor.value.set('#5b76a0');
       skyUniforms.uSunStrength.value = 0.0;
-      skyUniforms.uStarStrength.value = isRain ? 0.0 : 0.92;
-      skyUniforms.uCloudCoverage.value = isRain ? 0.86 : 0.36;
+      skyUniforms.uStarStrength.value = isRain || isSnow ? 0.0 : 0.92;
+      skyUniforms.uCloudCoverage.value = isSnow ? 0.95 : isRain ? 0.86 : 0.36;
 
       roadUniforms.uSkyHorizon.value.set('#22324c');
       roadUniforms.uSkyZenith.value.set('#0a101d');
@@ -1859,20 +1898,20 @@ export function buildLagoMap(
       waterUniforms.uShallowColor.value.set('#0f2830');
       waterUniforms.uSkyColor.value.set('#1c2a40');
       waterUniforms.uSunColor.value.set('#334766');
-      waterUniforms.uFogColor.value.set('#0b111c');
-      waterUniforms.uFogDensity.value = isRain ? 0.0046 : 0.0028;
+      waterUniforms.uFogColor.value.set(isSnow ? '#16222f' : '#0b111c');
+      waterUniforms.uFogDensity.value = isSnow ? 0.0042 : isRain ? 0.0046 : 0.0028;
 
-      bgColor.set('#0a101b');
-      fogObj.color.set('#0b111c');
-      fogObj.density = isRain ? 0.0046 : 0.0028;
+      bgColor.set(isSnow ? '#131e2b' : '#0a101b');
+      fogObj.color.set(isSnow ? '#16222f' : '#0b111c');
+      fogObj.density = isSnow ? 0.0042 : isRain ? 0.0046 : 0.0028;
       scene.background = bgColor;
       scene.fog = fogObj;
 
       keyLight.color.set('#6482b8');
-      keyLight.intensity = isRain ? 0.34 : 0.48;
-      hemiLight.color.set('#1c2c4a');
-      hemiLight.groundColor.set('#080b10');
-      hemiLight.intensity = isRain ? 0.24 : 0.32;
+      keyLight.intensity = isSnow ? 0.42 : isRain ? 0.34 : 0.48;
+      hemiLight.color.set(isSnow ? '#33496e' : '#1c2c4a');
+      hemiLight.groundColor.set(isSnow ? '#333e49' : '#080b10');
+      hemiLight.intensity = isSnow ? 0.44 : isRain ? 0.24 : 0.32;
       rimLight.color.set('#7d94bd');
       rimLight.intensity = 0.16;
 
@@ -1883,6 +1922,50 @@ export function buildLagoMap(
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 18.0;
       blobBaseOpacity = 0.55;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.72;
+    } else if (isSnow) {
+      // Pale snow day over the lake: white-grey deck, cold diffuse
+      // light, lanterns on, fog closing over the water.
+      skyUniforms.uZenith.value.set('#6d7f8f');
+      skyUniforms.uMidSky.value.set('#9db0bd');
+      skyUniforms.uHorizon.value.set('#dde5e8');
+      skyUniforms.uGround.value.set('#c3ced4');
+      skyUniforms.uCloudLit.value.set('#edf0f2');
+      skyUniforms.uCloudShade.value.set('#7f90a0');
+      skyUniforms.uSunColor.value.set('#dfe9f2');
+      skyUniforms.uSunStrength.value = 0.04;
+      skyUniforms.uStarStrength.value = 0.0;
+      skyUniforms.uCloudCoverage.value = 0.97;
+
+      roadUniforms.uSkyHorizon.value.set('#dde5e8');
+      roadUniforms.uSkyZenith.value.set('#71808f');
+      waterUniforms.uDeepColor.value.set('#22383f');
+      waterUniforms.uShallowColor.value.set('#3d5a5e');
+      waterUniforms.uSkyColor.value.set('#aebbc2');
+      waterUniforms.uSunColor.value.set('#c3d2dc');
+      waterUniforms.uFogColor.value.set('#c0cad1');
+      waterUniforms.uFogDensity.value = 0.0040;
+
+      bgColor.set('#c0cad1');
+      fogObj.color.set('#c0cad1');
+      fogObj.density = 0.0040;
+      scene.background = bgColor;
+      scene.fog = fogObj;
+
+      keyLight.color.set('#d9e6f2');
+      keyLight.intensity = 1.30;
+      hemiLight.color.set('#b4c6d4');
+      hemiLight.groundColor.set('#e2e8ec');
+      hemiLight.intensity = 0.90;
+      rimLight.color.set('#c2d4e2');
+      rimLight.intensity = 0.14;
+
+      warmLanternMat.emissiveIntensity = 2.6;
+      leafUniforms.uLeafStrength.value = 0.04;
+      wheelPatchMat.opacity = 0.52;
+      godRayMat.opacity = 0;
+      for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 5.0;
+      blobBaseOpacity = 0.50;
+      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.50;
     } else if (isRain) {
       skyUniforms.uZenith.value.set('#3d4a58');
       skyUniforms.uMidSky.value.set('#5f6c79');
@@ -2019,7 +2102,18 @@ export function buildLagoMap(
     // Controller multiplies this base by the quality factor instead of
     // overwriting it with the Grid theme intensity (was 1.05 -> 1.72, +64%).
     environmentIntensityBase: (theme: StudioTheme) =>
-      theme.id === 'daylight' ? (currentWeather === 'rain' ? 0.55 : 1.05) : 0.26,
+      theme.id === 'daylight'
+        ? currentWeather === 'rain'
+          ? 0.55
+          : currentWeather === 'snow'
+            ? 0.8
+            : 1.05
+        : currentWeather === 'snow'
+          ? 0.34
+          : 0.26,
+    setSnowAmount: (amount: number) => {
+      roadUniforms.uSnowAmount.value = Math.max(0, Math.min(1, amount));
+    },
     setWeather: (weather: WeatherId) => {
       currentWeather = weather;
       if (!atmosphereReady) {

@@ -284,5 +284,8 @@ export class AtmosphereBlender {
 export function gridLampLevel(studioId: string, weather: string): number {
   if (studioId === 'midnight') return 1;
   if (studioId === 'dark') return 0.72;
+  // Overcast precipitation days: lamps glow faintly (rain) / a touch
+  // more in snow, where the white ground bounces their light back.
+  if (weather === 'snow') return 0.3;
   return weather === 'rain' ? 0.18 : 0;
 }
