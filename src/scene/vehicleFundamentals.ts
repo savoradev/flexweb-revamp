@@ -207,6 +207,11 @@ export interface VehicleSettings {
   assists: AssistSettings;
   frontAxle: AxleSettings;
   rearAxle: AxleSettings;
+  /** Bump-stop travel (m): sprung arch may not sit lower than
+   *  effective ground minus this. Mirrors wheelFitment maxBumpTravelM. */
+  maxBumpTravelM?: number;
+  /** Static ground clearance (m) for the underbody constraint. */
+  groundClearanceM?: number;
 }
 
 export interface VFInput {
@@ -351,6 +356,8 @@ export const BMW_M4_VF_SETTINGS: VehicleSettings = {
   maxHandbrakeTorque: 14000,
   speedLimit: 295,
   dragArea: 0.68,
+  maxBumpTravelM: 0.14,
+  groundClearanceM: 0.12,
   engine: s58Engine,
   gearbox: zf8Gearbox,
   assists: {
@@ -411,6 +418,8 @@ export const CS_COUPE_VF_SETTINGS: VehicleSettings = {
   turningCircle: 10.2,
   speedLimit: 282,
   dragArea: 0.66,
+  maxBumpTravelM: 0.13,
+  groundClearanceM: 0.11,
   engine: s55Engine,
   gearbox: dct7Gearbox,
   frontAxle: {
@@ -438,6 +447,8 @@ export const V8_SUV_VF_SETTINGS: VehicleSettings = {
   maxHandbrakeTorque: 16500,
   speedLimit: 252,
   dragArea: 0.98,
+  maxBumpTravelM: 0.17,
+  groundClearanceM: 0.21,
   engine: s68V8Engine,
   gearbox: suvZf8Gearbox,
   frontAxle: {
@@ -471,6 +482,41 @@ export function getVehicleVFSettings(modelId: CarModelId): VehicleSettings {
   if (modelId === 'bmw-m4-f82') return CS_COUPE_VF_SETTINGS;
   return BMW_M4_VF_SETTINGS;
 }
+
+/**
+ * Underbody stations for the belly-vs-heightfield constraint: local z
+ * (m, +forward) and static clearance (m) of the lowest bodywork at
+ * that station for the M4 (groundClearanceM 0.12). Sill/bumper-corner
+ * points (|x| > 0.7) sit 5 cm higher. The same grid is what the
+ * suspension-lane tests measure body penetration against.
+ */
+export const UNDERBODY_STATIONS: ReadonlyArray<{ z: number; clearanceM: number }> = [
+  { z: -2.38, clearanceM: 0.2 },
+  { z: -2.05, clearanceM: 0.15 },
+  { z: -1.33, clearanceM: 0.12 },
+  { z: -0.7, clearanceM: 0.13 },
+  { z: 0, clearanceM: 0.13 },
+  { z: 0.7, clearanceM: 0.13 },
+  { z: 1.527, clearanceM: 0.12 },
+  { z: 1.95, clearanceM: 0.13 },
+  { z: 2.2, clearanceM: 0.14 },
+  { z: 2.38, clearanceM: 0.2 },
+];
+export const UNDERBODY_LATERAL_M: readonly number[] = [-0.85, -0.42, 0, 0.42, 0.85];
+
+export function underbodyClearanceM(
+  stationClearanceM: number,
+  lx: number,
+  groundClearanceM: number
+): number {
+  return stationClearanceM + (Math.abs(lx) > 0.7 ? 0.05 : 0) + (groundClearanceM - 0.12);
+}
+
+/** Contact-patch sample offsets (m): longitudinal x lateral. */
+const PATCH_LONG_OFFSETS_M: readonly number[] = [
+  -0.25, -0.2, -0.15, -0.1, -0.05, 0, 0.05, 0.1, 0.15, 0.2, 0.25,
+];
+const PATCH_LAT_OFFSETS_M: readonly number[] = [-0.11, 0, 0.11];
 
 // ============================================================================
 // Constants from Vehicle Fundamentals chapters
@@ -1805,7 +1851,8 @@ export class VehicleFundamentalsSim {
     sampleGroundY: (wx: number, wz: number) => number,
     worldHalfExtentX = 210,
     worldMinZ = -160,
-    worldMaxZ = 240
+    worldMaxZ = 240,
+    options?: { bellyCollision?: boolean }
   ): VFStepOutput {
     const s = this.settings;
     const com = s.centerOfMass;
@@ -1973,26 +2020,80 @@ export class VehicleFundamentalsSim {
       }
 
       // 4c. Wheel contacts, suspension loads & dynamic weight transfer + anti-roll bar
+      // Multi-point contact-patch sampling at the predicted end-of-
+      // substep hub positions (kills the one-substep stale sample).
+      // One centre sample per wheel let the tire flank sink ~18 cm
+      // into suspension-lane ribs before the hub reacted; the patch
+      // max over the tire circle (effGround) is what the hub rides
+      // on, while the mean patch height drives the sprung-body
+      // target so a sharp edge cannot catapult the car.
       const nlx = -rx; // Three.js +left
       const nlz = -rz;
-      const gFL = sampleGroundY(
-        this.x + nlx * fTrackHalf + fx * s.frontAxle.position,
-        this.z + nlz * fTrackHalf + fz * s.frontAxle.position
-      );
-      const gFR = sampleGroundY(
-        this.x - nlx * fTrackHalf + fx * s.frontAxle.position,
-        this.z - nlz * fTrackHalf + fz * s.frontAxle.position
-      );
-      const gRL = sampleGroundY(
-        this.x + nlx * rTrackHalf + fx * s.rearAxle.position,
-        this.z + nlz * rTrackHalf + fz * s.rearAxle.position
-      );
-      const gRR = sampleGroundY(
-        this.x - nlx * rTrackHalf + fx * s.rearAxle.position,
-        this.z - nlz * rTrackHalf + fz * s.rearAxle.position
-      );
-
-      const curG: [number, number, number, number] = [gFL, gFR, gRL, gRR];
+      const predX = this.x + this.vx * h;
+      const predZ = this.z + this.vz * h;
+      const yawRateThree = -this.vfYawRate;
+      const cornerDefs = [
+        { lx: fTrackHalf, lz: s.frontAxle.position, radius: s.frontAxle.wheelRadius, steerDeg: this.frontAxle.left.steerAngle },
+        { lx: -fTrackHalf, lz: s.frontAxle.position, radius: s.frontAxle.wheelRadius, steerDeg: this.frontAxle.right.steerAngle },
+        { lx: rTrackHalf, lz: s.rearAxle.position, radius: s.rearAxle.wheelRadius, steerDeg: 0 },
+        { lx: -rTrackHalf, lz: s.rearAxle.position, radius: s.rearAxle.wheelRadius, steerDeg: 0 },
+      ];
+      const effG: [number, number, number, number] = [0, 0, 0, 0];
+      const curG: [number, number, number, number] = [0, 0, 0, 0];
+      for (let c = 0; c < 4; c++) {
+        const def = cornerDefs[c];
+        // Hub offset rotation over the substep: d/dt(L*lx + F*lz).
+        const rotX = yawRateThree * h * (-fx * def.lx + nlx * def.lz);
+        const rotZ = yawRateThree * h * (-fz * def.lx + nlz * def.lz);
+        const hubX = predX + nlx * def.lx + fx * def.lz + rotX;
+        const hubZ = predZ + nlz * def.lx + fz * def.lz + rotZ;
+        // Patch frame rotated by yaw + front steer (VF steer +right
+        // is Three.js -left).
+        const wheelYaw = this.yaw - def.steerDeg * DEG_TO_RAD;
+        const wfx = Math.sin(wheelYaw);
+        const wfz = Math.cos(wheelYaw);
+        const wlx = Math.cos(wheelYaw);
+        const wlz = -Math.sin(wheelYaw);
+        const R = def.radius;
+        // v = h + circleLift is the ground height the hub must clear
+        // for that patch point; effGround is its max. A sharp corner
+        // (slat/rib edge) can poke between samples, so effGround gets
+        // a margin proportional to the sharpest sample-to-sample jump.
+        // The sprung-body target (curG) is the mean height over the
+        // contact length: a top-biased value made the body ride at
+        // crest height over periodic profiles with the wheels drooping
+        // into every valley.
+        let eff = -Infinity;
+        let softSum = 0;
+        let softCount = 0;
+        let maxJump = 0;
+        const hGrid: number[][] = [];
+        for (let i = 0; i < PATCH_LONG_OFFSETS_M.length; i++) {
+          const dLong = PATCH_LONG_OFFSETS_M[i];
+          const circleLift = Math.sqrt(Math.max(0, R * R - dLong * dLong)) - R;
+          const row: number[] = [];
+          for (let j = 0; j < PATCH_LAT_OFFSETS_M.length; j++) {
+            const dLat = PATCH_LAT_OFFSETS_M[j];
+            const hSample = sampleGroundY(
+              hubX + wfx * dLong + wlx * dLat,
+              hubZ + wfz * dLong + wlz * dLat
+            );
+            const v = hSample + circleLift;
+            row.push(hSample);
+            if (v > eff) eff = v;
+            if (Math.abs(dLong) <= 0.2) {
+              softSum += hSample;
+              softCount++;
+            }
+            if (i > 0) maxJump = Math.max(maxJump, Math.abs(hSample - hGrid[i - 1][j]));
+            if (j > 0) maxJump = Math.max(maxJump, Math.abs(hSample - row[j - 1]));
+          }
+          hGrid.push(row);
+        }
+        effG[c] = eff + clamp(0.3 * maxJump, 0, 0.025);
+        curG[c] = softSum / softCount;
+      }
+      const [gFL, gFR, gRL, gRR] = curG;
       const riseRates: [number, number, number, number] = [0, 0, 0, 0];
       for (let c = 0; c < 4; c++) {
         const riseRate = (curG[c] - this.prevWheelGroundY[c]) / Math.max(1e-4, h);
@@ -2002,7 +2103,8 @@ export class VehicleFundamentalsSim {
           if (thump > this.pendingSuspensionThump) this.pendingSuspensionThump = thump;
         }
         this.prevWheelGroundY[c] = curG[c];
-        this.wheelGroundY[c] = curG[c];
+        // Hub rides on the effective (patch-max) ground, not the centre.
+        this.wheelGroundY[c] = effG[c];
       }
 
       // Static axle loads + dynamic longitudinal & lateral load transfer + anti-roll bar
@@ -2271,7 +2373,7 @@ export class VehicleFundamentalsSim {
         (targetRoll - this.roll) * (this.rollVel - rollRoadVel) < 0 ? cBump * 1.05 : cRebound * 1.05;
 
       const bumpKickScale = 0.55 + 0.35 / Math.max(0.35, suspensionTuning.bumpDamping);
-      const heaveKick = Math.max(0, avgRoadVel) * 4.2 * bumpKickScale;
+      const heaveKick = Math.max(0, avgRoadVel) * 2.2 * bumpKickScale;
 
       this.pitchVel +=
         (kSus * (targetPitch - this.pitch) - cPitch * (this.pitchVel - pitchRoadVel * 0.55)) * h;
@@ -2284,10 +2386,97 @@ export class VehicleFundamentalsSim {
         h;
       this.heave = clamp(this.heave + this.heaveVel * h, avgGroundY - 0.18, avgGroundY + 0.72);
 
-      this.wheelCompression[0] = gFL - (this.heave - rideHeightM - this.pitch * Lf + this.roll * fTrackHalf);
-      this.wheelCompression[1] = gFR - (this.heave - rideHeightM - this.pitch * Lf - this.roll * fTrackHalf);
-      this.wheelCompression[2] = gRL - (this.heave - rideHeightM + this.pitch * Lr + this.roll * rTrackHalf);
-      this.wheelCompression[3] = gRR - (this.heave - rideHeightM + this.pitch * Lr - this.roll * rTrackHalf);
+      // Bump-stop + underbody projection: the sprung body may not sit
+      // lower than the heightfield allows. Per corner, the arch delta
+      // (heave - pitch*(lz-com) + roll*lx) must stay >= effGround -
+      // maxBumpTravel, so the visual wheel is never held under an
+      // element by the arch cap; per underbody station, clearance
+      // over the heightfield must stay >= 1 cm, so nose/belly cannot
+      // traverse ribs/whoops/twist. Iterative PBD-style projection
+      // over (heave, pitch, roll) with inertia-weighted distribution,
+      // velocity fed back so the body tracks a rising element instead
+      // of re-penetrating every substep. No crash handoff: belly
+      // contact is a scrape (drag + thump), not an impact.
+      {
+        const maxBump = s.maxBumpTravelM ?? 0.08;
+        const groundClearanceM = s.groundClearanceM ?? 0.12;
+        // Constraint: heave + a*pitch + b*roll >= rhs.
+        const constraints: Array<{ a: number; b: number; rhs: number; belly: boolean }> = [];
+        for (let c = 0; c < 4; c++) {
+          const def = cornerDefs[c];
+          constraints.push({
+            a: -(def.lz - com.z),
+            b: def.lx,
+            rhs: effG[c] - maxBump,
+            belly: false,
+          });
+        }
+        if (options?.bellyCollision) {
+          for (const station of UNDERBODY_STATIONS) {
+            for (const lx of UNDERBODY_LATERAL_M) {
+              const rotX = yawRateThree * h * (-fx * lx + nlx * station.z);
+              const rotZ = yawRateThree * h * (-fz * lx + nlz * station.z);
+              const wx = predX + nlx * lx + fx * station.z + rotX;
+              const wz = predZ + nlz * lx + fz * station.z + rotZ;
+              const ground = sampleGroundY(wx, wz);
+              constraints.push({
+                a: -(station.z - com.z),
+                b: lx,
+                rhs:
+                  ground +
+                  0.01 -
+                  underbodyClearanceM(station.clearanceM, lx, groundClearanceM),
+                belly: true,
+              });
+            }
+          }
+        }
+        let dHeave = 0;
+        let dPitch = 0;
+        let dRoll = 0;
+        let bellyPen = 0;
+        for (let pass = 0; pass < 3; pass++) {
+          let anyViolation = false;
+          for (const con of constraints) {
+            const pen = con.rhs - (this.heave + con.a * this.pitch + con.b * this.roll);
+            if (pen <= 0) continue;
+            anyViolation = true;
+            if (con.belly && pass === 0 && pen > bellyPen) bellyPen = pen;
+            // Inverse-inertia weights: pitch lever ~wheelbase/2,
+            // roll lever ~track/2.
+            const denom = 1 + (con.a * con.a) / 2.2 + (con.b * con.b) / 0.9;
+            const dh = pen / denom;
+            const dp = (pen * (con.a / 2.2)) / denom;
+            const dr = (pen * (con.b / 0.9)) / denom;
+            this.heave += dh;
+            this.pitch = clamp(this.pitch + dp, -0.34, 0.34);
+            this.roll = clamp(this.roll + dr, -0.38, 0.38);
+            dHeave += dh;
+            dPitch += dp;
+            dRoll += dr;
+          }
+          if (!anyViolation) break;
+        }
+        if (dHeave !== 0 || dPitch !== 0 || dRoll !== 0) {
+          const velFeed = 0.22 / Math.max(1e-4, h);
+          this.heaveVel = clamp(this.heaveVel + dHeave * velFeed, -4.5, 4.5);
+          this.pitchVel = clamp(this.pitchVel + dPitch * velFeed, -3.0, 3.0);
+          this.rollVel = clamp(this.rollVel + dRoll * velFeed, -3.0, 3.0);
+        }
+        if (bellyPen > 0.003) {
+          const thump = clamp(0.25 + bellyPen * 4, 0.25, 0.85);
+          if (thump > this.pendingSuspensionThump) this.pendingSuspensionThump = thump;
+          // Longitudinal scrape drag (no crash handoff).
+          const dragScale = Math.exp(-Math.min(0.35, bellyPen * 2.5) * h);
+          this.vx *= dragScale;
+          this.vz *= dragScale;
+        }
+      }
+
+      this.wheelCompression[0] = effG[0] - (this.heave - rideHeightM - this.pitch * Lf + this.roll * fTrackHalf);
+      this.wheelCompression[1] = effG[1] - (this.heave - rideHeightM - this.pitch * Lf - this.roll * fTrackHalf);
+      this.wheelCompression[2] = effG[2] - (this.heave - rideHeightM + this.pitch * Lr + this.roll * rTrackHalf);
+      this.wheelCompression[3] = effG[3] - (this.heave - rideHeightM + this.pitch * Lr - this.roll * rTrackHalf);
 
       // Compute tire slip / wheelspin telemetry for audio, smoke & skidmarks
       // Only report visible slip/spin when tires actually break past peak (spinning, locked, or real slide)

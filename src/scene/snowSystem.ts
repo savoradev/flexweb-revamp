@@ -9,8 +9,8 @@ import { StudioId } from './carConfig';
  * accumulated ground amount, and the accumulation integrator. Then the
  * GPU pieces: falling flakes (1 draw call, zero CPU uploads, density
  * progressive via a per-flake phase threshold), wheel spray (small CPU
- * ring buffer, 1 draw call) and dark track ribbons behind the rear
- * wheels (2 draw calls, vertex-alpha fade).
+ * ring buffer, 1 draw call) and sunken 4-wheel track ribbons with
+ * berm/rut cross-section (1 merged draw call, shader birth fade).
  */
 
 /** Packed-snow grip scale vs dry (mu ~0.38 of dry peak: long braking). */
@@ -307,13 +307,14 @@ export class SnowSpraySystem {
   }
 
   /**
-   * Advance spray. `emitters` are the two rear contact patches;
+   * Advance spray. `emitters` are the four contact patches
+   * (front rateScale < rear);
    * (backX, backZ) is the unit backward direction, speedMs the signed
    * forward speed, groundAmount the snow cover 0..1.
    */
   public update(
     dt: number,
-    emitters: ReadonlyArray<{ x: number; y: number; z: number }>,
+    emitters: ReadonlyArray<{ x: number; y: number; z: number; rateScale?: number }>,
     backX: number,
     backZ: number,
     speedMs: number,
@@ -325,9 +326,17 @@ export class SnowSpraySystem {
       // ~26 particles/s per (m/s) across both wheels, capped.
       this.spawnAcc += Math.min(340, speed * 15) * groundAmount * dt;
       const dirSign = speedMs >= 0 ? 1 : -1;
+      const totalWeight = emitters.reduce((sum, e) => sum + (e.rateScale ?? 1), 0);
       while (this.spawnAcc >= 1) {
         this.spawnAcc -= 1;
-        const e = emitters[this.cursor % emitters.length];
+        // Weighted pick: front wheels spray less than rears (rateScale),
+        // total rate/cap unchanged.
+        let pick = Math.random() * totalWeight;
+        let e = emitters[emitters.length - 1];
+        for (const cand of emitters) {
+          pick -= cand.rateScale ?? 1;
+          if (pick <= 0) { e = cand; break; }
+        }
         const i = this.cursor;
         this.cursor = (this.cursor + 1) % this.count;
         const jitter = () => (Math.random() - 0.5) * 0.22;
@@ -378,145 +387,326 @@ export class SnowSpraySystem {
 }
 
 /**
- * Dark compacted tracks behind the rear wheels: two ribbons of quads
- * laid every ~0.4 m of travel, vertex-alpha fading over ~14 s (fresh
- * snow slowly covers them). 2 draw calls, preallocated, no allocation
- * in update. Only laid while ground snow cover is significant.
+ * Sunken snow tracks (Hugo, 2026-12-26): the ground snow is albedo-only
+ * (no thickness, untessellated meshes), so the rut is faked with a
+ * ribbon cross-section: outer berm crest +0.030 m, shoulder, compacted
+ * rut floor +0.004 m, mirrored. All four wheels share ONE merged mesh
+ * (1 draw call, preallocated 4 x 240 segments x 7 verts). Fade is in
+ * the shader from aBirth + uTime (14 s refill) x ground amount, so
+ * parked/clear costs zero CPU beyond a uniform; only laid segments
+ * upload (update ranges).
  */
+
+/** Cross-section: [lateral in tyre half-widths, height above ground m]. */
+export const SNOW_TRACK_PROFILE: ReadonlyArray<readonly [number, number]> = [
+  [-1.45, 0.002],
+  [-1.15, 0.03],
+  [-0.8, 0.008],
+  [0, 0.004],
+  [0.8, 0.008],
+  [1.15, 0.03],
+  [1.45, 0.002],
+];
+export const SNOW_TRACK_REFILL_SEC = 14;
+export const SNOW_TRACK_SEGMENT_M = 0.35;
+
+/** Profile height at a lateral offset (tyre half-widths), interpolated. */
+export function snowTrackProfileHeight(latHalfWidths: number): number {
+  const prof = SNOW_TRACK_PROFILE;
+  if (latHalfWidths <= prof[0][0]) return prof[0][1];
+  for (let i = 1; i < prof.length; i++) {
+    if (latHalfWidths <= prof[i][0]) {
+      const [x0, y0] = prof[i - 1];
+      const [x1, y1] = prof[i];
+      return y0 + ((y1 - y0) * (latHalfWidths - x0)) / (x1 - x0);
+    }
+  }
+  return prof[prof.length - 1][1];
+}
+
+/** Shader fade mirrored for tests: 1 fresh -> 0 after refill, x cover. */
+export function snowTrackFade(ageSec: number, groundAmount: number): number {
+  const g = Math.max(0, Math.min(1, groundAmount));
+  return Math.max(0, 1 - ageSec / SNOW_TRACK_REFILL_SEC) * g;
+}
+
+export interface SnowTrackWheel {
+  x: number;
+  z: number;
+  /** Unit travel/heading direction (first-segment orientation). */
+  dirX: number;
+  dirZ: number;
+  /** Tyre width m (front 0.27 / rear 0.29). */
+  width: number;
+  /** Hub near the ground and wheel attached. */
+  grounded: boolean;
+}
+
 export class SnowTrackRibbons {
   public readonly group = new THREE.Group();
-  private readonly segments = 160;
-  private readonly geometries: THREE.BufferGeometry[] = [];
-  private readonly positions: Float32Array[] = [];
-  private readonly colors: Float32Array[] = [];
-  private readonly ages: Float32Array[] = [];
-  private readonly heads = [0, 0];
-  private readonly lastPos = [
-    { x: Number.NaN, z: Number.NaN },
-    { x: Number.NaN, z: Number.NaN },
-  ];
-  private material: THREE.ShaderMaterial;
+  private readonly wheels = 4;
+  private readonly segments = 240;
+  private readonly vertsPerSegment = SNOW_TRACK_PROFILE.length;
+  private readonly geometry: THREE.BufferGeometry;
+  private readonly material: THREE.ShaderMaterial;
+  private readonly positions: Float32Array;
+  private readonly births: Float32Array;
+  private readonly dists: Float32Array;
+  private readonly rights: Float32Array;
+  private readonly heads = [0, 0, 0, 0];
+  private readonly lastPos = Array.from({ length: 4 }, () => ({ x: Number.NaN, z: Number.NaN }));
+  private readonly travel = [0, 0, 0, 0];
+  private timeSec = 0;
+  private lastLaySec = -1e9;
+  private readonly posAttr: THREE.BufferAttribute;
+  private readonly birthAttr: THREE.BufferAttribute;
+  private readonly distAttr: THREE.BufferAttribute;
+  private readonly rightAttr: THREE.BufferAttribute;
 
   constructor() {
+    const vertCount = this.wheels * this.segments * this.vertsPerSegment;
+    this.positions = new Float32Array(vertCount * 3);
+    this.births = new Float32Array(vertCount).fill(-1e9);
+    this.dists = new Float32Array(vertCount);
+    this.rights = new Float32Array(vertCount * 2);
+    const lats = new Float32Array(vertCount);
+    const profiles = new Float32Array(vertCount);
+    for (let v = 0; v < vertCount; v++) {
+      this.positions[v * 3 + 1] = -50;
+      const k = v % this.vertsPerSegment;
+      lats[v] = SNOW_TRACK_PROFILE[k][0];
+      profiles[v] = SNOW_TRACK_PROFILE[k][1] / 0.03;
+    }
+    const idx: number[] = [];
+    for (let w = 0; w < this.wheels; w++) {
+      const base = w * this.segments * this.vertsPerSegment;
+      for (let s = 0; s < this.segments - 1; s++) {
+        const a = base + s * this.vertsPerSegment;
+        const b = a + this.vertsPerSegment;
+        for (let k = 0; k < this.vertsPerSegment - 1; k++) {
+          idx.push(a + k, b + k, a + k + 1, a + k + 1, b + k, b + k + 1);
+        }
+      }
+    }
+    this.geometry = new THREE.BufferGeometry();
+    this.posAttr = new THREE.BufferAttribute(this.positions, 3);
+    this.birthAttr = new THREE.BufferAttribute(this.births, 1);
+    this.distAttr = new THREE.BufferAttribute(this.dists, 1);
+    this.rightAttr = new THREE.BufferAttribute(this.rights, 2);
+    for (const attr of [this.posAttr, this.birthAttr, this.distAttr, this.rightAttr]) {
+      attr.setUsage(THREE.DynamicDrawUsage);
+    }
+    this.geometry.setAttribute('position', this.posAttr);
+    this.geometry.setAttribute('aBirth', this.birthAttr);
+    this.geometry.setAttribute('aDist', this.distAttr);
+    this.geometry.setAttribute('aRight', this.rightAttr);
+    this.geometry.setAttribute('aLat', new THREE.BufferAttribute(lats, 1));
+    this.geometry.setAttribute('aProfile', new THREE.BufferAttribute(profiles, 1));
+    this.geometry.setIndex(idx);
+
     this.material = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      uniforms: { uColor: { value: new THREE.Color('#55636f') } },
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      uniforms: {
+        uTime: { value: 0 },
+        uGroundAmount: { value: 0 },
+        // Fixed sun azimuth (matches the daylight key light bearing);
+        // only used for fake berm-wall shading.
+        uSunDir: { value: new THREE.Vector2(0.55, 0.83) },
+      },
       vertexShader: /* glsl */ `
-        attribute float aAlpha;
-        varying float vAlpha;
+        attribute float aBirth;
+        attribute float aDist;
+        attribute vec2 aRight;
+        attribute float aLat;
+        attribute float aProfile;
+        uniform float uTime;
+        uniform vec2 uSunDir;
+        varying float vFade;
+        varying float vDist;
+        varying float vLat;
+        varying float vProfile;
+        varying float vSun;
         void main() {
-          vAlpha = aAlpha;
+          float age = uTime - aBirth;
+          vFade = clamp(1.0 - age / ${SNOW_TRACK_REFILL_SEC.toFixed(1)}, 0.0, 1.0);
+          vDist = aDist;
+          vLat = aLat;
+          vProfile = aProfile;
+          // Berm wall facing the sun brightens, opposite wall shades.
+          vSun = dot(aRight, uSunDir) * sign(aLat);
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
       fragmentShader: /* glsl */ `
-        uniform vec3 uColor;
-        varying float vAlpha;
+        uniform float uGroundAmount;
+        varying float vFade;
+        varying float vDist;
+        varying float vLat;
+        varying float vProfile;
+        varying float vSun;
         void main() {
-          float a = vAlpha * 0.45;
+          float edge = 1.0 - smoothstep(1.12, 1.45, abs(vLat));
+          float a = vFade * uGroundAmount * edge * 0.94;
           if (a < 0.01) discard;
-          gl_FragColor = vec4(uColor, a);
+          float rut = smoothstep(0.98, 0.55, abs(vLat)) * (1.0 - vProfile * 0.65);
+          vec3 berm = vec3(0.93, 0.95, 0.98);
+          vec3 compacted = vec3(0.42, 0.48, 0.55);
+          vec3 col = mix(berm, compacted, rut);
+          // Chevron tread stripes pressed into the rut floor.
+          float chev = fract(vDist * 2.3 + abs(vLat) * 0.85);
+          float stripe = smoothstep(0.0, 0.16, chev) * smoothstep(0.52, 0.34, chev);
+          col *= 1.0 - stripe * rut * 0.22;
+          // Twin circumferential grooves.
+          float groove = smoothstep(0.10, 0.0, abs(abs(vLat) - 0.38));
+          col *= 1.0 - groove * rut * 0.15;
+          // Fake sun shading on the berm walls sells the relief.
+          col *= 1.0 + vSun * vProfile * 0.13;
+          gl_FragColor = vec4(col, a);
         }
       `,
     });
-    for (let w = 0; w < 2; w++) {
-      const pos = new Float32Array(this.segments * 2 * 3);
-      const col = new Float32Array(this.segments * 2);
-      for (let i = 0; i < this.segments * 2; i++) pos[i * 3 + 1] = -50;
-      const idx: number[] = [];
-      for (let s = 0; s < this.segments - 1; s++) {
-        const a = s * 2;
-        idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      geo.setAttribute('aAlpha', new THREE.BufferAttribute(col, 1));
-      geo.setIndex(idx);
-      const mesh = new THREE.Mesh(geo, this.material);
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 3;
-      this.group.add(mesh);
-      this.geometries.push(geo);
-      this.positions.push(pos);
-      this.colors.push(col);
-      this.ages.push(new Float32Array(this.segments).fill(1e9));
-    }
+    const mesh = new THREE.Mesh(this.geometry, this.material);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 3;
+    this.group.add(mesh);
     this.group.visible = false;
   }
 
+  private markSegmentDirty(wheel: number, segment: number): void {
+    const v0 = (wheel * this.segments + segment) * this.vertsPerSegment;
+    const n = this.vertsPerSegment;
+    this.posAttr.addUpdateRange(v0 * 3, n * 3);
+    this.birthAttr.addUpdateRange(v0, n);
+    this.distAttr.addUpdateRange(v0, n);
+    this.rightAttr.addUpdateRange(v0 * 2, n * 2);
+    this.posAttr.needsUpdate = true;
+    this.birthAttr.needsUpdate = true;
+    this.distAttr.needsUpdate = true;
+    this.rightAttr.needsUpdate = true;
+  }
+
+  private laySegment(
+    wheel: number,
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    width: number,
+    groundYAt: (x: number, z: number) => number
+  ): void {
+    const head = this.heads[wheel];
+    const rightX = dirZ;
+    const rightZ = -dirX;
+    const halfW = width * 0.5;
+    const v0 = (wheel * this.segments + head) * this.vertsPerSegment;
+    for (let k = 0; k < this.vertsPerSegment; k++) {
+      const [lat, h] = SNOW_TRACK_PROFILE[k];
+      const vx = x + rightX * lat * halfW;
+      const vz = z + rightZ * lat * halfW;
+      const v = v0 + k;
+      this.positions[v * 3] = vx;
+      this.positions[v * 3 + 1] = groundYAt(vx, vz) + h;
+      this.positions[v * 3 + 2] = vz;
+      this.births[v] = this.timeSec;
+      this.dists[v] = this.travel[wheel];
+      this.rights[v * 2] = rightX;
+      this.rights[v * 2 + 1] = rightZ;
+    }
+    this.markSegmentDirty(wheel, head);
+    this.heads[wheel] = (head + 1) % this.segments;
+    // Break the strip across the ring wrap so the oldest quad does not
+    // streak across the map: collapse the next segment.
+    const next = this.heads[wheel];
+    const n0 = (wheel * this.segments + next) * this.vertsPerSegment;
+    for (let k = 0; k < this.vertsPerSegment; k++) {
+      this.positions[(n0 + k) * 3 + 1] = -50;
+      this.births[n0 + k] = -1e9;
+    }
+    this.markSegmentDirty(wheel, next);
+    this.lastLaySec = this.timeSec;
+  }
+
   /**
-   * `wheels` = rear contact patches with unit right vector (rx, rz);
-   * lays a new segment when a wheel moved > 0.4 m. Ages all segments.
+   * Lay segments for grounded wheels while cover is significant.
+   * `groundYAt` is the map ground sampler (terrain/lanes aware).
    */
   public update(
     dt: number,
-    wheels: ReadonlyArray<{ x: number; y: number; z: number }>,
-    rightX: number,
-    rightZ: number,
-    groundAmount: number
+    wheels: ReadonlyArray<SnowTrackWheel>,
+    groundAmount: number,
+    groundYAt: (x: number, z: number) => number
   ): void {
+    if (groundAmount <= 0.001) {
+      if (this.group.visible) this.clear();
+      return;
+    }
+    this.timeSec += Math.max(0, dt);
+    this.material.uniforms.uTime.value = this.timeSec;
+    this.material.uniforms.uGroundAmount.value = Math.min(1, groundAmount);
     const active = groundAmount > 0.3;
-    let anyVisible = false;
-    for (let w = 0; w < 2; w++) {
-      const ages = this.ages[w];
-      const col = this.colors[w];
-      for (let s = 0; s < this.segments; s++) {
-        ages[s] += dt;
-        const fade = Math.max(0, 1 - ages[s] / 14);
-        const v = fade * groundAmount;
-        col[s * 2] = v;
-        col[s * 2 + 1] = v;
-        if (v > 0.01) anyVisible = true;
-      }
-      if (active) {
+    if (active) {
+      for (let w = 0; w < Math.min(this.wheels, wheels.length); w++) {
         const p = wheels[w];
         const last = this.lastPos[w];
-        const moved = Number.isNaN(last.x)
-          ? 1
-          : Math.hypot(p.x - last.x, p.z - last.z);
-        if (moved > 0.4) {
+        if (!p.grounded) {
+          last.x = Number.NaN;
+          continue;
+        }
+        if (Number.isNaN(last.x)) {
           last.x = p.x;
           last.z = p.z;
-          const head = this.heads[w];
-          const pos = this.positions[w];
-          const halfW = 0.14;
-          pos[head * 6] = p.x - rightX * halfW;
-          pos[head * 6 + 1] = p.y + 0.015;
-          pos[head * 6 + 2] = p.z - rightZ * halfW;
-          pos[head * 6 + 3] = p.x + rightX * halfW;
-          pos[head * 6 + 4] = p.y + 0.015;
-          pos[head * 6 + 5] = p.z + rightZ * halfW;
-          ages[head] = 0;
-          this.heads[w] = (head + 1) % this.segments;
-          anyVisible = true;
-          // Break the strip across the ring wrap so the oldest quad
-          // does not streak across the map: collapse the next segment.
-          const next = this.heads[w];
-          pos[next * 6 + 1] = -50;
-          pos[next * 6 + 4] = -50;
-          ages[next] = 1e9;
+          this.laySegment(w, p.x, p.z, p.dirX, p.dirZ, p.width, groundYAt);
+          continue;
         }
+        const dx = p.x - last.x;
+        const dz = p.z - last.z;
+        const moved = Math.hypot(dx, dz);
+        if (moved < SNOW_TRACK_SEGMENT_M) continue;
+        if (moved > 6) {
+          // Teleport/respawn: restart the strip here, no streak.
+          last.x = p.x;
+          last.z = p.z;
+          this.laySegment(w, p.x, p.z, p.dirX, p.dirZ, p.width, groundYAt);
+          continue;
+        }
+        const dirX = dx / moved;
+        const dirZ = dz / moved;
+        const steps = Math.min(10, Math.floor(moved / SNOW_TRACK_SEGMENT_M));
+        for (let sIdx = 1; sIdx <= steps; sIdx++) {
+          const t = (sIdx * SNOW_TRACK_SEGMENT_M) / moved;
+          this.travel[w] += SNOW_TRACK_SEGMENT_M;
+          this.laySegment(
+            w, last.x + dx * t, last.z + dz * t, dirX, dirZ, p.width, groundYAt
+          );
+        }
+        last.x += dx * ((steps * SNOW_TRACK_SEGMENT_M) / moved);
+        last.z += dz * ((steps * SNOW_TRACK_SEGMENT_M) / moved);
       }
-      (this.geometries[w].getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-      (this.geometries[w].getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+    } else {
+      for (const last of this.lastPos) last.x = Number.NaN;
     }
-    this.group.visible = anyVisible;
+    this.group.visible = this.timeSec - this.lastLaySec < SNOW_TRACK_REFILL_SEC + 0.5;
   }
 
   public clear(): void {
-    for (let w = 0; w < 2; w++) {
-      this.ages[w].fill(1e9);
-      this.lastPos[w].x = Number.NaN;
-      this.lastPos[w].z = Number.NaN;
-      const pos = this.positions[w];
-      for (let i = 0; i < this.segments * 2; i++) pos[i * 3 + 1] = -50;
+    this.births.fill(-1e9);
+    for (let v = 0; v < this.births.length; v++) this.positions[v * 3 + 1] = -50;
+    for (const last of this.lastPos) {
+      last.x = Number.NaN;
+      last.z = Number.NaN;
     }
+    this.lastLaySec = -1e9;
+    this.posAttr.needsUpdate = true;
+    this.birthAttr.needsUpdate = true;
     this.group.visible = false;
   }
 
   public dispose(): void {
-    for (const g of this.geometries) g.dispose();
+    this.geometry.dispose();
     this.material.dispose();
   }
 }

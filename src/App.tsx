@@ -19,6 +19,7 @@ import { BMWSceneController, SpawnedVehicleInfo } from './scene/BMWSceneControll
 import { AirportCameraMode, AirportSceneController } from './scene/AirportSceneController';
 import { A320_SPEC, FlapSetting, FlightControls, FlightTelemetry } from './scene/flightPhysics';
 import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
+import { rampSteerInput, rampThrottleInput } from './scene/driftRealism';
 import { ThrowableKind } from './scene/throwables';
 import {
   buildMapSwitchShowroomState,
@@ -544,6 +545,9 @@ export default function App() {
     // Drop any held driving input so the car does not lurch on arrival.
     pressedKeysRef.current.clear();
     touchControlsRef.current = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    // Zero the input ramp too, so a held key cannot re-apply after arrival.
+    rampTargetRef.current = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    rampCurrentRef.current = { throttle: 0, brake: 0, steer: 0, handbrake: false };
     setActiveDrivingControls(touchControlsRef.current);
     setState((prev) => {
       const isOnboard = prev.camera === 'cockpit' || prev.camera === 'hood';
@@ -660,6 +664,24 @@ export default function App() {
     steer: 0,
     handbrake: false,
   });
+  // drft_realism input shaping: digital steer/throttle are ramped toward
+  // their target (steer attack ~3/s, return ~5/s, throttle smoothed) so
+  // keyboard/touch inputs read like hands+rack instead of a step function.
+  // Brake and handbrake stay instant. VF input format is unchanged.
+  const rampTargetRef = useRef<DrivingControls>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+  });
+  const rampCurrentRef = useRef<DrivingControls>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+  });
+  const rampRafRef = useRef<number | null>(null);
+  const rampLastMsRef = useRef(0);
 
   const syncMergedDrivingControls = useCallback(() => {
     const keys = pressedKeysRef.current;
@@ -671,14 +693,48 @@ export default function App() {
     const kbSteer = kbLeft - kbRight;
     const kbHandbrake = keys.has(' ');
 
-    const merged: DrivingControls = {
+    const target: DrivingControls = {
       throttle: Math.max(kbThrottle, touch.throttle),
       brake: Math.max(kbBrake, touch.brake),
       steer: kbSteer !== 0 ? kbSteer : touch.steer,
       handbrake: kbHandbrake || touch.handbrake,
     };
-    setActiveDrivingControls(merged);
-    controllerRef.current?.setDrivingControls(merged);
+    rampTargetRef.current = target;
+    // Brake/handbrake apply this instant; steer/throttle keep their
+    // current ramped value and travel toward the target in the loop.
+    const immediate: DrivingControls = {
+      throttle: rampCurrentRef.current.throttle,
+      brake: target.brake,
+      steer: rampCurrentRef.current.steer,
+      handbrake: target.handbrake,
+    };
+    rampCurrentRef.current = immediate;
+    setActiveDrivingControls(immediate);
+    controllerRef.current?.setDrivingControls(immediate);
+
+    if (rampRafRef.current !== null) return;
+    rampLastMsRef.current = performance.now();
+    const stepRamp = (nowMs: number) => {
+      const dt = Math.min(0.05, Math.max(0, (nowMs - rampLastMsRef.current) / 1000));
+      rampLastMsRef.current = nowMs;
+      const tgt = rampTargetRef.current;
+      const cur = rampCurrentRef.current;
+      const next: DrivingControls = {
+        throttle: rampThrottleInput(cur.throttle, tgt.throttle, dt),
+        brake: tgt.brake,
+        steer: rampSteerInput(cur.steer, tgt.steer, dt),
+        handbrake: tgt.handbrake,
+      };
+      rampCurrentRef.current = next;
+      setActiveDrivingControls(next);
+      controllerRef.current?.setDrivingControls(next);
+      if (next.steer !== tgt.steer || next.throttle !== tgt.throttle) {
+        rampRafRef.current = window.requestAnimationFrame(stepRamp);
+      } else {
+        rampRafRef.current = null;
+      }
+    };
+    rampRafRef.current = window.requestAnimationFrame(stepRamp);
   }, []);
 
   const handleTouchControlChange = useCallback(
@@ -687,6 +743,16 @@ export default function App() {
       syncMergedDrivingControls();
     },
     [syncMergedDrivingControls]
+  );
+
+  useEffect(
+    () => () => {
+      if (rampRafRef.current !== null) {
+        window.cancelAnimationFrame(rampRafRef.current);
+        rampRafRef.current = null;
+      }
+    },
+    []
   );
 
   useEffect(() => {
@@ -778,6 +844,9 @@ export default function App() {
         controllerRef.current?.updateState(next);
       } else if (k === 'm') {
         handleToggleAudioMuted();
+      } else if (k === 'y') {
+        // Windshield wipers: auto -> on -> off (auto = rain/snow).
+        controllerRef.current?.toggleWipers();
       } else if (k === 'u') {
         setGuiHidden((prev) => !prev);
       } else if (k === 'p') {

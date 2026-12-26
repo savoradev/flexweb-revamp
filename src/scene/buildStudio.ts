@@ -1472,8 +1472,10 @@ export function buildAutomotiveStudio(
            vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.35 + fres * 0.85, 0.0, 1.0));
            // Damp halo: wet concrete darkens around the standing water so
            // the sky mirror inside the puddle reads clearly against it.
-           gl_FragColor.rgb *= mix(1.0, 0.68, gridDamp * (1.0 - gridPuddle));
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.25 - 0.55 * uIsNight), gridPuddle * (0.34 + 0.60 * fres));
+           gl_FragColor.rgb *= mix(1.0, 0.66, gridDamp * (1.0 - gridPuddle));
+           // DRFT wet mirror: stronger puddle sky + grazing sheen.
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.36 - 0.50 * uIsNight), gridPuddle * (0.40 + 0.60 * fres));
+           gl_FragColor.rgb += skyRefl * fres * gridDamp * (1.0 - gridPuddle) * 0.13;
          }
          if (gridSnow > 0.01) {
            // Sparse crystal sparkle in the snow blanket (hash cells,
@@ -1486,7 +1488,7 @@ export function buildAutomotiveStudio(
          }`
       );
   };
-  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-snow-v3';
+  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-snow-v4';
 
   const floorGeo = new THREE.PlaneGeometry(GRID_MAP_SPEC.floorSize, GRID_MAP_SPEC.floorSize);
   floorGeo.rotateX(-Math.PI / 2);
@@ -2330,10 +2332,13 @@ export function buildAutomotiveStudio(
         lane.kind === 'twist' || lane.kind === 'potholes' ||
         lane.kind === 'cobbles' || lane.kind === 'drop';
       if (!isSurface) {
+        // Slab + elements sit at analytic height (+2 mm anti-z-fight):
+        // the old 12-14 mm lift put every drawn element that far above
+        // the collision heightfield, so tires sank into the mesh.
         const slabGeo = new THREE.PlaneGeometry(lane.width + 0.7, zLen);
         slabGeo.rotateX(-Math.PI / 2);
         const slab = new THREE.Mesh(slabGeo, slabMat);
-        slab.position.set(lane.laneX, 0.012, zMid);
+        slab.position.set(lane.laneX, 0.002, zMid);
         slab.receiveShadow = true;
         group.add(slab);
         disposables.push(slabGeo);
@@ -2357,15 +2362,15 @@ export function buildAutomotiveStudio(
         const toothCapPos: Array<[number, number, number]> = [];
         for (let k = 0; k < lane.count; k++) {
           const z = lane.firstZ + k * lane.pitch;
-          ribPos.push([lane.laneX, 0.012, z]);
+          ribPos.push([lane.laneX, 0.002, z]);
           for (const side of [-1, 1] as const) {
-            ribCapPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.012, z]);
+            ribCapPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.002, z]);
           }
           if (k < lane.count - 1) {
             const tz = z + lane.pitch / 2;
-            toothPos.push([lane.laneX, 0.012, tz]);
+            toothPos.push([lane.laneX, 0.002, tz]);
             for (const side of [-1, 1] as const) {
-              toothCapPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.012, tz]);
+              toothCapPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.002, tz]);
             }
           }
         }
@@ -2385,7 +2390,7 @@ export function buildAutomotiveStudio(
         const grooveGeo = new THREE.PlaneGeometry(lane.width, zLen);
         grooveGeo.rotateX(-Math.PI / 2);
         const groove = new THREE.Mesh(grooveGeo, grooveMat);
-        groove.position.set(lane.laneX, 0.014, zMid);
+        groove.position.set(lane.laneX, 0.002, zMid);
         groove.receiveShadow = true;
         group.add(groove);
         disposables.push(grooveGeo);
@@ -2397,9 +2402,9 @@ export function buildAutomotiveStudio(
         const capPos: Array<[number, number, number]> = [];
         for (let k = 0; k < lane.count; k++) {
           const z = lane.firstZ + k * lane.pitch;
-          slatPos.push([lane.laneX, 0.014, z]);
+          slatPos.push([lane.laneX, 0.002, z]);
           for (const side of [-1, 1] as const) {
-            capPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.014, z]);
+            capPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.002, z]);
           }
         }
         makeInstanced(slatGeo, elementMat, slatPos);
@@ -2412,13 +2417,14 @@ export function buildAutomotiveStudio(
         const logGeo = new THREE.CylinderGeometry(lane.height, lane.height, segLen, 20);
         logGeo.rotateZ(Math.PI / 2);
         const endGeo = new THREE.SphereGeometry(lane.height + 0.002, 16, 12);
+        endGeo.scale(0.3, 1, 1); // flattened cap, matches analytic logsHeight
         const logPos: Array<[number, number, number]> = [];
         const endPos: Array<[number, number, number]> = [];
         for (let k = 0; k < lane.count; k++) {
           const z = lane.firstZ + k * lane.pitch;
           const cx = lane.laneX + (k % 2 === 0 ? -1 : 1) * segOff;
-          logPos.push([cx, 0.012, z]);
-          endPos.push([cx - segLen / 2, 0.012, z], [cx + segLen / 2, 0.012, z]);
+          logPos.push([cx, 0.002, z]);
+          endPos.push([cx - segLen / 2, 0.002, z], [cx + segLen / 2, 0.002, z]);
         }
         makeInstanced(logGeo, elementMat, logPos);
         makeInstanced(endGeo, blackEndMat, endPos);
@@ -2460,11 +2466,11 @@ export function buildAutomotiveStudio(
           disposables.push(geo);
         }
       } else if (lane.kind === 'twist') {
-        surfaceMesh(lane, 24, 220, slabMat);
+        surfaceMesh(lane, 32, 360, slabMat);
       } else if (lane.kind === 'potholes') {
-        surfaceMesh(lane, 28, 240, elementMat);
+        surfaceMesh(lane, 36, 480, elementMat);
       } else if (lane.kind === 'cobbles') {
-        surfaceMesh(lane, 30, 340, elementMat);
+        surfaceMesh(lane, 44, 720, elementMat);
       } else if (lane.kind === 'drop') {
         surfaceMesh(lane, 4, 260, elementMat);
       } else if (lane.kind === 'speedbumps') {
@@ -2481,9 +2487,9 @@ export function buildAutomotiveStudio(
         const capPos: Array<[number, number, number]> = [];
         for (let k = 0; k < lane.count; k++) {
           const z = lane.firstZ + k * lane.pitch;
-          bumpPos.push([lane.laneX, 0.012, z]);
+          bumpPos.push([lane.laneX, 0.002, z]);
           for (const side of [-1, 1] as const) {
-            capPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.012, z]);
+            capPos.push([lane.laneX + side * (lane.width / 2 - 0.08), 0.002, z]);
           }
         }
         makeInstanced(prismGeo(profile, lane.width), elementMat, bumpPos);
@@ -2499,7 +2505,7 @@ export function buildAutomotiveStudio(
         for (let k = 0; k < lane.count; k++) {
           const z = lane.firstZ + k * lane.pitch;
           const cx = lane.laneX + (k % 2 === 0 ? -1 : 1) * ALTBUMP_TRACK;
-          domePos.push([cx, 0.012, z]);
+          domePos.push([cx, 0.002, z]);
         }
         makeInstanced(domeGeo, elementMat, domePos);
       } else if (lane.kind === 'rumble') {
@@ -2507,7 +2513,7 @@ export function buildAutomotiveStudio(
         stripGeo.translate(0, lane.height / 2, 0);
         const stripPos: Array<[number, number, number]> = [];
         for (let k = 0; k < lane.count; k++) {
-          stripPos.push([lane.laneX, 0.014, lane.firstZ + k * lane.pitch]);
+          stripPos.push([lane.laneX, 0.002, lane.firstZ + k * lane.pitch]);
         }
         makeInstanced(stripGeo, elementMat, stripPos);
       }

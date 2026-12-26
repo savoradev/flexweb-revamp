@@ -83,6 +83,13 @@ export class StradaGradePipeline {
         uTime: { value: 0 },
         uStrength: { value: 1.0 },
         uSaturation: { value: 0.944 },
+        // drft_realism: 0..1 slide amount, deepens vignette + saturation
+        // a touch inside this same pass (no extra pass, bloom untouched).
+        uDrift: { value: 0 },
+        // DRFT photo grade 0..1 (weather-driven, animated by caller).
+        uPhoto: { value: 0.5 },
+        // Peripheral speed blur 0..1 (radial taps, same pass).
+        uSpeedBlur: { value: 0 },
         uTexel: { value: new THREE.Vector2(1 / 1920, 1 / 1080) },
       },
       vertexShader: /* glsl */ `
@@ -97,6 +104,9 @@ export class StradaGradePipeline {
         uniform float uTime;
         uniform float uStrength;
         uniform float uSaturation;
+        uniform float uDrift;
+        uniform float uPhoto;
+        uniform float uSpeedBlur;
         uniform vec2 uTexel;
         varying vec2 vUv;
 
@@ -108,6 +118,20 @@ export class StradaGradePipeline {
 
         void main() {
           vec3 c = texture2D(tDiffuse, vUv).rgb;
+          // Peripheral speed blur (DRFT motion-blurred edges): 4 radial
+          // taps toward frame centre, weighted to the corners only.
+          // Uniform branch is coherent; zero taps when parked/slow.
+          if (uSpeedBlur > 0.003) {
+            vec2 pc = vUv - 0.5;
+            float edge = smoothstep(0.18, 0.55, dot(pc, pc));
+            vec2 stepUv = pc * (uSpeedBlur * 0.055 * edge);
+            vec3 radial = c;
+            radial += texture2D(tDiffuse, vUv - stepUv * 0.35).rgb;
+            radial += texture2D(tDiffuse, vUv - stepUv * 0.70).rgb;
+            radial += texture2D(tDiffuse, vUv - stepUv * 1.05).rgb;
+            radial += texture2D(tDiffuse, vUv - stepUv * 1.40).rgb;
+            c = mix(c, radial * 0.2, edge * min(1.0, uSpeedBlur * 1.15));
+          }
           // NaN/Inf guard: one poisoned HDR pixel (undefined GLSL pow,
           // driver quirk) must not black out the whole world. NaN
           // comparisons are false, so !(x >= 0) catches NaN and
@@ -141,6 +165,19 @@ export class StradaGradePipeline {
           float highW = smoothstep(0.50, 1.0, luma0);
           graded += vec3(0.020, 0.008, -0.014) * highW;
 
+          // DRFT photo look: colder teal shadows + sky highlights a
+          // touch hotter (photo exposure). Sky lift only on bright,
+          // low-chroma, blue-leaning pixels so white bodywork (neutral,
+          // shoulder-clamped below) is not blown out — Hugo guardrail.
+          graded = mix(graded, graded * vec3(0.93, 1.01, 1.09),
+            shadowW * uPhoto * 0.45);
+          float chroma0 = max(graded.r, max(graded.g, graded.b))
+                        - min(graded.r, min(graded.g, graded.b));
+          float skyW = smoothstep(0.70, 0.96, luma0)
+                     * (1.0 - smoothstep(0.05, 0.18, chroma0))
+                     * clamp((graded.b - graded.r) * 7.0, 0.0, 1.0);
+          graded += vec3(0.030, 0.034, 0.038) * skyW * uPhoto;
+
           // Greens pulled down toward dark blue-green (forest at dusk):
           // only pixels where green clearly dominates are shifted, so
           // paint/amber/reds keep their hue.
@@ -168,7 +205,7 @@ export class StradaGradePipeline {
           float chroma = max(graded.r, max(graded.g, graded.b))
                        - min(graded.r, min(graded.g, graded.b));
           float satProtect = smoothstep(0.10, 0.38, chroma);
-          float satAmount = mix(uSaturation, 1.0, satProtect * 0.85);
+          float satAmount = mix(uSaturation, 1.0, satProtect * 0.85) + uDrift * 0.05;
           graded = mix(vec3(luma), graded, satAmount);
 
           // Soft shoulder above 0.746 (0.65 slope). ACES already rolled
@@ -181,7 +218,7 @@ export class StradaGradePipeline {
           // untouched — the recipe's 1.033 base brightened the centre
           // where the car sits).
           vec2 p = vUv - 0.5;
-          graded *= 1.0 - 0.22 * dot(p, p); // light vignette (dusk reference), centre untouched
+          graded *= 1.0 - (0.22 + uDrift * 0.16) * dot(p, p); // light vignette, deepens slightly in a slide
 
           // Fine grain ±0.0037, animated per frame.
           float grain = hash12(vUv * vec2(1920.0, 1080.0) + fract(uTime) * 271.0) - 0.5;
@@ -212,6 +249,21 @@ export class StradaGradePipeline {
   /** Recipe: saturation 0.944 clear, 0.944 - 0.091 under rain. */
   public setSaturation(saturation: number): void {
     this.gradePass.uniforms.uSaturation.value = saturation;
+  }
+
+  /** DRFT photo-grade amount 0..1 (caller animates with weather). */
+  public setPhoto(photo: number): void {
+    this.gradePass.uniforms.uPhoto.value = Math.max(0, Math.min(1, photo));
+  }
+
+  /** Peripheral speed blur 0..1 (caller gates camera/quality). */
+  public setSpeedBlur(blur: number): void {
+    this.gradePass.uniforms.uSpeedBlur.value = Math.max(0, Math.min(1, blur));
+  }
+
+  /** drft_realism slide amount 0..1 (caller smooths). */
+  public setDrift(drift: number): void {
+    this.gradePass.uniforms.uDrift.value = Math.max(0, Math.min(1, drift));
   }
 
   // Last applied (width, height, pixelRatio): re-applying the same size

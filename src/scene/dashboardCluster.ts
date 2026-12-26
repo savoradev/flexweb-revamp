@@ -13,6 +13,55 @@ export interface LiveDashboardCluster {
   dispose: () => void;
 }
 
+export type DashboardVariant = 'g82' | 'f82' | 'x7';
+
+/**
+ * Oval-dial correction (Hugo, 2026-12-26): the canvas is bbox-mapped
+ * onto a physical screen whose aspect differs from the canvas, so a
+ * pixel-circle dial renders as a wide oval. Measured screen sizes
+ * (car-local metres, post-normalisation): G82 curved dash screen
+ * 0.774 wide, dy 0.075 / dz 0.143 (surface height 0.1615) under the
+ * 1280x320 combined canvas -> 1.198x horizontal stretch; X7 curved
+ * dashscreen 0.645, dy 0.067 / dz 0.135 (surface 0.1507) -> 1.070x;
+ * F82 synthetic cluster plane 0.258x0.098 under the 640x320 analog
+ * canvas -> 1.316x. Drawing the dial as an ellipse with
+ * rx/ry = 1/stretch cancels it; a further 2.5% squeeze compensates
+ * cockpit foreshortening (eye above a raked screen compresses the
+ * dial's apparent height). Fonts are NOT scaled, only geometry.
+ */
+export function dialOvalCorrection(
+  meshWidthM: number,
+  meshDyM: number,
+  meshDzM: number,
+  canvasW: number,
+  canvasH: number,
+  cockpitCompensation = 0.975
+): number {
+  const surfaceH = Math.hypot(meshDyM, meshDzM);
+  if (!(meshWidthM > 0) || !(surfaceH > 0) || !(canvasW > 0) || !(canvasH > 0)) return 1;
+  const stretch = canvasH / surfaceH / (canvasW / meshWidthM);
+  return Math.max(0.5, Math.min(1, cockpitCompensation / stretch));
+}
+
+/** rx/ry for the needle dials per variant (see above): ~0.814/0.741/0.911. */
+export const DIAL_CORRECTION: Record<DashboardVariant, number> = {
+  g82: dialOvalCorrection(0.774, 0.075, 0.143, 1280, 320),
+  f82: dialOvalCorrection(0.258, 0.098, 0, 640, 320),
+  x7: dialOvalCorrection(0.645, 0.067, 0.135, 1280, 320),
+};
+
+/**
+ * Horizontal squeeze for the centre-screen artwork so map/text are not
+ * stretched either. G82/F82 centre content shares the dial surface
+ * correction; the X7 centre screen is its own 0.34x0.13 plane under
+ * the 640x320 centre canvas (1.308x stretch -> ~0.746).
+ */
+export const CENTER_SCREEN_CORRECTION: Record<DashboardVariant, number> = {
+  g82: DIAL_CORRECTION.g82,
+  f82: DIAL_CORRECTION.f82,
+  x7: dialOvalCorrection(0.34, 0.13, 0, 640, 320),
+};
+
 export interface AirbagTextileTextures {
   map: THREE.CanvasTexture | null;
   bumpMap: THREE.CanvasTexture | null;
@@ -101,22 +150,27 @@ export function createLiveDashboardCluster(maxAniso = 4, variant: 'g82' | 'f82' 
     majorTicks: number,
     label: (i: number) => string,
     unit: string,
-    redFrom: number
+    redFrom: number,
+    corr = 1
   ) => {
+    // Ellipse radii: rx is pre-squeezed so the dial is round on the
+    // physical screen (see DIAL_CORRECTION); ry/font sizes unchanged.
+    const rx = r * corr;
+    const ry = r;
     // Recessed black dial face with a machined ring, like the originals.
     const face = ctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
     face.addColorStop(0, '#171b21');
     face.addColorStop(0.8, '#0b0e13');
     face.addColorStop(1, '#05070a');
     ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     ctx.fillStyle = face;
     ctx.fill();
     ctx.lineWidth = Math.max(2, r * 0.035);
     ctx.strokeStyle = 'rgba(203,213,225,0.55)';
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.92, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, rx * 0.92, ry * 0.92, 0, 0, Math.PI * 2);
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(148,163,184,0.25)';
     ctx.stroke();
@@ -124,7 +178,7 @@ export function createLiveDashboardCluster(maxAniso = 4, variant: 'g82' | 'f82' 
     // Red zone arc.
     if (redFrom < 1) {
       ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.86, dialAngle(redFrom), dialAngle(1));
+      ctx.ellipse(cx, cy, rx * 0.86, ry * 0.86, 0, dialAngle(redFrom), dialAngle(1));
       ctx.lineWidth = r * 0.07;
       ctx.strokeStyle = 'rgba(225,29,72,0.85)';
       ctx.stroke();
@@ -136,35 +190,35 @@ export function createLiveDashboardCluster(maxAniso = 4, variant: 'g82' | 'f82' 
       const f = i / (majorTicks * 2);
       const a = dialAngle(f);
       const major = i % 2 === 0;
-      const r0 = r * (major ? 0.78 : 0.83);
-      const r1 = r * 0.9;
+      const f0 = major ? 0.78 : 0.83;
+      const f1 = 0.9;
       ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
-      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      ctx.moveTo(cx + Math.cos(a) * rx * f0, cy + Math.sin(a) * ry * f0);
+      ctx.lineTo(cx + Math.cos(a) * rx * f1, cy + Math.sin(a) * ry * f1);
       ctx.lineWidth = major ? Math.max(2, r * 0.03) : 1;
       ctx.strokeStyle = f >= redFrom ? '#fb7185' : 'rgba(226,232,240,0.9)';
       ctx.stroke();
       if (major) {
         ctx.font = `700 ${Math.round(r * 0.19)}px Inter, system-ui, sans-serif`;
         ctx.fillStyle = f >= redFrom ? '#fb7185' : '#e2e8f0';
-        ctx.fillText(label(i / 2), cx + Math.cos(a) * r * 0.62, cy + Math.sin(a) * r * 0.62);
+        ctx.fillText(label(i / 2), cx + Math.cos(a) * rx * 0.62, cy + Math.sin(a) * ry * 0.62);
       }
     }
     ctx.font = `600 ${Math.round(r * 0.13)}px Inter, system-ui, sans-serif`;
     ctx.fillStyle = 'rgba(148,163,184,0.9)';
-    ctx.fillText(unit, cx, cy + r * 0.42);
+    ctx.fillText(unit, cx, cy + ry * 0.42);
 
     // Needle with counterweight tail and centre cap.
     const a = dialAngle(frac);
     ctx.beginPath();
-    ctx.moveTo(cx - Math.cos(a) * r * 0.18, cy - Math.sin(a) * r * 0.18);
-    ctx.lineTo(cx + Math.cos(a) * r * 0.84, cy + Math.sin(a) * r * 0.84);
+    ctx.moveTo(cx - Math.cos(a) * rx * 0.18, cy - Math.sin(a) * ry * 0.18);
+    ctx.lineTo(cx + Math.cos(a) * rx * 0.84, cy + Math.sin(a) * ry * 0.84);
     ctx.lineWidth = Math.max(2.5, r * 0.045);
     ctx.lineCap = 'round';
     ctx.strokeStyle = '#f43f5e';
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.09, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, rx * 0.09, ry * 0.09, 0, 0, Math.PI * 2);
     ctx.fillStyle = '#1f2937';
     ctx.fill();
     ctx.lineWidth = 1.5;
@@ -172,14 +226,15 @@ export function createLiveDashboardCluster(maxAniso = 4, variant: 'g82' | 'f82' 
     ctx.stroke();
   };
 
-  const drawAnalog = (ctx: Ctx, x: number, y: number, w: number, h: number, speed: number, rpm: number, gear: string) => {
+  const drawAnalog = (ctx: Ctx, x: number, y: number, w: number, h: number, speed: number, rpm: number, gear: string, corr = DIAL_CORRECTION[variant]) => {
     ctx.fillStyle = '#05070a';
     ctx.fillRect(x, y, w, h);
-    const r = Math.min(w * 0.235, h * 0.46);
+    // F82 dials shrink a touch so the corrected ellipse clears the bezel.
+    const r = Math.min(w * 0.235, h * 0.46) * (variant === 'f82' ? 0.94 : 1);
     const cy = y + h * 0.52;
     // Original layout: speedometer left, tachometer right, gear between.
-    drawDial(ctx, x + w * 0.27, cy, r, speed / 280, 7, (i) => String(i * 40), 'km/h', 0.86);
-    drawDial(ctx, x + w * 0.73, cy, r, rpm / 8000, 8, (i) => String(i), 'x1000/min', 0.875);
+    drawDial(ctx, x + w * 0.27, cy, r, speed / 280, 7, (i) => String(i * 40), 'km/h', 0.86, corr);
+    drawDial(ctx, x + w * 0.73, cy, r, rpm / 8000, 8, (i) => String(i), 'x1000/min', 0.875, corr);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `800 ${Math.round(h * 0.16)}px Inter, system-ui, sans-serif`;
@@ -187,7 +242,19 @@ export function createLiveDashboardCluster(maxAniso = 4, variant: 'g82' | 'f82' 
     ctx.fillText(gear || 'N', x + w * 0.5, cy + h * 0.3);
   };
 
-  const drawCenter = (ctx: Ctx, x: number, y: number, w: number, h: number, gear: string) => {
+  const drawCenter = (ctx: Ctx, x: number, y: number, w: number, h: number, gear: string, squeeze = CENTER_SCREEN_CORRECTION[variant]) => {
+    // Background fills the full sub-rect; artwork is pre-squeezed
+    // horizontally around the sub-rect centre so it is not stretched
+    // by the physical screen aspect (same correction as the dials).
+    ctx.fillStyle = '#070d16';
+    ctx.fillRect(x, y, w, h);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.translate(x + w / 2, 0);
+    ctx.scale(squeeze, 1);
+    ctx.translate(-(x + w / 2), 0);
     // The ONE centre screen: navigation-style infotainment, no speedo.
     const bg = ctx.createLinearGradient(x, y, x, y + h);
     bg.addColorStop(0, '#0d1622');
@@ -247,6 +314,7 @@ export function createLiveDashboardCluster(maxAniso = 4, variant: 'g82' | 'f82' 
     ctx.textAlign = 'right';
     ctx.fillStyle = '#e2e8f0';
     ctx.fillText(`Gear ${gear || 'N'}`, x + w * 0.96, y + h * 0.93);
+    ctx.restore();
   };
 
   let lastSpeed = -1;
@@ -269,7 +337,7 @@ export function createLiveDashboardCluster(maxAniso = 4, variant: 'g82' | 'f82' 
         // X7 dash brow occludes the passenger end of the curved
         // surface: keep both units in the visible driver/centre span.
         drawAnalog(ctx, 0, 0, 520, 320, speed, revs, gear);
-        drawCenter(ctx, 560, 6, 520, 308, gear);
+        drawCenter(ctx, 560, 6, 520, 308, gear, DIAL_CORRECTION.x7);
       } else {
         drawAnalog(ctx, 0, 0, 560, 320, speed, revs, gear);
         drawCenter(ctx, 640, 6, 600, 308, gear);

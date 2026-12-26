@@ -6,10 +6,15 @@ import { SUSPENSION_LANES_SPEC, SuspensionLaneSpec } from './carConfig';
  * sampleWorldGroundHeight) and the whoops/twist geometry sampling
  * (buildStudio), so the surface the wheels feel is the surface drawn.
  *
- * Sharp visual edges (trapezoid ribs, rectangular slats) are softened
- * by a few centimetres here for solver stability at 30-50 km/h; the
- * geometry stays crisp. The vehicle solver additionally clamps ground
- * rise rate / heave / pitch / roll, so no profile can catapult the car.
+ * Analytic profiles match the drawn geometry (buildStudio) to within
+ * ~1 cm and sit a hair proud at sharp edges, never below the drawn
+ * surface: the old softened edges sat up to 6 cm under the drawn slat
+ * edge, so tires visibly sank into the elements. Solver stability at
+ * 30-50 km/h comes from the multi-point contact-patch sampling in
+ * vehicleFundamentals (effGround from the tire circle, mean patch
+ * height for the sprung-body target, bump-stop + underbody
+ * projection), not from shrinking the collision profile below the
+ * mesh.
  */
 
 function clamp01(v: number): number {
@@ -35,18 +40,20 @@ function ribsHeight(lane: SuspensionLaneSpec, wz: number): number {
   if (k < 0 || k >= lane.count) return 0;
   const signedDz = u - k * lane.pitch;
   const dz = Math.abs(signedDz);
-  // Trapezoid with ~5 cm edge softening on both flanks.
+  // Drawn trapezoid exactly, extended 1 cm at the base so the analytic
+  // flank is never below the mesh (full height at the top edge).
   const rib =
     lane.height *
-    smooth01((RIB_BASE_HALF + 0.05 - dz) / (RIB_BASE_HALF - RIB_TOP_HALF + 0.1));
+    clamp01((RIB_BASE_HALF + 0.01 - dz) / (RIB_BASE_HALF - RIB_TOP_HALF + 0.01));
   // Half-height triangular tooth midway between ribs (interior only:
   // flat entry before the first rib and flat exit after the last).
+  // Drawn triangle exactly, 1 cm proud at the base.
   const towardInterior =
     (signedDz > 0 && k < lane.count - 1) || (signedDz < 0 && k > 0);
   const toothDz = Math.abs(dz - lane.pitch / 2);
   const tooth = towardInterior
     ? (lane.toothHeight ?? lane.height / 2) *
-      smooth01((TOOTH_BASE_HALF + 0.04 - toothDz) / (TOOTH_BASE_HALF + 0.04))
+      clamp01((TOOTH_BASE_HALF + 0.01 - toothDz) / (TOOTH_BASE_HALF + 0.01))
     : 0;
   return Math.max(rib, tooth);
 }
@@ -56,8 +63,10 @@ function slatsHeight(lane: SuspensionLaneSpec, wz: number): number {
   const k = Math.round(u / lane.pitch);
   if (k < 0 || k >= lane.count) return 0;
   const dz = Math.abs(u - k * lane.pitch);
-  // Flat top, ~8 cm softened edges into the dark grooves.
-  return lane.height * smooth01((SLAT_HALF_DEPTH + 0.08 - dz) / 0.16);
+  // Drawn box exactly: full height to the edge, then a near-sharp
+  // 3 cm fall into the groove just outside the drawn footprint (the
+  // old 16 cm softening sat 6 cm below the drawn edge).
+  return lane.height * smooth01((SLAT_HALF_DEPTH + 0.03 - dz) / 0.03);
 }
 
 function logsHeight(lane: SuspensionLaneSpec, lx: number, wz: number): number {
@@ -72,10 +81,20 @@ function logsHeight(lane: SuspensionLaneSpec, lx: number, wz: number): number {
   const segOff = lane.segmentOffset ?? 0.82;
   const centre = (k % 2 === 0 ? -1 : 1) * segOff;
   const dx = Math.abs(lx - centre);
-  if (dx >= segLen / 2) return 0;
-  // Rounded segment ends: taper over the last 14 cm.
-  const endTaper = smooth01((segLen / 2 - dx) / 0.14);
-  return Math.sqrt(r * r - dz * dz) * endTaper;
+  // Drawn half-cylinder (full height to the segment end) plus the
+  // flattened ellipsoid end caps buildStudio draws at each segment
+  // end (x-radius 0.3*r, so the cap closes the log without bulging
+  // a full ball into the neighbouring wheel track / lane centre).
+  let h = 0;
+  if (dx < segLen / 2) {
+    h = Math.sqrt(r * r - dz * dz);
+  }
+  const capDx = dx - segLen / 2;
+  if (capDx > 0 && capDx < 0.3 * r) {
+    const capR2 = r * r - (capDx / 0.3) * (capDx / 0.3) - dz * dz;
+    if (capR2 > 0) h = Math.max(h, Math.sqrt(capR2));
+  }
+  return h;
 }
 
 function whoopsHeight(lane: SuspensionLaneSpec, wz: number): number {
@@ -133,8 +152,9 @@ function altbumpsHeight(lane: SuspensionLaneSpec, lx: number, wz: number): numbe
   const dx = (lx - centre) / ALTBUMP_RX;
   const r2 = dx * dx + dz * dz;
   if (r2 >= 1) return 0;
-  // Elliptical raised-cosine dome: one wheel climbs, the other stays flat.
-  return lane.height * 0.5 * (1 + Math.cos(Math.PI * Math.sqrt(r2)));
+  // Drawn squashed-sphere dome exactly: height * sqrt(1 - r^2). The
+  // old raised-cosine sat up to ~7 cm below the drawn flank.
+  return lane.height * Math.sqrt(1 - r2);
 }
 
 /** Pothole dip radius; dips alternate between the two wheel tracks. */
@@ -187,7 +207,9 @@ function rumbleHeight(lane: SuspensionLaneSpec, wz: number): number {
   const k = Math.round(u / lane.pitch);
   if (k < 0 || k >= lane.count) return 0;
   const dz = Math.abs(u - k * lane.pitch);
-  return lane.height * smooth01((RUMBLE_HALF_DEPTH + 0.05 - dz) / 0.1);
+  // Drawn box exactly: full height to the edge, 2 cm fall outside it
+  // (the old 10 cm softening sat 2 cm below the drawn edge).
+  return lane.height * smooth01((RUMBLE_HALF_DEPTH + 0.02 - dz) / 0.02);
 }
 
 function dropHeight(lane: SuspensionLaneSpec, wz: number): number {

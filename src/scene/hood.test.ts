@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SoftBodyCarPhysics } from './softBodyPhysics';
+import { hoodOpenDisplacement } from './hoodPanel';
 import {
   ReplayRingBuffer,
   REPLAY_DAMAGE_OFFSET,
@@ -104,4 +105,116 @@ test('Hood: replay visual channel carries the hood angle (closed approach -> ope
   assert.equal(visual[REPLAY_DAMAGE_OFFSET + 11], 0, 'hood closed on approach');
   buf.sample(1, out, traffic, visual);
   assert.ok(Math.abs(visual[REPLAY_DAMAGE_OFFSET + 11] - 0.6) < 1e-6, 'hood open in wreck frame');
+});
+
+/**
+ * Hugo 2026-12-26 (screenshot): the raised hood became a flat crumpled
+ * sheet; a real hood keeps its rounded crown while lifting. Diagnosis:
+ * the open angle was additive on top of the fully crushed cage
+ * (up*sin*lever - fwd*(1-cos)*lever, ry terms missing, crush
+ * double-counted), collapsing the raised chord from 1.60 m rest to
+ * ~0.68 m at 100 km/h. Fix: rigid blend about the hinge line keeping
+ * 25% crumple (hoodPanel.ts, mirrored in the GPU shader), creases along
+ * the hood normal, open target capped at 0.70 rad.
+ *
+ * Geometry assertion on the hood centreline (rest profile from the iy=1
+ * nodes, cage displacement interpolated between them, displacement via
+ * the same helper the CPU mirror uses; GPU carries the same formula).
+ */
+function hoodCentreline(speed: number) {
+  const sim = new SoftBodyCarPhysics();
+  sim.launchCrash(speed, 1.0, 'full');
+  let maxAngle = 0;
+  for (let f = 0; f < 180; f++) {
+    sim.step(1 / 60);
+    maxAngle = Math.max(maxAngle, sim.hingedPanels.hood.angleRad);
+  }
+  const p = sim.livePose;
+  const theta = sim.hingedPanels.hood.angleRad;
+  const nodes = [0, 1, 2, 3, 4].map((iz) => sim.getNode(1, iz, 2));
+  const interp = (z: number) => {
+    for (let i = 0; i < 4; i++) {
+      if (z <= nodes[i].rz && z >= nodes[i + 1].rz) {
+        const t = (nodes[i].rz - z) / (nodes[i].rz - nodes[i + 1].rz);
+        const L = (a: number, b: number) => a * (1 - t) + b * t;
+        return {
+          y: L(nodes[i].ry, nodes[i + 1].ry),
+          dx: L(nodes[i].x - nodes[i].rx, nodes[i + 1].x - nodes[i + 1].rx),
+          dy: L(nodes[i].y - nodes[i].ry, nodes[i + 1].y - nodes[i + 1].ry),
+          dz: L(nodes[i].z - nodes[i].rz, nodes[i + 1].z - nodes[i + 1].rz),
+        };
+      }
+    }
+    const n = nodes[0];
+    return { y: n.ry, dx: n.x - n.rx, dy: n.y - n.ry, dz: n.z - n.rz };
+  };
+  const pose = {
+    ox: p.x, oy: p.y, oz: p.z,
+    rx: p.rx, ry: p.ry, rz: p.rz,
+    ux: p.ux, uy: p.uy, uz: p.uz,
+    fx: p.fx, fy: p.fy, fz: p.fz,
+  };
+  const out = new Float64Array(3);
+  const pts: number[][] = [];
+  const cagePts: number[][] = [];
+  for (let z = 0.72; z <= 2.321; z += 0.16) {
+    const c = interp(z);
+    hoodOpenDisplacement(0, c.y, z, c.dx, c.dy, c.dz, pose, theta, out);
+    pts.push([out[0], c.y + out[1], z + out[2]]);
+    cagePts.push([c.dx, c.y + c.dy, z + c.dz]);
+  }
+  const chord = (q: number[][]) =>
+    Math.hypot(
+      q[q.length - 1][0] - q[0][0],
+      q[q.length - 1][1] - q[0][1],
+      q[q.length - 1][2] - q[0][2]
+    );
+  // Crown: max deviation of the profile from its chord line.
+  const dev = (q: number[][]) => {
+    const a = q[0];
+    const b = q[q.length - 1];
+    const ab = b.map((v, i) => v - a[i]);
+    const len = Math.hypot(ab[0], ab[1], ab[2]);
+    return Math.max(
+      ...q.map((pt) => {
+        const aq = pt.map((v, i) => v - a[i]);
+        return (
+          Math.hypot(
+            ab[1] * aq[2] - ab[2] * aq[1],
+            ab[2] * aq[0] - ab[0] * aq[2],
+            ab[0] * aq[1] - ab[1] * aq[0]
+          ) / len
+        );
+      })
+    );
+  };
+  return { theta, maxAngle, chord: chord(pts), dev: dev(pts), cageChord: chord(cagePts) };
+}
+
+test('Hood: raised panel keeps length and crown (rigid blend, Hugo 2026-12-26)', () => {
+  // Closed hood is bit-identical: theta = 0 returns the cage displacement.
+  const closed = hoodCentreline(64);
+  assert.equal(closed.theta, 0, '64 hood closed');
+  assert.ok(
+    Math.abs(closed.chord - closed.cageChord) < 1e-9,
+    '64 folded-closed hood untouched by the blend'
+  );
+
+  for (const speed of [100, 130]) {
+    const r = hoodCentreline(speed);
+    assert.ok(r.theta >= 0.35, `full ${speed} hood raised ${(r.theta * 57.3).toFixed(0)}deg`);
+    assert.ok(
+      r.chord >= 1.15,
+      `full ${speed} raised chord ${r.chord.toFixed(2)}m keeps panel length (rest 1.63m, was ~0.7m flat sheet)`
+    );
+    assert.ok(
+      r.dev >= 0.09,
+      `full ${speed} crown deviation ${(r.dev * 100).toFixed(1)}cm (rest crown 8.6cm)`
+    );
+  }
+
+  // Open angle bounded near the 0.70 rad target, no near-vertical sheet.
+  const r160 = hoodCentreline(160);
+  assert.ok(r160.maxAngle <= 0.82, `full 160 max angle ${(r160.maxAngle * 57.3).toFixed(0)}deg bounded`);
+  assert.ok(r160.chord >= 1.0, `full 160 raised chord ${r160.chord.toFixed(2)}m`);
 });

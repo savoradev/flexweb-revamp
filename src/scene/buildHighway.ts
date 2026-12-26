@@ -273,12 +273,15 @@ export function buildHighwayMap(
              vec3 hwView = normalize(cameraPosition - vHwWorldPos);
              float fres = pow(1.0 - clamp(hwView.y, 0.0, 1.0), 2.4);
              vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.32 + fres * 0.88, 0.0, 1.0));
-             gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.60 + 0.14 * uIsNight), uRainAmount * (1.0 - hwPuddle * 0.4));
-             gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.20 - 0.54 * uIsNight), hwPuddle * (0.30 + 0.62 * fres));
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.58 + 0.14 * uIsNight), uRainAmount * (1.0 - hwPuddle * 0.4));
+             // DRFT wet mirror: stronger puddle sky + grazing sheen on
+             // the damp asphalt between puddles (no SSR, same shader).
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.32 - 0.48 * uIsNight), hwPuddle * (0.38 + 0.62 * fres));
+             gl_FragColor.rgb += skyRefl * fres * uRainAmount * (1.0 - hwPuddle) * 0.14;
            }`
         );
     };
-    mat.customProgramCacheKey = () => 'highway-rain-puddles-snow-v3';
+    mat.customProgramCacheKey = () => 'highway-rain-puddles-snow-v4';
   };
 
   // 3. Shared Highway Materials & Reusable Geometries

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BMW_DIMS } from './carConfig';
 import { applyAutomotiveGlassFresnel, CarMaterials, TIRE_SNOW_UNIFORM } from './materials';
 import {
@@ -101,6 +102,21 @@ export interface CarCameraAnchors {
   bodyLength: number;
 }
 
+export interface WiperRig {
+  /** Tilt groups at the cowl pivots (children of the cabin anchor). */
+  pivots: THREE.Group[];
+  /** Sweep groups; rotation.z is driven by setAngle. */
+  sweeps: THREE.Group[];
+  /** 0 = parked along the cowl, 1 = full sweep. */
+  setAngle: (angle01: number) => void;
+  /** Pivot |x| in car-local metres (shader clearing sector). */
+  pivotX: number;
+  /** Measured windshield bbox, car-local metres (null if not found). */
+  bounds: {
+    minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number;
+  } | null;
+}
+
 export interface AdaptedCarRig {
   cameraAnchors: CarCameraAnchors;
   root: THREE.Group;
@@ -112,6 +128,7 @@ export interface AdaptedCarRig {
   leftDoorPivots: THREE.Group[];
   rightDoorPivots: THREE.Group[];
   steeringWheel: THREE.Object3D | null;
+  wipers: WiperRig;
   airbags: AirbagRig;
   hazardLights: HazardLightRig;
   dashboard: LiveDashboardCluster;
@@ -619,7 +636,7 @@ function applyPlanarWindshieldUVs(mesh: THREE.Mesh): void {
  * Projects clean driver-facing [0..1] UVs onto a baked car-space dashboard display mesh
  * (+X is driver-left => u=0, -X is driver-right => u=1, +Y is screen-top => v=1).
  */
-function applyDriverFacingDashboardUVs(mesh: THREE.Mesh): void {
+function applyDriverFacingDashboardUVs(mesh: THREE.Mesh, curvedScreen = false): void {
   const pos = mesh.geometry.getAttribute('position');
   if (!pos) return;
   mesh.geometry.computeBoundingBox();
@@ -627,10 +644,56 @@ function applyDriverFacingDashboardUVs(mesh: THREE.Mesh): void {
   if (!bb) return;
   const dx = Math.max(1e-4, bb.max.x - bb.min.x);
   const dy = Math.max(1e-4, bb.max.y - bb.min.y);
+  // Curved/raked screens (G82/X7 combined dash): v from y alone
+  // compresses the texture where the surface runs mostly in z.
+  // Project (y,z) onto its principal axis (PCA) so v follows surface
+  // arc length instead; flat synthetic planes keep the plain y-v.
+  let axisY = 1;
+  let axisZ = 0;
+  let projMin = bb.min.y;
+  let projSpan = dy;
+  if (curvedScreen && pos.count > 2) {
+    let my = 0;
+    let mz = 0;
+    for (let i = 0; i < pos.count; i++) {
+      my += pos.getY(i);
+      mz += pos.getZ(i);
+    }
+    my /= pos.count;
+    mz /= pos.count;
+    let syy = 0;
+    let szz = 0;
+    let syz = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const ey = pos.getY(i) - my;
+      const ez = pos.getZ(i) - mz;
+      syy += ey * ey;
+      szz += ez * ez;
+      syz += ey * ez;
+    }
+    // Principal eigenvector of the 2x2 covariance (closed form).
+    const theta = 0.5 * Math.atan2(2 * syz, syy - szz);
+    axisY = Math.cos(theta);
+    axisZ = Math.sin(theta);
+    if (axisY < 0) {
+      axisY = -axisY;
+      axisZ = -axisZ;
+    }
+    projMin = Infinity;
+    let projMax = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const p = pos.getY(i) * axisY + pos.getZ(i) * axisZ;
+      if (p < projMin) projMin = p;
+      if (p > projMax) projMax = p;
+    }
+    projSpan = Math.max(1e-4, projMax - projMin);
+  }
   const uvs = new Float32Array(pos.count * 2);
   for (let i = 0; i < pos.count; i++) {
     const u = (bb.max.x - pos.getX(i)) / dx;
-    const v = (pos.getY(i) - bb.min.y) / dy;
+    const v = curvedScreen
+      ? (pos.getY(i) * axisY + pos.getZ(i) * axisZ - projMin) / projSpan
+      : (pos.getY(i) - bb.min.y) / dy;
     uvs[i * 2] = Math.max(0, Math.min(1, u));
     uvs[i * 2 + 1] = Math.max(0, Math.min(1, v));
   }
@@ -1601,6 +1664,7 @@ export async function loadAdaptedGltfBMW(
   let steeringWheel: THREE.Object3D | null = null;
   let measuredSteerPos: THREE.Vector3 | undefined;
   let measuredDashPos: THREE.Vector3 | undefined;
+  const windshieldBox = new THREE.Box3();
 
   const addBakedDeformablePart = (
     partObj: THREE.Object3D,
@@ -1634,7 +1698,9 @@ export async function loadAdaptedGltfBMW(
       geom.computeBoundingSphere();
 
       if (dashboardMeshes.has(m)) {
-        applyDriverFacingDashboardUVs(m);
+        // G82/X7 dashboard meshes are the curved combined screens;
+        // the F82 etkc centre screen keeps the flat y-v mapping.
+        applyDriverFacingDashboardUVs(m, variant !== 'f82');
       }
 
       m.position.set(0, 0, 0);
@@ -1673,6 +1739,9 @@ export async function loadAdaptedGltfBMW(
 
     if (/^(M4_2024_dash|inmx7m60i_dash|ARm4_interior)$/i.test(name) && !tmpBox.isEmpty()) {
       measuredDashPos = partCenter.clone();
+    }
+    if (panel === 'windshield' && !tmpBox.isEmpty()) {
+      windshieldBox.union(tmpBox);
     }
 
     const castsExteriorShadow =
@@ -2244,6 +2313,90 @@ export async function loadAdaptedGltfBMW(
     deformableMeshes.push({ mesh: screenMesh, panel: 'interior' });
   }
 
+
+  // Procedural windshield wipers (no wiper meshes in any GLTF model):
+  // two opposed pivots at the cowl under cabinGroup (like the steering
+  // pivot, so the rigid anchor carries pose/crash), sweep plane tilted
+  // to the measured glass rake, arm+blade merged into 1 geometry each
+  // (2 draw calls/car), NOT in deformableMeshes (no GPU skinning).
+  const wipers: WiperRig = (() => {
+    const hasGlass = !windshieldBox.isEmpty();
+    const bounds = hasGlass
+      ? {
+          minX: windshieldBox.min.x, maxX: windshieldBox.max.x,
+          minY: windshieldBox.min.y, maxY: windshieldBox.max.y,
+          minZ: windshieldBox.min.z, maxZ: windshieldBox.max.z,
+        }
+      : null;
+    // Fallback glass ~1.35x0.65 m raked ~28 deg if a model hides it.
+    const minX = bounds?.minX ?? -0.67;
+    const maxX = bounds?.maxX ?? 0.67;
+    const cowlY = (bounds?.minY ?? 0.92) + 0.02;
+    const topY = bounds?.maxY ?? 1.42;
+    const cowlZ = (bounds?.maxZ ?? 0.78) - 0.03;
+    const rakeDz = Math.max(0.05, (bounds?.maxZ ?? 0.78) - (bounds?.minZ ?? 0.42));
+    const rakeDy = Math.max(0.1, topY - (bounds?.minY ?? 0.92));
+    const rake = Math.atan2(rakeDz, rakeDy);
+    const pivotX = Math.min(0.35, (maxX - minX) * 0.26);
+    const wiperMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#14161a'),
+      roughness: 0.62,
+      metalness: 0.35,
+      envMapIntensity: 0.5,
+    });
+    ownedMaterials.push(wiperMat);
+    const pivots: THREE.Group[] = [];
+    const sweeps: THREE.Group[] = [];
+    // Blade 0.60 m along the arm axis, inner end near the pivot so the
+    // parked blade lies along the cowl without overhanging the glass.
+    const bladeLen = variant === 'x7' ? 0.65 : 0.6;
+    for (const side of [1, -1] as const) {
+      const tilt = new THREE.Group();
+      tilt.name = side > 0 ? 'GLTF_Wiper_Pivot_L' : 'GLTF_Wiper_Pivot_R';
+      // Offset off the glass along its normal; passenger blade rides
+      // 2 cm proud so the opposed blades pass without clipping.
+      const proud = side > 0 ? 0.028 : 0.048;
+      tilt.position.set(
+        side * pivotX,
+        cowlY - 0.65 + Math.sin(rake) * proud,
+        cowlZ + Math.cos(rake) * proud
+      );
+      tilt.rotation.x = -rake;
+      const sweep = new THREE.Group();
+      tilt.add(sweep);
+      const armGeo = new THREE.BoxGeometry(0.016, 0.38, 0.007);
+      armGeo.translate(0, 0.2, 0.004);
+      const bridgeGeo = new THREE.BoxGeometry(0.026, 0.3, 0.01);
+      bridgeGeo.translate(0, 0.36, 0.01);
+      const bladeGeo = new THREE.BoxGeometry(0.02, bladeLen, 0.013);
+      bladeGeo.translate(0, 0.05 + bladeLen / 2, 0.016);
+      const hubGeo = new THREE.CylinderGeometry(0.026, 0.03, 0.03, 12);
+      hubGeo.rotateX(Math.PI / 2);
+      const geo = mergeGeometries([armGeo, bridgeGeo, bladeGeo, hubGeo]) ?? bladeGeo;
+      ownedGeometries.push(geo);
+      const mesh = new THREE.Mesh(geo, wiperMat);
+      mesh.name = side > 0 ? 'GLTF_Wiper_L' : 'GLTF_Wiper_R';
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.frustumCulled = false;
+      sweep.add(mesh);
+      cabinGroup.add(tilt);
+      pivots.push(tilt);
+      sweeps.push(sweep);
+    }
+    const parkRad = THREE.MathUtils.degToRad(82);
+    const topRad = THREE.MathUtils.degToRad(-12);
+    const setAngle = (angle01: number) => {
+      const a = Math.max(0, Math.min(1, angle01));
+      // Driver (+X) parks pointing across the cowl (-X) and sweeps up
+      // over the driver side; passenger mirrors it (opposed tandem).
+      sweeps[0].rotation.z = parkRad + (topRad - parkRad) * a;
+      sweeps[1].rotation.z = -(parkRad + (topRad - parkRad) * a);
+    };
+    setAngle(0);
+    return { pivots, sweeps, setAngle, pivotX, bounds };
+  })();
+
   // Attach accurately aligned SRS Airbags & 4-corner Hazard Lights inside the rigid cabin/headlight anchors
   const airbags = buildAirbagRig(
     cabinGroup,
@@ -2332,6 +2485,7 @@ export async function loadAdaptedGltfBMW(
     leftDoorPivots: leftRearDoorPivot ? [leftDoorPivot, leftRearDoorPivot] : [leftDoorPivot],
     rightDoorPivots: rightRearDoorPivot ? [rightDoorPivot, rightRearDoorPivot] : [rightDoorPivot],
     steeringWheel,
+    wipers,
     airbags,
     hazardLights,
     dashboard,

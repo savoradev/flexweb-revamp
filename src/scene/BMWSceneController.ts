@@ -50,6 +50,12 @@ import {
   stepAccumulation,
 } from './snowSystem';
 import {
+  nextWiperMode,
+  wiperAngle01,
+  wiperDrive,
+  type WiperMode,
+} from './wiperSystem';
+import {
   ATMOSPHERE_TRANSITION_SEC,
   AtmosphereBlender,
 } from './atmosphereTransition';
@@ -64,6 +70,12 @@ import {
   computeOnboardSpeedFov,
   computeRealTimeFrameDt,
 } from './speedSense';
+import {
+  chaseDriftCamera,
+  gradeDriftAmount,
+  photoGradeAmount,
+  speedBlurAmount,
+} from './driftRealism';
 import {
   BreakGroupEvent,
   CrashTelemetry,
@@ -114,7 +126,7 @@ import {
   RigidAnchorSystem,
 } from './meshDeformer';
 import { AdaptedCarRig, loadAdaptedGltfBMW } from './loadGltfCar';
-import { computeArchSafeWheelPose } from './wheelFitment';
+import { computeArchSafeWheelPose, computeVisualWheelY } from './wheelFitment';
 import {
   applyGroundCoulombFriction,
   CarHullObb,
@@ -325,6 +337,9 @@ export class BMWSceneController {
   private headlightSpriteR: THREE.Sprite;
   private taillightSpriteL: THREE.Sprite;
   private taillightSpriteR: THREE.Sprite;
+  // DRFT wet-road light streaks: 2 additive ground planes (head/tail)
+  private headlightStreak: THREE.Mesh;
+  private taillightStreak: THREE.Mesh;
   private vehicleLightTextures: THREE.Texture[] = [];
   private vehicleLightMaterials: THREE.Material[] = [];
 
@@ -341,6 +356,11 @@ export class BMWSceneController {
   private autoSlowMoElapsed = 0;
   private chaseDirX = 0;
   private chaseDirZ = 1;
+  // drft_realism chase framing (smoothed): banking/offset/FOV kick.
+  private driftCamBankDeg = 0;
+  private driftCamOffsetM = 0;
+  private driftCamFovKick = 0;
+  private driftGradeAmount = 0;
   private prevFollowX = 0;
   private prevFollowY = 0.65;
   private prevFollowZ = 0;
@@ -431,6 +451,7 @@ export class BMWSceneController {
   private atmoGradeStrength = 1.0;
   private atmoRainDensity = 0;
   private atmoWetAmount = 0;
+  private atmoPhotoAmount = 0.5;
   private atmoSnowDensity = 0;
   // Snow accumulation (slower than the 5 s sky transition): ground
   // cover ~22 s to full / ~28 s melt, car cover ~14 s / ~20 s, slush
@@ -487,6 +508,13 @@ export class BMWSceneController {
   private liveUserOrbitedSnapshot = false;
   public onReplayStateChange?: (active: boolean, availableSec: number) => void;
   private rainElapsedSec = 0;
+  // Windshield wipers: auto in rain/snow, Y cycles auto->on->off.
+  private wiperMode: WiperMode = 'auto';
+  private wiperPhase = 0;
+  private wiperAngle = 0;
+  private wiperPrevAngle = 0;
+  private wiperPrevTimer = 0;
+  private wiperClearAmount = 0;
 
   constructor(
     container: HTMLElement,
@@ -623,6 +651,8 @@ export class BMWSceneController {
     this.gradePipeline.setPixelRatio(this.currentPixelRatio);
     this.gradePipeline.setBloomEnabled(!this.isSoftwareGl);
     this.gradePipeline.setStrength(initialState.studio === 'daylight' ? 1.0 : 0.55);
+    this.atmoPhotoAmount = photoGradeAmount(initialState.studio, 'clear');
+    this.gradePipeline.setPhoto(this.atmoPhotoAmount);
 
     // Build textures, PBR materials (primary + 2nd BMW opponent), 100m Grid Map & Euro NCAP/IIHS Barriers
     this.textures = createProceduralTextures(this.maxAniso);
@@ -785,6 +815,10 @@ export class BMWSceneController {
     regAtmo(() => this.atmoWetAmount, (v) => {
       this.atmoWetAmount = v;
     });
+    regAtmo(() => this.atmoPhotoAmount, (v) => {
+      this.atmoPhotoAmount = v;
+      this.gradePipeline?.setPhoto(v);
+    });
     regAtmo(() => this.atmoSnowDensity, (v) => {
       this.atmoSnowDensity = v;
       this.snowSystem.setDensity(v);
@@ -928,6 +962,32 @@ export class BMWSceneController {
     this.headlightSpriteR = makeCoronaSprite(hlCoronaTex);
     this.taillightSpriteL = makeCoronaSprite(tlCoronaTex);
     this.taillightSpriteR = makeCoronaSprite(tlCoronaTex);
+    // DRFT wet mirror light streaks: elongated additive reflections of
+    // the car's own lights on wet asphalt (rain/night), 2 draw calls,
+    // no SSR. Children of the light group so they follow pose/yaw;
+    // opacity driven by animated wet amount x night boost.
+    const makeStreak = (tex: THREE.Texture, color: number): THREE.Mesh => {
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
+        color,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+      });
+      this.vehicleLightMaterials.push(mat);
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 5.2), mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.renderOrder = 3;
+      mesh.visible = false;
+      this.vehicleLightGroup.add(mesh);
+      return mesh;
+    };
+    this.headlightStreak = makeStreak(hlCoronaTex, 0xffe6c4);
+    this.headlightStreak.position.set(0, -0.60, 4.6);
+    this.taillightStreak = makeStreak(tlCoronaTex, 0xff2a30);
+    this.taillightStreak.position.set(0, -0.60, -4.3);
     this.scene.add(this.vehicleLightGroup);
 
     // Apply initial showroom configuration
@@ -1962,7 +2022,12 @@ export class BMWSceneController {
       }
       this.emitTelemetry(true);
     }
-    this.lastTickMs = performance.now();
+    // Only the idle->driving wake resets the frame clock. The drft_realism
+    // input ramp calls this every animation frame while driving; resetting
+    // lastTickMs there would shrink the next frame dt and slow-mo the sim.
+    if (wasIdle) {
+      this.lastTickMs = performance.now();
+    }
     this.requestRender();
   }
 
@@ -2137,6 +2202,8 @@ export class BMWSceneController {
     this.replayCamUserControlled = false;
     this.replayCamHasPrev = false;
     this.replayActive = true;
+    this.resetDriftCameraBank(); // replay camera never inherits drift banking
+    this.crashEffects.hideTireSmokeForReplay();
     this.replayTimeSec = this.replayBuffer.replayStartTimeSec(6);
     this.replayEndTimeSec = this.replayBuffer.endTimeSec();
     this.onReplayStateChange?.(true, this.replayAvailableSec());
@@ -3615,6 +3682,18 @@ export class BMWSceneController {
         shake.x += Math.sin(nowS * freq) * wobAmp;
         shake.y += Math.cos(nowS * freq * 1.9) * wobAmp * 0.65;
       }
+      // drft_realism: faint tire-scrub shake while sliding (chase only).
+      if (this.physics.phase === 'driving' && this.state.camera === 'chase') {
+        const scrub = chaseDriftCamera(
+          this.physics.driveDriftAngleDeg,
+          this.physics.driveTireSlip,
+          speedKmh
+        ).scrubShakeM;
+        if (scrub > 0.0005) {
+          shake.x += Math.sin(nowS * 47.0) * scrub;
+          shake.y += Math.cos(nowS * 61.0) * scrub * 0.7;
+        }
+      }
       if (shake.x !== 0 || shake.y !== 0 || shake.z !== 0) {
         this.lastShakeOffset.set(shake.x, shake.y, shake.z);
         this.camera.position.add(this.lastShakeOffset);
@@ -3668,6 +3747,7 @@ export class BMWSceneController {
   }
 
   private updateOnboardCamera(mode: 'cockpit' | 'hood', lerpAlpha: number): void {
+    this.resetDriftCameraBank();
     const p = this.physics.livePose;
     // Per-model measured anchors (tall SUV != coupe offsets), car-local
     // meters converted to offsets from the cabin center (y ~0.65).
@@ -3745,6 +3825,15 @@ export class BMWSceneController {
     this.controls.update();
   }
 
+  /** drft_realism banking lives only in driving chase; everywhere else
+   *  (lab NCAP cams, replay, onboard, presets) the horizon is level. */
+  private resetDriftCameraBank(): void {
+    this.driftCamBankDeg = 0;
+    this.driftCamOffsetM = 0;
+    this.driftCamFovKick = 0;
+    this.camera.up.set(0, 1, 0);
+  }
+
   private updateCrashChaseCamera(lerpAlpha: number): void {
     const cz = this.physics.cabinCenterZ;
     const cx = this.physics.cabinCenterX;
@@ -3772,13 +3861,30 @@ export class BMWSceneController {
           : Math.abs(this.physics.carForwardSpeedMs);
       const speedKmh = vMag * 3.6;
 
-      // Blend car heading with actual velocity direction when moving forward -> frames drifts dynamically like BeamNG!
+      // drft_realism: banking / lateral offset / FOV+distance kick /
+      // look-at velocity blend, driving chase only (never lab/replay).
+      const driftCam =
+        this.physics.phase === 'driving' && !this.replayActive
+          ? chaseDriftCamera(
+              this.physics.driveDriftAngleDeg,
+              this.physics.driveTireSlip,
+              speedKmh
+            )
+          : { bankingDeg: 0, lateralOffsetM: 0, fovKickDeg: 0, distKickM: 0, lookVelBlend: 0, scrubShakeM: 0 };
+
+      // Blend car heading with actual velocity direction: DRFT chase
+      // follows the trajectory, car sideways in frame. In a slide the
+      // velocity weight rises to ~0.8 (was 0.52 cap).
       let targetDirX = hx;
       let targetDirZ = hz;
       if (vMag > 3.5 && this.physics.carForwardSpeedMs > 1.5) {
         const vxUnit = this.physics.driveVx / vMag;
         const vzUnit = this.physics.driveVz / vMag;
-        const velWeight = THREE.MathUtils.clamp((vMag - 3.5) / 14, 0, 0.52);
+        const velWeight = THREE.MathUtils.clamp(
+          (vMag - 3.5) / 14 + driftCam.lookVelBlend * 0.45,
+          0,
+          0.8
+        );
         targetDirX = hx * (1 - velWeight) + vxUnit * velWeight;
         targetDirZ = hz * (1 - velWeight) + vzUnit * velWeight;
         const dLen = Math.hypot(targetDirX, targetDirZ) || 1;
@@ -3799,21 +3905,40 @@ export class BMWSceneController {
         this.physics.phase === 'driving'
       );
 
+      const driftSmooth = lerpAlpha >= 0.99 ? 1 : Math.min(1, lerpAlpha * 0.85);
+      this.driftCamBankDeg += (driftCam.bankingDeg - this.driftCamBankDeg) * driftSmooth;
+      this.driftCamOffsetM += (driftCam.lateralOffsetM - this.driftCamOffsetM) * driftSmooth;
+      this.driftCamFovKick += (driftCam.fovKickDeg - this.driftCamFovKick) * driftSmooth;
+
       // Frame taller/longer vehicles (V8 SUV) from their measured size:
       // coupe rig would sit below the SUV roofline at speed.
       const anchors = this.activeEntry?.rig.cameraAnchors;
       const extraH = Math.max(0, (anchors?.bodyHeight ?? 1.393) - 1.393);
       const extraL = Math.max(0, (anchors?.bodyLength ?? 4.794) - 4.794);
-      const distBack = rig.distBack + extraL * 0.85;
+      const distBack = rig.distBack + extraL * 0.85 + driftCam.distKickM;
+      // Lateral offset toward the velocity side (left vector of chase dir).
+      const latX = cdz * this.driftCamOffsetM;
+      const latZ = -cdx * this.driftCamOffsetM;
       _targetCamPos.set(
-        cx - cdx * distBack,
+        cx - cdx * distBack + latX,
         Math.max(cy + 0.72 + extraH * 0.9, cy + rig.camH - 0.65 + extraH * 0.9),
-        cz - cdz * distBack
+        cz - cdz * distBack + latZ
       );
+      // Look-at blends from heading toward velocity direction in a slide.
+      let lookDirX = hx;
+      let lookDirZ = hz;
+      if (driftCam.lookVelBlend > 0.01 && vMag > 3.5) {
+        const w = driftCam.lookVelBlend;
+        lookDirX = hx * (1 - w) + (this.physics.driveVx / vMag) * w;
+        lookDirZ = hz * (1 - w) + (this.physics.driveVz / vMag) * w;
+        const lLen = Math.hypot(lookDirX, lookDirZ) || 1;
+        lookDirX /= lLen;
+        lookDirZ /= lLen;
+      }
       _targetLookAt.set(
-        cx + hx * rig.lookAheadZ,
+        cx + lookDirX * rig.lookAheadZ,
         Math.max(cy - 0.25, cy + rig.lookAtYOffset + extraH * 0.4),
-        cz + hz * rig.lookAheadZ
+        cz + lookDirZ * rig.lookAheadZ
       );
 
       if (lerpAlpha >= 0.99) {
@@ -3823,12 +3948,35 @@ export class BMWSceneController {
         this.camera.position.lerp(_targetCamPos, lerpAlpha);
         this.controls.target.lerp(_targetLookAt, lerpAlpha);
       }
-      const desiredFov = this.computeResponsiveFov(rig.fov, this.camera.aspect);
+      const desiredFov = this.computeResponsiveFov(
+        rig.fov + this.driftCamFovKick,
+        this.camera.aspect
+      );
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, desiredFov, lerpAlpha);
       this.camera.updateProjectionMatrix();
+      // Banking: tilt camera up around the view axis (OrbitControls
+      // honours object.up). Smoothed state decays to level off-drift.
+      if (Math.abs(this.driftCamBankDeg) > 0.01) {
+        const bankRad = THREE.MathUtils.degToRad(this.driftCamBankDeg);
+        const viewX = _targetLookAt.x - this.camera.position.x;
+        const viewZ = _targetLookAt.z - this.camera.position.z;
+        const viewLen = Math.hypot(viewX, viewZ) || 1;
+        const rightX = -viewZ / viewLen;
+        const rightZ = viewX / viewLen;
+        this.camera.up.set(
+          rightX * Math.sin(bankRad),
+          Math.cos(bankRad),
+          rightZ * Math.sin(bankRad)
+        );
+      } else {
+        this.camera.up.set(0, 1, 0);
+      }
       this.controls.update();
       return;
     }
+
+    // Lab / NCAP / obstacle cameras: horizon always level.
+    this.resetDriftCameraBank();
 
     const isBeamObstacle =
       type === 'ramp' ||
@@ -4005,16 +4153,28 @@ export class BMWSceneController {
         suspensionCollapsed: hub.suspensionHealth === 'collapsed',
       });
 
+      // Ground-aware hub floor: while driving, wheelGroundY is the
+      // contact-patch effective ground, and the tire may never sink
+      // below it (minus 1 cm squash) even when the arch cap would
+      // hold it inside a suspension-lane element. The bump-stop
+      // projection lifts the body so the two agree; this covers the
+      // transient. Post-crash the arch cap alone governs, as before.
+      const drivingGroundY = phys.phase === 'driving' ? phys.wheelGroundY[cornerIdx] : 0;
       const minY = isUpright
-        ? hub.suspensionHealth === 'collapsed'
-          ? w.radius * 0.66
-          : w.radius * 0.88
+        ? drivingGroundY +
+          (hub.suspensionHealth === 'collapsed' ? w.radius * 0.66 : w.radius * 0.88)
         : 0.16;
       const maxArchSafeY = isUpright
         ? w.baseY + sprungArchDeltaY + archPose.clampedBumpM
         : hub.worldY;
-      const clampedHubY = isUpright ? Math.min(hub.worldY, maxArchSafeY) : hub.worldY;
-      const wheelY = Math.max(minY, clampedHubY);
+      const wheelY = computeVisualWheelY({
+        hubY: hub.worldY,
+        archCapY: isUpright ? maxArchSafeY : hub.worldY,
+        groundY: drivingGroundY,
+        radius: w.radius,
+        minY,
+        applyGroundFloor: isUpright && phys.phase === 'driving',
+      });
 
       const worldX =
         hub.worldX +
@@ -4197,18 +4357,34 @@ export class BMWSceneController {
     // so head/tail halos scale with the animated night boost (faint by
     // day, saturated red + warm white at night). 4 sprites, zero passes;
     // real bloom (half-res, threshold 1.35) stays as-is.
-    const hlHalo = anyHeadlightOn && this.activeEntry ? 0.03 + nightBoost * 0.17 : 0;
+    // Rain/night bokeh: wet lens + droplets fatten the coronas.
+    const bokeh = this.atmoWetAmount * Math.min(1, nightBoost);
+    const hlHalo = anyHeadlightOn && this.activeEntry ? 0.03 + nightBoost * 0.17 + bokeh * 0.10 : 0;
     const tlHalo =
-      tailIntensity > 0.2 && this.activeEntry ? (0.02 + tailNight * 0.15) * (isBrakingNow ? 1.5 : 1) : 0;
+      tailIntensity > 0.2 && this.activeEntry
+        ? (0.02 + tailNight * 0.15 + bokeh * 0.08) * (isBrakingNow ? 1.5 : 1)
+        : 0;
     const setHalo = (sp: THREE.Sprite, opacity: number, scale: number) => {
       sp.visible = opacity > 0.01;
       (sp.material as THREE.SpriteMaterial).opacity = Math.min(0.55, opacity);
       sp.scale.set(scale, scale, 1);
     };
-    setHalo(this.headlightSpriteL, hlHalo * healthL, 0.42);
-    setHalo(this.headlightSpriteR, hlHalo * healthR, 0.42);
-    setHalo(this.taillightSpriteL, tlHalo, isBrakingNow ? 0.68 : 0.52);
-    setHalo(this.taillightSpriteR, tlHalo, isBrakingNow ? 0.68 : 0.52);
+    const bokehScale = 1 + bokeh * 0.85;
+    setHalo(this.headlightSpriteL, hlHalo * healthL, 0.42 * bokehScale);
+    setHalo(this.headlightSpriteR, hlHalo * healthR, 0.42 * bokehScale);
+    setHalo(this.taillightSpriteL, tlHalo, (isBrakingNow ? 0.68 : 0.52) * bokehScale);
+    setHalo(this.taillightSpriteR, tlHalo, (isBrakingNow ? 0.68 : 0.52) * bokehScale);
+    // Wet-road light streaks (additive ground planes, wet x night).
+    const streakBase = this.atmoWetAmount * Math.min(1, nightBoost + 0.25);
+    const setStreak = (mesh: THREE.Mesh, opacity: number) => {
+      mesh.visible = opacity > 0.01 && !!this.activeEntry;
+      (mesh.material as THREE.MeshBasicMaterial).opacity = Math.min(0.42, opacity);
+    };
+    setStreak(this.headlightStreak, anyHeadlightOn ? streakBase * 0.30 : 0);
+    setStreak(
+      this.taillightStreak,
+      tailIntensity > 0.2 ? streakBase * (isBrakingNow ? 0.40 : 0.26) : 0
+    );
 
     if (!anyHeadlightOn && tailIntensity <= 0.2) return;
 
@@ -4413,6 +4589,9 @@ export class BMWSceneController {
     // composer entirely, medium + software GL keep the cheap grade pass
     // only, auto/high/ultra get bloom + grade.
     this.postEnabled = q !== 'low';
+    // drft_realism tire-smoke budget: off on low/software GL, halved on medium.
+    this.crashEffects.driftFxQualityScale =
+      q === 'low' || this.isSoftwareGl ? 0 : q === 'medium' ? 0.55 : 1;
     if (this.gradePipeline) {
       this.gradePipeline.setBloomEnabled(
         !this.isSoftwareGl && q !== 'low' && q !== 'medium'
@@ -4481,6 +4660,30 @@ export class BMWSceneController {
       }
     }
     if (this.postEnabled && this.gradePipeline) {
+      // drft_realism uDrift: smoothed slide amount for vignette/saturation.
+      const driftTarget =
+        this.physics.phase === 'driving' && !this.replayActive
+          ? gradeDriftAmount(this.physics.driveDriftAngleDeg, this.physics.driveTireSlip)
+          : 0;
+      this.driftGradeAmount += (driftTarget - this.driftGradeAmount) * 0.08;
+      this.gradePipeline.setDrift(this.driftGradeAmount);
+      // Peripheral speed blur: chase/hood only, never cockpit/replay.
+      const blurQuality =
+        this.isSoftwareGl || this.graphicsQuality === 'low'
+          ? 0
+          : this.graphicsQuality === 'medium'
+            ? 0.45
+            : 1;
+      const blurSpeedKmh =
+        this.physics.phase === 'driving'
+          ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
+          : 0;
+      this.gradePipeline.setSpeedBlur(
+        !this.replayActive &&
+          (this.state.camera === 'chase' || this.state.camera === 'hood')
+          ? speedBlurAmount(blurSpeedKmh, this.driftGradeAmount, blurQuality)
+          : 0
+      );
       this.gradePipeline.render(performance.now() / 1000);
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -4532,6 +4735,8 @@ export class BMWSceneController {
     this.atmoSnowDensity = isSnow ? 1 : 0;
     this.snowSystem.setDensity(this.atmoSnowDensity);
     this.atmoWetAmount = isRain ? 1 : 0;
+    this.atmoPhotoAmount = photoGradeAmount(studio, weather);
+    this.gradePipeline?.setPhoto(this.atmoPhotoAmount);
     // Snow day: headlights/tail lights on for visibility in the white.
     this.atmoHeadlightBoost =
       studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : isSnow ? 0.75 : 0.45;
@@ -4549,6 +4754,11 @@ export class BMWSceneController {
         Math.abs(fv.physics.carForwardSpeedMs)
       );
       fv.gpuSkin.setSnowState(this.snowCarAmount, this.snowDirtAmount);
+      const rig = fv.activeEntry?.rig;
+      fv.gpuSkin.setWiperState(
+        this.wiperAngle, this.wiperPrevAngle, this.wiperClearAmount,
+        rig?.wipers.bounds ?? null, rig?.wipers.pivotX ?? 0.35
+      );
       fv.materials.setSnowAmount(this.snowCarAmount, this.snowDirtAmount);
     }
     this.opponentGpuSkin.setRainState(
@@ -4557,7 +4767,72 @@ export class BMWSceneController {
       Math.abs(this.opponentPhysics.carForwardSpeedMs)
     );
     this.opponentGpuSkin.setSnowState(this.snowCarAmount, this.snowDirtAmount);
+    const oppRig = this.opponentEntry?.rig;
+    this.opponentGpuSkin.setWiperState(
+      this.wiperAngle, this.wiperPrevAngle, this.wiperClearAmount,
+      oppRig?.wipers.bounds ?? null, oppRig?.wipers.pivotX ?? 0.35
+    );
     this.opponentMaterials.setSnowAmount(this.snowCarAmount, this.snowDirtAmount);
+  }
+
+  /** Y key: cycle wipers auto -> on -> off. Returns the new mode. */
+  public toggleWipers(): WiperMode {
+    this.wiperMode = nextWiperMode(this.wiperMode);
+    this.requestRender();
+    return this.wiperMode;
+  }
+
+  public get wipersMode(): WiperMode {
+    return this.wiperMode;
+  }
+
+  /**
+   * Wiper phase integrator beside the rain/snow step. Frequency and
+   * dwell follow rain density (intermittent low, ~0.9 Hz full), snow
+   * sweeps slower/shorter; clear weather parks the blades. A broken
+   * or damaged windshield (>0.08) jams the wipers where they are.
+   * Returns true while animating (keeps the render loop alive).
+   */
+  private stepWipers(dt: number): boolean {
+    const drive = wiperDrive(this.wiperMode, this.atmoRainDensity, this.atmoSnowDensity);
+    const broken =
+      (drive.running || this.wiperAngle > 0.001) &&
+      (this.physics.glassBroken.windshield ||
+        this.physics.getTelemetry().windshieldDamage > 0.08);
+    const wasAngle = this.wiperAngle;
+    if (broken) {
+      // Jammed: angle frozen, clearing fades as drops refill.
+      this.wiperClearAmount = Math.max(0, this.wiperClearAmount - dt / 1.5);
+    } else if (drive.running) {
+      this.wiperPhase += dt * drive.freqHz;
+      this.wiperAngle = wiperAngle01(this.wiperPhase, drive.dwell, drive.arcScale);
+      this.wiperClearAmount = Math.min(1, this.wiperClearAmount + dt / 0.6);
+    } else if (this.wiperAngle > 0.001 || this.wiperPhase % 1 > 0.001) {
+      // Park: finish the current cycle, then stop at the cowl.
+      const prevPhase = this.wiperPhase;
+      this.wiperPhase += dt * 0.9;
+      if (Math.floor(this.wiperPhase) > Math.floor(prevPhase)) {
+        this.wiperPhase = Math.ceil(prevPhase);
+        this.wiperAngle = 0;
+      } else {
+        this.wiperAngle = wiperAngle01(this.wiperPhase, 0, 1);
+      }
+      this.wiperClearAmount = Math.max(0, this.wiperClearAmount - dt / 1.5);
+    } else {
+      this.wiperClearAmount = Math.max(0, this.wiperClearAmount - dt / 1.5);
+    }
+    // Previous-angle sample ~0.35 s back for the just-swept sector.
+    this.wiperPrevTimer += dt;
+    if (this.wiperPrevTimer > 0.35) {
+      this.wiperPrevTimer = 0;
+      this.wiperPrevAngle = wasAngle;
+    }
+    if (this.wiperAngle !== wasAngle || this.wiperClearAmount > 0.001) {
+      for (const fv of this.fleet) fv.activeEntry?.rig.wipers.setAngle(this.wiperAngle);
+      this.opponentEntry?.rig.wipers.setAngle(this.wiperAngle);
+      this.applyWetCarState();
+    }
+    return drive.running || this.wiperAngle > 0.001 || this.wiperClearAmount > 0.001;
   }
 
   /**
@@ -4607,29 +4882,49 @@ export class BMWSceneController {
     }
 
     const pose = this.physics.livePose;
-    const groundY = this.physics.cabinCenterY - 0.65;
+    const groundYAt = (x: number, z: number) => this.throwableGroundY(x, z);
     if (this.weather === 'snow' || this.atmoSnowDensity > 0.001) {
       this.snowSystem.update(
         dt,
         this.physics.cabinCenterX,
-        groundY,
+        groundYAt(this.physics.cabinCenterX, this.physics.cabinCenterZ),
         this.physics.cabinCenterZ
       );
     }
-    // Rear contact patches from the live pose (rear axle -1.33 m,
-    // track half 0.80 m: close enough for spray/track emitters on
-    // every model, SUV included).
-    const rearX = this.physics.cabinCenterX - pose.fx * 1.33;
-    const rearZ = this.physics.cabinCenterZ - pose.fz * 1.33;
-    const emitters = [
-      { x: rearX + pose.rx * 0.8, y: groundY, z: rearZ + pose.rz * 0.8 },
-      { x: rearX - pose.rx * 0.8, y: groundY, z: rearZ - pose.rz * 0.8 },
-    ];
+    // Four contact patches from the physics hubs (travel direction,
+    // terrain/lane ground height per wheel), gated on hub height so
+    // airborne/detached wheels lay no track and throw no spray.
+    const fwdLen = Math.hypot(pose.fx, pose.fz) || 1;
+    const dirX = pose.fx / fwdLen;
+    const dirZ = pose.fz / fwdLen;
+    const rigWheels = this.activeEntry?.rig.wheels;
+    const corners = rigWheels && rigWheels.length === 4
+      ? rigWheels.map((w) => {
+          const hub = this.physics.getWheelHubState(w.isFront, w.side, w.baseX, w.baseY, w.baseZ);
+          const gy = groundYAt(hub.worldX, hub.worldZ);
+          return {
+            x: hub.worldX, y: gy, z: hub.worldZ, dirX, dirZ,
+            width: w.isFront ? 0.27 : 0.29,
+            grounded: !w.detached && !hub.detached && hub.worldY - gy < w.radius + 0.18,
+            rateScale: w.isFront ? 0.45 : 1,
+          };
+        })
+      : [1.53, -1.33].flatMap((axleZ, ai) =>
+          [0.8, -0.8].map((lat) => {
+            const x = this.physics.cabinCenterX + dirX * axleZ + pose.rx * lat;
+            const z = this.physics.cabinCenterZ + dirZ * axleZ + pose.rz * lat;
+            return {
+              x, y: groundYAt(x, z), z, dirX, dirZ,
+              width: ai === 0 ? 0.27 : 0.29, grounded: true,
+              rateScale: ai === 0 ? 0.45 : 1,
+            };
+          })
+        );
     this.snowSpray.update(
-      dt, emitters, -pose.fx, -pose.fz,
+      dt, corners, -dirX, -dirZ,
       this.physics.carForwardSpeedMs, this.snowGroundAmount
     );
-    this.snowTracks.update(dt, emitters, pose.rx, pose.rz, this.snowGroundAmount);
+    this.snowTracks.update(dt, corners, this.snowGroundAmount, groundYAt);
 
     return (
       this.atmoSnowDensity > 0.001 ||
@@ -4780,6 +5075,9 @@ export class BMWSceneController {
     }
 
     if (this.stepSnow(dt)) {
+      stillActive = true;
+    }
+    if (this.stepWipers(dt)) {
       stillActive = true;
     }
 
@@ -4959,6 +5257,8 @@ export class BMWSceneController {
 
       const fxDt =
         this.physics.phase === 'settled' ? Math.max(simDt, Math.min(0.033, dt)) : simDt;
+      this.crashEffects.driftFxSnowAmount = this.snowGroundAmount;
+      this.crashEffects.driftFxWetAmount = this.atmoWetAmount;
       const fxActive = this.crashEffects.step(fxDt, this.physics, stepTelemetry);
       const shardsStillFalling = this.crashEffects.hasAirborneShards();
       if (shardsStillFalling || (fxActive && (!this.isSoftwareGl || this.physics.phase !== 'settled'))) {
@@ -5050,6 +5350,9 @@ export class BMWSceneController {
           ? Math.max(0.45, this.physics.driveBoostBar)
           : this.physics.driveBoostBar,
       tireSlip: this.physics.phase === 'driving' ? this.physics.driveTireSlip : 0,
+      driftAngleDeg:
+        this.physics.phase === 'driving' ? this.physics.driveDriftAngleDeg : 0,
+      snowAmount: this.snowGroundAmount,
       engineSmoke: this.physics.engineSmokeIntensity,
       slowMoScale: effSlowMoAudio,
       active: engineAudioActive,
@@ -5282,6 +5585,8 @@ export class BMWSceneController {
 
     for (const tex of this.vehicleLightTextures) tex.dispose();
     for (const mat of this.vehicleLightMaterials) mat.dispose();
+    this.headlightStreak.geometry.dispose();
+    this.taillightStreak.geometry.dispose();
     this.studio.dispose();
     this.opponentMaterials.dispose();
     this.textures.dispose();

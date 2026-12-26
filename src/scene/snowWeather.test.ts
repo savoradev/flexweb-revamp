@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import { SoftBodyCarPhysics } from './softBodyPhysics';
 import {
   SNOW_GRIP_SCALE,
+  SNOW_TRACK_PROFILE,
   snowGripForAmount,
   snowRollingForAmount,
+  snowTrackFade,
+  snowTrackProfileHeight,
   stepAccumulation,
 } from './snowSystem';
 import { gridLampLevel } from './atmosphereTransition';
@@ -88,4 +91,30 @@ test('snow grip survives a vehicle-model switch (VF sim rebuild)', () => {
   assert.equal(sim.surfaceGrip, SNOW_GRIP_SCALE);
   sim.setSurfaceGrip(1, 0);
   assert.equal(sim.surfaceGrip, 1);
+});
+
+test('sunken track profile: berm crest, rut floor, symmetric', () => {
+  assert.equal(SNOW_TRACK_PROFILE.length, 7);
+  // Crest +0.030 at |lat|=1.15 half-widths, rut floor +0.004 centre.
+  assert.ok(Math.abs(snowTrackProfileHeight(1.15) - 0.03) < 1e-9);
+  assert.ok(Math.abs(snowTrackProfileHeight(-1.15) - 0.03) < 1e-9);
+  assert.ok(Math.abs(snowTrackProfileHeight(0) - 0.004) < 1e-9);
+  assert.ok(Math.abs(snowTrackProfileHeight(1.45) - 0.002) < 1e-9);
+  // Relief: crest stands well above the compacted floor.
+  assert.ok(snowTrackProfileHeight(1.15) - snowTrackProfileHeight(0) > 0.02);
+  for (const lat of [-1.3, -0.5, 0.3, 0.95]) {
+    assert.ok(
+      Math.abs(snowTrackProfileHeight(lat) - snowTrackProfileHeight(-lat)) < 1e-9,
+      `symmetric at ${lat}`
+    );
+  }
+});
+
+test('track fade: fresh full, refilled by 14 s, scaled by cover', () => {
+  assert.equal(snowTrackFade(0, 1), 1);
+  assert.ok(Math.abs(snowTrackFade(7, 1) - 0.5) < 1e-9);
+  assert.equal(snowTrackFade(14, 1), 0);
+  assert.equal(snowTrackFade(30, 1), 0);
+  assert.equal(snowTrackFade(0, 0), 0);
+  assert.ok(Math.abs(snowTrackFade(0, 0.5) - 0.5) < 1e-9);
 });
