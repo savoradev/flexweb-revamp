@@ -19,10 +19,12 @@ import {
   Plane,
   Plus,
   RotateCcw,
+  History,
   RotateCw,
   Route,
   Settings,
   CloudRain,
+  Snowflake,
   Moon,
   ShieldAlert,
   Sliders,
@@ -57,11 +59,14 @@ import {
   ShowroomState,
   StudioId,
   WeatherId,
+  ZONE_ENTRIES,
+  ZoneId,
   getPaintFinish,
   getStudioTheme,
 } from '../scene/carConfig';
 import { CrashTelemetry, DrivingControls } from '../scene/softBodyPhysics';
 import { SpawnedVehicleInfo } from '../scene/BMWSceneController';
+import { THROWABLE_KINDS, THROWABLE_SPECS, ThrowableKind } from '../scene/throwables';
 import { MotorsportCluster } from './MotorsportCluster';
 import { DrivingControlsOverlay } from './DrivingControlsOverlay';
 import { LagoMinimap } from './LagoMinimap';
@@ -85,6 +90,16 @@ interface ShowroomHUDProps {
   autoSlowMo: boolean;
   audioMuted: boolean;
   showJBeam: boolean;
+  grabberOn: boolean;
+  onToggleGrabber: () => void;
+  throwKind: ThrowableKind;
+  onSelectThrowKind: (kind: ThrowableKind) => void;
+  throwPower: number;
+  onChangeThrowPower: (power01: number) => void;
+  throwCharge: number | null;
+  onThrowObject: () => void;
+  onDropObject: () => void;
+  onClearThrowables: () => void;
   telemetry: CrashTelemetry;
   vehicles: SpawnedVehicleInfo[];
   activeDrivingControls: DrivingControls;
@@ -111,7 +126,10 @@ interface ShowroomHUDProps {
   onChangeImpactType: (type: ImpactType) => void;
   onLaunchCrash: () => void;
   onStartFreeDrive: () => void;
+  onTeleportToZone: (zone: ZoneId) => void;
   onResetCrash: () => void;
+  replayActive: boolean;
+  onToggleReplay: () => void;
   onChangeSlowMo: (scale: number) => void;
   onToggleAutoSlowMo: () => void;
   onToggleAudioMuted: () => void;
@@ -138,6 +156,16 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   autoSlowMo,
   audioMuted,
   showJBeam,
+  grabberOn,
+  onToggleGrabber,
+  throwKind,
+  onSelectThrowKind,
+  throwPower,
+  onChangeThrowPower,
+  throwCharge,
+  onThrowObject,
+  onDropObject,
+  onClearThrowables,
   telemetry,
   vehicles,
   activeDrivingControls,
@@ -164,7 +192,10 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onChangeImpactType,
   onLaunchCrash,
   onStartFreeDrive,
+  onTeleportToZone,
   onResetCrash,
+  replayActive,
+  onToggleReplay,
   onChangeSlowMo,
   onToggleAutoSlowMo,
   onToggleAudioMuted,
@@ -252,6 +283,14 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
+      {replayActive && (
+        <div className="pointer-events-none absolute left-1/2 top-5 z-20 -translate-x-1/2">
+          <span className="inline-flex items-center gap-2 rounded-full bg-[#7c3aed]/95 px-4 py-1.5 text-xs font-bold tracking-[0.2em] text-white shadow-lg">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-white" aria-hidden="true" />
+            REPLAY
+          </span>
+        </div>
+      )}
       {activeMap === 'lago' && (
         <LagoMinimap
           worldX={telemetry.worldX}
@@ -342,7 +381,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             </div>
           )}
 
-          {/* Time & Weather Quick Bar (Day | Night | Rain) */}
+          {/* Time & Weather Quick Bar (Day | Night | Rain | Snow) */}
           <div
             className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
             role="group"
@@ -391,6 +430,19 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             >
               <CloudRain className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Rain</span>
+            </button>
+            <button
+              type="button"
+              data-testid="weather-snow-btn"
+              aria-pressed={weather === 'snow'}
+              onClick={() => onChangeWeather(weather === 'snow' ? 'clear' : 'snow')}
+              title="Toggle Snow: falling snow, snow-covered car & wheels, slippery grip"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                weather === 'snow' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
+            >
+              <Snowflake className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Snow</span>
             </button>
           </div>
 
@@ -554,7 +606,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                     </div>
                   </div>
 
-                  {/* Resolution Scale: Auto / 50% / 75% / 100% / 125% / 150% */}
+                  {/* Resolution Scale: Auto / 50% / 75% / 100% / 125% / 150% / 200% */}
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between">
                       <span className={`text-[11px] font-medium ${mutedText}`}>Resolution</span>
@@ -563,7 +615,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                           resolutionScale}
                       </span>
                     </div>
-                    <div className={`grid grid-cols-3 gap-1 rounded-lg p-0.5 ${subtleBg}`}>
+                    <div className={`grid grid-cols-4 gap-1 rounded-lg p-0.5 ${subtleBg}`}>
                       {RESOLUTION_SCALE_PRESETS.map((preset) => {
                         const active = resolutionScale === preset.id;
                         return (
@@ -937,6 +989,29 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                       <span>Free Drive</span>
                     </button>
 
+                    {activeMap === 'grid' &&
+                      (['suspension', 'crash'] as const).map((zone) => (
+                        <button
+                          key={zone}
+                          type="button"
+                          onClick={() => onTeleportToZone(zone)}
+                          data-testid={`zone-${zone}-btn`}
+                          title={ZONE_ENTRIES[zone].tag}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer text-white ${
+                            zone === 'suspension'
+                              ? 'bg-[#ca8a04] hover:bg-[#a16207] border-[#ca8a04]'
+                              : 'bg-[#ea580c] hover:bg-[#c2410c] border-[#ea580c]'
+                          }`}
+                        >
+                          {zone === 'suspension' ? (
+                            <Route className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <TrafficCone className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>{ZONE_ENTRIES[zone].label}</span>
+                        </button>
+                      ))}
+
                     <button
                       type="button"
                       onClick={onLaunchCrash}
@@ -956,6 +1031,22 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                     >
                       <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Reset</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onToggleReplay}
+                      aria-pressed={replayActive}
+                      data-testid="replay-btn"
+                      title="Replay the last seconds (P) — press again or Esc to return live"
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        replayActive
+                          ? 'bg-[#7c3aed] hover:bg-[#6d28d9] text-white border-[#7c3aed]'
+                          : pillBtnIdle
+                      }`}
+                    >
+                      <History className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{replayActive ? 'Exit Replay' : 'Replay'}</span>
                     </button>
                   </div>
                 </div>
@@ -1086,6 +1177,22 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                       <Grid className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Physics Mesh</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={onToggleGrabber}
+                      aria-pressed={grabberOn}
+                      data-testid="grabber-toggle-btn"
+                      title="Node Grabber (G): hover a node, click-drag to pull it; drag elsewhere to orbit; Esc exits"
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        grabberOn
+                          ? 'bg-[#ea580c] text-white border-[#ea580c]'
+                          : pillBtnIdle
+                      }`}
+                    >
+                      <span aria-hidden="true">✥</span>
+                      <span>Node Grabber</span>
+                    </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -1124,9 +1231,88 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                   </div>
                 </div>
 
+                {/* Row 4: Throwable PBR props */}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <span className={`text-xs font-medium ${mutedText}`}>Objets à lancer</span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {THROWABLE_KINDS.map((kind, idx) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() => onSelectThrowKind(kind)}
+                        aria-pressed={throwKind === kind}
+                        data-testid={`throw-kind-${kind}`}
+                        title={`${THROWABLE_SPECS[kind].label} (touche ${idx + 1}) — ${THROWABLE_SPECS[kind].massKg} kg`}
+                        className={`rounded-lg border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          throwKind === kind ? pillBtnActive : pillBtnIdle
+                        }`}
+                      >
+                        {THROWABLE_SPECS[kind].label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className={`flex items-center gap-1.5 text-xs font-medium ${mutedText}`}>
+                    Force
+                    <input
+                      type="range"
+                      min={5}
+                      max={100}
+                      value={Math.round(throwPower * 100)}
+                      onChange={(e) => onChangeThrowPower(Number(e.target.value) / 100)}
+                      data-testid="throw-power-slider"
+                      className="w-24 accent-orange-600"
+                      aria-label="Force de lancer"
+                    />
+                    <span className="font-mono">{Math.round(throwPower * 100)}%</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={onThrowObject}
+                    data-testid="throw-object-btn"
+                    title="Lancer l'objet dans la direction de la caméra (ou maintenir V pour charger, relâcher pour lancer)"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#ea580c] hover:bg-[#c2410c] px-3 py-1 text-xs font-semibold text-white shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Lancer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onDropObject}
+                    data-testid="drop-object-btn"
+                    title="Poser l'objet devant la voiture"
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${pillBtnIdle}`}
+                  >
+                    Poser
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClearThrowables}
+                    data-testid="clear-throwables-btn"
+                    title="Effacer tous les objets (X)"
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${pillBtnIdle}`}
+                  >
+                    Effacer
+                  </button>
+                  {throwCharge !== null && (
+                    <div
+                      className="h-2 w-28 overflow-hidden rounded-full bg-black/25"
+                      role="progressbar"
+                      aria-valuenow={Math.round(throwCharge * 100)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label="Charge du lancer"
+                      data-testid="throw-charge-bar"
+                    >
+                      <div
+                        className="h-full bg-[#ea580c] transition-[width] duration-75"
+                        style={{ width: `${Math.round(throwCharge * 100)}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+
                 {/* Compact 1-line Keyboard Controls Hint */}
                 <p className={`border-t border-current/8 pt-1.5 text-[11px] leading-tight ${mutedText}`}>
-                  WASD / Arrows: Drive · Space: Handbrake · Tab: Switch Car · C: Camera · T: Slow-Mo · M: Mute · L: Lights · F: Hazards · O: Doors · R: Reset
+                  WASD / Arrows: Drive · Space: Handbrake · Tab: Switch Car · C: Camera · T: Slow-Mo · M: Mute · L: Lights · F: Hazards · O: Doors · R: Reset · P: Replay · G: Node Grabber (drag a node, drag elsewhere to orbit, Esc exits) · 1-5: Objet · V (maintenir): Charger + lancer · X: Effacer objets
                 </p>
               </div>
             )}

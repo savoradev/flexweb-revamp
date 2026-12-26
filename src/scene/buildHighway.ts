@@ -5,6 +5,10 @@ import { MdbTrolleyState } from './softBodyPhysics';
 import { StudioRig } from './buildStudio';
 import { createCityTextureAtlas } from './cityTextures';
 import { HIGHWAY_SPEC, computeRecycledChunkZ } from './highwayLayout';
+import {
+  ATMOSPHERE_TRANSITION_SEC,
+  AtmosphereBlender,
+} from './atmosphereTransition';
 
 /**
  * Endless Divided Interstate Highway Environment ("Pacific Coast Expressway")
@@ -119,7 +123,8 @@ export function buildHighwayMap(
     uTime: { value: 0 },
   };
 
-  const skyGeo = new THREE.SphereGeometry(520, 32, 20);
+  // 470 m < camera far (650) even at max orbit distance, like the Lago dome fix
+  const skyGeo = new THREE.SphereGeometry(470, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -149,15 +154,20 @@ export function buildHighwayMap(
           ? mix(uHorizon, uGround, smoothstep(0.0, -0.26, y))
           : mix(uHorizon, mix(uMidSky, uZenith, smoothstep(0.14, 0.85, y)), smoothstep(0.0, 0.42, y));
         float sunDot = max(dot(d, uSunDir), 0.0);
-        sky += uSunColor * (pow(sunDot, 10.0) * 0.24 + pow(sunDot, 160.0) * 0.9) * uSunStrength;
+        float cloudAlpha = 0.0;
         if (y > 0.02) {
           vec2 uv = d.xz / (y + 0.16) * 0.22 + vec2(uTime * 0.0022, -uTime * 0.0008);
           vec4 cTex = texture2D(uCloudMap, uv);
           float cov = smoothstep(0.92 - uCloudCoverage * 0.58, 0.96, cTex.r);
           float horizonFade = smoothstep(0.02, 0.22, y);
           vec3 cloudCol = mix(uCloudShade, uCloudLit, clamp(cTex.g * 0.72 + sunDot * 0.36, 0.0, 1.0));
-          sky = mix(sky, cloudCol, cov * horizonFade * 0.86);
+          cloudAlpha = cov * horizonFade * mix(0.86, 0.97, smoothstep(0.60, 0.95, uCloudCoverage));
+          sky = mix(sky, cloudCol, cloudAlpha);
         }
+        // Sun disc in the sky on the key-light direction, veiled by cloud.
+        float sunDisc = smoothstep(0.99930, 0.99972, sunDot);
+        sky += uSunColor * (sunDisc * 2.6 + pow(sunDot, 90.0) * 0.55 + pow(sunDot, 10.0) * 0.24)
+          * uSunStrength * (1.0 - cloudAlpha * 0.88);
         if (uStarStrength > 0.01 && y > 0.08) {
           vec2 sg = floor(d.xz / (y + 0.22) * 190.0);
           float h = hash21(sg);
@@ -178,6 +188,7 @@ export function buildHighwayMap(
   // 2. Shared Rain-Puddle Road Shader Patch (zero extra passes, crisp wet reflections in Rain mode!)
   const puddleUniforms = {
     uRainAmount: { value: 0.0 },
+    uSnowAmount: { value: 0.0 },
     uRainTime: { value: 0.0 },
     uIsNight: { value: 0.0 },
     uSkyHorizon: { value: new THREE.Color('#95a2b0') },
@@ -187,6 +198,7 @@ export function buildHighwayMap(
   const patchRoadWithRain = (mat: THREE.MeshStandardMaterial) => {
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uRainAmount = puddleUniforms.uRainAmount;
+      shader.uniforms.uSnowAmount = puddleUniforms.uSnowAmount;
       shader.uniforms.uRainTime = puddleUniforms.uRainTime;
       shader.uniforms.uIsNight = puddleUniforms.uIsNight;
       shader.uniforms.uSkyHorizon = puddleUniforms.uSkyHorizon;
@@ -210,6 +222,7 @@ export function buildHighwayMap(
           `#include <common>
            varying vec3 vHwWorldPos;
            uniform float uRainAmount;
+           uniform float uSnowAmount;
            uniform float uRainTime;
            uniform float uIsNight;
            uniform vec3 uSkyHorizon;
@@ -223,8 +236,25 @@ export function buildHighwayMap(
            }`
         )
         .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           float hwSnow = 0.0;
+           if (uSnowAmount > 0.01) {
+             float sn1 = hwNoise(vHwWorldPos.xz * vec2(0.06, 0.035));
+             float sn2 = hwNoise(vHwWorldPos.xz * vec2(0.3, 0.18) + vec2(5.1, 3.3));
+             float sn3 = hwNoise(vHwWorldPos.xz * 1.5 + vec2(9.7, 4.2));
+             float snMask = sn1 * 0.55 + sn2 * 0.30 + sn3 * 0.15;
+             hwSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
+             vec3 snowAlbedo = mix(vec3(0.67, 0.72, 0.79), vec3(0.83, 0.86, 0.90), sn3);
+             diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, hwSnow * 0.97);
+           }`
+        )
+        .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
+           if (hwSnow > 0.01) {
+             roughnessFactor = mix(roughnessFactor, 0.92, hwSnow);
+           }
            float hwPuddle = 0.0;
            if (uRainAmount > 0.01) {
              float p1 = hwNoise(vHwWorldPos.xz * vec2(0.11, 0.045));
@@ -234,19 +264,24 @@ export function buildHighwayMap(
              roughnessFactor *= mix(1.0, 0.62, uRainAmount * (1.0 - hwPuddle));
            }`
         )
+        // Pre-tonemap injection (see Grid puddles) so the linear sky
+        // mirror is tone-mapped like the rest of the scene.
         .replace(
-          '#include <dithering_fragment>',
-          `if (uRainAmount > 0.01) {
+          '#include <opaque_fragment>',
+          `#include <opaque_fragment>
+           if (uRainAmount > 0.01) {
              vec3 hwView = normalize(cameraPosition - vHwWorldPos);
-             float fres = pow(1.0 - clamp(hwView.y, 0.0, 1.0), 3.4);
-             vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(fres * 1.15, 0.0, 1.0));
-             gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.64 + 0.14 * uIsNight), uRainAmount * (1.0 - hwPuddle * 0.4));
-             gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (0.86 - 0.36 * uIsNight), hwPuddle * (0.14 + 0.56 * fres));
-           }
-           #include <dithering_fragment>`
+             float fres = pow(1.0 - clamp(hwView.y, 0.0, 1.0), 2.4);
+             vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.32 + fres * 0.88, 0.0, 1.0));
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.58 + 0.14 * uIsNight), uRainAmount * (1.0 - hwPuddle * 0.4));
+             // DRFT wet mirror: stronger puddle sky + grazing sheen on
+             // the damp asphalt between puddles (no SSR, same shader).
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.32 - 0.48 * uIsNight), hwPuddle * (0.38 + 0.62 * fres));
+             gl_FragColor.rgb += skyRefl * fres * uRainAmount * (1.0 - hwPuddle) * 0.14;
+           }`
         );
     };
-    mat.customProgramCacheKey = () => 'highway-rain-puddles-v1';
+    mat.customProgramCacheKey = () => 'highway-rain-puddles-snow-v4';
   };
 
   // 3. Shared Highway Materials & Reusable Geometries
@@ -271,7 +306,7 @@ export function buildHighwayMap(
     bumpMap: roadBmp,
     bumpScale: 0.02,
     roughness: 0.90,
-    metalness: 0.03,
+    metalness: 0.0,
     envMapIntensity: 0.55,
   });
   patchRoadWithRain(roadMat);
@@ -742,7 +777,9 @@ export function buildHighwayMap(
   for (const s of extraShadows) s.g.visible = false;
 
   // 6. 3-Light Outdoor Freeway Lighting Rig + 3 Recycled Night Streetlamp PointLights
-  const keyLightOffset = new THREE.Vector3(38, 48, -36);
+  // Aligned 1:1 with sky uSunDir (0.46, 0.42, -0.78), ~25 deg elevation.
+  // Was (38, 48, -36) ~42.5 deg: shadows/glints disagreed with the sky sun.
+  const keyLightOffset = new THREE.Vector3(32.2, 29.4, -54.6);
   const keyLight = new THREE.DirectionalLight('#ffeed4', 2.45);
   keyLight.position.copy(keyLightOffset);
   keyLight.target.position.set(HIGHWAY_SPEC.spawnX, 0.5, HIGHWAY_SPEC.spawnZ);
@@ -762,7 +799,7 @@ export function buildHighwayMap(
   const hemiLight = new THREE.HemisphereLight('#a6cdf8', '#485046', 0.65);
   scene.add(hemiLight);
 
-  const rimLight = new THREE.DirectionalLight('#b9d6f8', 0.62);
+  const rimLight = new THREE.DirectionalLight('#b9d6f8', 0.14);
   rimLight.position.set(-28, 18, 34);
   scene.add(rimLight);
 
@@ -777,6 +814,7 @@ export function buildHighwayMap(
   }
 
   let currentTheme: StudioTheme | null = null;
+  let lastRenderer: THREE.WebGLRenderer | null = null;
   let currentThemeId: StudioTheme['id'] = 'daylight';
   let currentWeather: WeatherId = 'clear';
   let shadowsAllowed = true;
@@ -796,96 +834,172 @@ export function buildHighwayMap(
     }
   };
 
+  // Animated transitions: persistent background/fog + every value
+  // syncAtmosphereAndWetness writes registered with the blender.
+  const bgColor = new THREE.Color('#dce6f0');
+  const fogObj = new THREE.Fog('#dce6f0', 210, 490);
+  const atmosphere = new AtmosphereBlender();
+  let displayedExposure = 1.02;
+  let displayedEnvBase = 1.35;
+  let envQualityFactor = 1;
+  const setDisplayedExposure = (v: number) => {
+    displayedExposure = v;
+    if (lastRenderer) lastRenderer.toneMappingExposure = v;
+  };
+  const setDisplayedEnvBase = (v: number) => {
+    displayedEnvBase = v;
+    scene.environmentIntensity = v * envQualityFactor;
+  };
+  atmosphere.registerColor(bgColor);
+  atmosphere.registerColor(fogObj.color);
+  atmosphere.registerNumber(() => fogObj.near, (v) => { fogObj.near = v; });
+  atmosphere.registerNumber(() => fogObj.far, (v) => { fogObj.far = v; });
+  for (const c of [
+    skyUniforms.uZenith.value, skyUniforms.uMidSky.value, skyUniforms.uHorizon.value,
+    skyUniforms.uGround.value, skyUniforms.uCloudLit.value, skyUniforms.uCloudShade.value,
+    skyUniforms.uSunColor.value, puddleUniforms.uSkyHorizon.value,
+    puddleUniforms.uSkyZenith.value, roadMat.color,
+    keyLight.color, hemiLight.color, hemiLight.groundColor, rimLight.color,
+  ]) atmosphere.registerColor(c);
+  const regNum = (get: () => number, set: (v: number) => void) =>
+    atmosphere.registerNumber(get, set);
+  regNum(() => skyUniforms.uSunStrength.value, (v) => { skyUniforms.uSunStrength.value = v; });
+  regNum(() => skyUniforms.uCloudCoverage.value, (v) => { skyUniforms.uCloudCoverage.value = v; });
+  regNum(() => skyUniforms.uStarStrength.value, (v) => { skyUniforms.uStarStrength.value = v; });
+  regNum(() => lampGlowMat.emissiveIntensity, (v) => { lampGlowMat.emissiveIntensity = v; });
+  regNum(() => lightPoolMat.opacity, (v) => { lightPoolMat.opacity = v; });
+  regNum(() => reflectorAmberMat.emissiveIntensity, (v) => { reflectorAmberMat.emissiveIntensity = v; });
+  for (const sm of signMats) {
+    regNum(() => sm.emissiveIntensity, (v) => { sm.emissiveIntensity = v; });
+  }
+  regNum(() => streetLampIntensity, (v) => { streetLampIntensity = v; });
+  regNum(() => puddleUniforms.uRainAmount.value, (v) => { puddleUniforms.uRainAmount.value = v; });
+  regNum(() => puddleUniforms.uIsNight.value, (v) => { puddleUniforms.uIsNight.value = v; });
+  regNum(() => roadMat.envMapIntensity, (v) => { roadMat.envMapIntensity = v; });
+  regNum(() => roadMat.roughness, (v) => { roadMat.roughness = v; });
+  regNum(() => keyLight.intensity, (v) => { keyLight.intensity = v; });
+  regNum(() => hemiLight.intensity, (v) => { hemiLight.intensity = v; });
+  regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
+  regNum(() => displayedExposure, setDisplayedExposure);
+  regNum(() => displayedEnvBase, setDisplayedEnvBase);
+  atmosphere.registerTwilightWarm(skyUniforms.uSunColor.value, { r: 1, g: 0.3, b: 0.06 }, 0.45);
+  atmosphere.registerTwilightWarm(keyLight.color, { r: 1, g: 0.34, b: 0.08 }, 0.4);
+  let atmosphereReady = false;
+  let transitionWarm = false;
+
   const syncAtmosphereAndWetness = (targetScene: THREE.Scene, renderer?: THREE.WebGLRenderer) => {
     const isNight = currentThemeId === 'midnight';
     const isSunset = currentThemeId === 'dark';
     const isRain = currentWeather === 'rain';
+    const isSnow = currentWeather === 'snow';
 
     if (currentTheme) {
-      const fogCol = isRain
-        ? isNight ? '#090f1c' : isSunset ? '#494e5a' : '#8d99a6'
-        : currentTheme.fogHex;
-      const bgHex = isRain ? fogCol : currentTheme.bgHex;
-      if (targetScene.background instanceof THREE.Color) {
-        targetScene.background.set(bgHex);
-      } else {
-        targetScene.background = new THREE.Color(bgHex);
-      }
-      const fogNear = isRain ? (isNight ? 85 : 105) : currentThemeId === 'daylight' ? 210 : 130;
-      const fogFar = isRain ? (isNight ? 320 : 350) : currentThemeId === 'daylight' ? 490 : 390;
-      if (targetScene.fog instanceof THREE.Fog) {
-        targetScene.fog.color.set(fogCol);
-        targetScene.fog.near = fogNear;
-        targetScene.fog.far = fogFar;
-      } else {
-        targetScene.fog = new THREE.Fog(fogCol, fogNear, fogFar);
-      }
+      const fogCol = isSnow
+        ? isNight
+          ? '#141d29'
+          : isSunset
+            ? '#3d4756'
+            : '#c3ccd4'
+        : isRain
+          ? isNight
+            ? '#090f1c'
+            : isSunset
+              ? '#494e5a'
+              : '#8d99a6'
+          : currentTheme.fogHex;
+      const bgHex = isRain || isSnow ? fogCol : currentTheme.bgHex;
+      bgColor.set(bgHex);
+      targetScene.background = bgColor;
+      const fogNear = isSnow ? 70 : isRain ? (isNight ? 85 : 105) : currentThemeId === 'daylight' ? 210 : 130;
+      const fogFar = isSnow ? 300 : isRain ? (isNight ? 320 : 350) : currentThemeId === 'daylight' ? 490 : 390;
+      fogObj.color.set(fogCol);
+      fogObj.near = fogNear;
+      fogObj.far = fogFar;
+      targetScene.fog = fogObj;
     }
 
     if (currentThemeId === 'daylight') {
-      skyUniforms.uZenith.value.set(isRain ? '#3d4a58' : '#1b53a6');
-      skyUniforms.uMidSky.value.set(isRain ? '#5f6c79' : '#639ee0');
-      skyUniforms.uHorizon.value.set(isRain ? '#939ea9' : '#dde7f2');
-      skyUniforms.uGround.value.set(isRain ? '#555d66' : '#7b8590');
-      skyUniforms.uCloudLit.value.set(isRain ? '#9fa9b3' : '#fffdf8');
-      skyUniforms.uCloudShade.value.set(isRain ? '#49535e' : '#7c93b2');
-      skyUniforms.uSunColor.value.set('#ffe8be');
-      skyUniforms.uSunStrength.value = isRain ? 0.14 : 0.78;
-      skyUniforms.uCloudCoverage.value = isRain ? 0.92 : 0.50;
+      skyUniforms.uZenith.value.set(isSnow ? '#71808f' : isRain ? '#3d4a58' : '#2e5a80');
+      skyUniforms.uMidSky.value.set(isSnow ? '#9fb0bd' : isRain ? '#5f6c79' : '#6d97b5');
+      skyUniforms.uHorizon.value.set(isSnow ? '#dde4e8' : isRain ? '#939ea9' : '#dfe9ea');
+      skyUniforms.uGround.value.set(isSnow ? '#c9d2d9' : isRain ? '#555d66' : '#7b8590');
+      skyUniforms.uCloudLit.value.set(isSnow ? '#eef1f3' : isRain ? '#9fa9b3' : '#fffdf8');
+      skyUniforms.uCloudShade.value.set(isSnow ? '#8494a3' : isRain ? '#49535e' : '#7c93b2');
+      skyUniforms.uSunColor.value.set(isSnow ? '#dfe9f2' : '#ffe8be');
+      skyUniforms.uSunStrength.value = isSnow ? 0.04 : isRain ? 0.05 : 0.78;
+      skyUniforms.uCloudCoverage.value = isSnow ? 0.97 : isRain ? 0.96 : 0.50;
       skyUniforms.uStarStrength.value = 0.0;
     } else if (isSunset) {
-      skyUniforms.uZenith.value.set(isRain ? '#1e2532' : '#142442');
-      skyUniforms.uMidSky.value.set(isRain ? '#384152' : '#465b80');
-      skyUniforms.uHorizon.value.set(isRain ? '#696468' : '#d98d59');
-      skyUniforms.uGround.value.set('#2c3038');
-      skyUniforms.uCloudLit.value.set(isRain ? '#78747c' : '#ffc285');
-      skyUniforms.uCloudShade.value.set('#2a2f3e');
-      skyUniforms.uSunColor.value.set('#ff9944');
-      skyUniforms.uSunStrength.value = isRain ? 0.22 : 0.92;
-      skyUniforms.uCloudCoverage.value = isRain ? 0.90 : 0.50;
-      skyUniforms.uStarStrength.value = isRain ? 0.0 : 0.08;
+      skyUniforms.uZenith.value.set(isSnow ? '#232f42' : isRain ? '#1e2532' : '#142442');
+      skyUniforms.uMidSky.value.set(isSnow ? '#3c4c61' : isRain ? '#384152' : '#465b80');
+      skyUniforms.uHorizon.value.set(isSnow ? '#7d8b9a' : isRain ? '#696468' : '#d98d59');
+      skyUniforms.uGround.value.set(isSnow ? '#39434e' : '#2c3038');
+      skyUniforms.uCloudLit.value.set(isSnow ? '#8b9aab' : isRain ? '#78747c' : '#ffc285');
+      skyUniforms.uCloudShade.value.set(isSnow ? '#2a3647' : '#2a2f3e');
+      skyUniforms.uSunColor.value.set(isSnow ? '#c8d6e4' : '#ff9944');
+      skyUniforms.uSunStrength.value = isSnow ? 0.05 : isRain ? 0.22 : 0.92;
+      skyUniforms.uCloudCoverage.value = isSnow ? 0.95 : isRain ? 0.90 : 0.50;
+      skyUniforms.uStarStrength.value = isRain || isSnow ? 0.0 : 0.08;
     } else {
-      skyUniforms.uZenith.value.set(isRain ? '#060a14' : '#050914');
-      skyUniforms.uMidSky.value.set(isRain ? '#0e1624' : '#0c1528');
-      skyUniforms.uHorizon.value.set(isRain ? '#182336' : '#1a253b');
-      skyUniforms.uGround.value.set('#0a0e16');
-      skyUniforms.uCloudLit.value.set(isRain ? '#202b3e' : '#2b3b57');
-      skyUniforms.uCloudShade.value.set('#080d18');
+      skyUniforms.uZenith.value.set(isSnow ? '#070d17' : isRain ? '#060a14' : '#050914');
+      skyUniforms.uMidSky.value.set(isSnow ? '#111c2a' : isRain ? '#0e1624' : '#0c1528');
+      skyUniforms.uHorizon.value.set(isSnow ? '#27384c' : isRain ? '#182336' : '#1a253b');
+      skyUniforms.uGround.value.set(isSnow ? '#1b2632' : '#0a0e16');
+      skyUniforms.uCloudLit.value.set(isSnow ? '#2c405a' : isRain ? '#202b3e' : '#2b3b57');
+      skyUniforms.uCloudShade.value.set(isSnow ? '#0d1622' : '#080d18');
       skyUniforms.uSunColor.value.set('#6888b8');
-      skyUniforms.uSunStrength.value = isRain ? 0.05 : 0.16;
-      skyUniforms.uCloudCoverage.value = isRain ? 0.88 : 0.44;
-      skyUniforms.uStarStrength.value = isRain ? 0.0 : 0.85;
+      skyUniforms.uSunStrength.value = isSnow ? 0.0 : isRain ? 0.05 : 0.16;
+      skyUniforms.uCloudCoverage.value = isSnow ? 0.95 : isRain ? 0.88 : 0.44;
+      skyUniforms.uStarStrength.value = isRain || isSnow ? 0.0 : 0.85;
     }
 
-    lampGlowMat.emissiveIntensity = isNight ? 4.8 : isSunset ? 2.0 : isRain ? 0.9 : 0.18;
-    lightPoolMat.opacity = isNight ? (isRain ? 0.56 : 0.46) : isSunset ? 0.24 : 0.0;
+    lampGlowMat.emissiveIntensity = isNight ? 4.8 : isSunset ? 2.0 : isSnow ? 1.6 : isRain ? 0.9 : 0.18;
+    lightPoolMat.opacity = isNight ? (isRain || isSnow ? 0.56 : 0.46) : isSunset ? 0.24 : isSnow ? 0.20 : 0.0;
     reflectorAmberMat.emissiveIntensity = isNight ? 1.8 : isSunset ? 1.0 : 0.45;
     for (const sm of signMats) {
       sm.emissiveIntensity = isNight ? 0.24 : isSunset ? 0.14 : 0.03;
     }
 
-    streetLampIntensity = isNight ? 72 : isSunset ? 24 : isRain ? 8 : 0;
+    streetLampIntensity = isNight ? 72 : isSunset ? 24 : isSnow ? 14 : isRain ? 8 : 0;
     updateNearestHighwayLamps(lastCarZ);
 
     puddleUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
     puddleUniforms.uIsNight.value = isNight ? 1.0 : isSunset ? 0.35 : 0.0;
     puddleUniforms.uSkyHorizon.value.copy(skyUniforms.uHorizon.value);
     puddleUniforms.uSkyZenith.value.copy(skyUniforms.uZenith.value);
-    roadMat.envMapIntensity = isRain ? 1.35 : 0.55;
+    roadMat.envMapIntensity = isSnow ? 0.32 : isRain ? 1.35 : 0.55;
+    roadMat.color.set(isSnow ? (isNight ? '#a7b4c0' : '#e2e8ec') : '#ffffff');
 
     if (currentTheme) {
-      keyLight.color.set(isNight ? '#8aa8d8' : isRain ? '#c8d6e6' : currentTheme.keyColor);
+      keyLight.color.set(
+        isNight ? '#8aa8d8' : isSnow ? '#d9e6f2' : isRain ? '#c8d6e6' : currentTheme.keyColor
+      );
       keyLight.intensity = isNight
         ? Math.max(0.45, currentTheme.keyIntensity * 0.72)
-        : currentTheme.keyIntensity * (isRain ? 0.54 : 1.0);
-      hemiLight.color.set(isNight ? '#344c70' : isRain ? '#788a9e' : currentTheme.fillColor);
-      hemiLight.groundColor.set(isNight ? '#262422' : '#40483c');
-      hemiLight.intensity = isNight ? 0.58 : isSunset ? 0.54 : isRain ? 0.62 : 0.58;
+        : currentTheme.keyIntensity * (isSnow ? 0.55 : isRain ? 0.42 : 1.0);
+      hemiLight.color.set(
+        isNight ? '#3d587e' : isSnow ? '#b4c6d4' : isRain ? '#788a9e' : currentTheme.fillColor
+      );
+      hemiLight.groundColor.set(isSnow ? (isNight ? '#333e49' : '#e2e8ec') : isNight ? '#262422' : '#40483c');
+      hemiLight.intensity = isSnow ? (isNight ? 0.66 : 0.88) : isNight ? 0.58 : isSunset ? 0.54 : isRain ? 0.52 : 0.58;
       rimLight.color.set(isNight ? '#ffdfa8' : currentTheme.rimColor);
-      rimLight.intensity = isNight ? 0.52 : currentTheme.rimIntensity * (isRain ? 0.5 : 0.68);
+      rimLight.intensity = isNight ? 0.30 : currentTheme.rimIntensity * (isRain ? 0.5 : isSnow ? 0.55 : 0.68);
       if (renderer) {
-        renderer.toneMappingExposure = currentTheme.exposure * (isNight ? 1.1 : isRain ? 0.94 : 1.0);
+        lastRenderer = renderer;
+        setDisplayedExposure(
+          currentTheme.exposure *
+            (isNight ? (isSnow ? 1.16 : 1.1) : isSnow ? 0.92 : isRain ? 0.86 : 1.0)
+        );
       }
+      setDisplayedEnvBase(
+        currentThemeId === 'daylight'
+          ? isRain
+            ? 0.55
+            : isSnow
+              ? 0.85
+              : 1.35
+          : currentTheme.envIntensity * (isRain ? 0.7 : isSnow ? 1.25 : 1.0)
+      );
     }
     // Never flip keyLight.castShadow between Day and Night -> ZERO shader recompilation freeze!
     keyLight.castShadow = !isSoftwareGl && shadowsAllowed;
@@ -894,13 +1008,58 @@ export function buildHighwayMap(
   return {
     group,
     applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+      const wasDaylight = currentThemeId === 'daylight';
       currentTheme = theme;
       currentThemeId = theme.id;
-      syncAtmosphereAndWetness(targetScene, renderer);
+      lastRenderer = renderer;
+      if (!atmosphereReady) {
+        atmosphereReady = true;
+        syncAtmosphereAndWetness(targetScene, renderer);
+        return;
+      }
+      const warm =
+        wasDaylight !== (theme.id === 'daylight') ||
+        (atmosphere.active && transitionWarm);
+      transitionWarm = warm;
+      atmosphere.begin(
+        () => syncAtmosphereAndWetness(targetScene, renderer),
+        ATMOSPHERE_TRANSITION_SEC,
+        { twilightWarm: warm }
+      );
+      // PointLights were set to target intensity during capture.
+      updateNearestHighwayLamps(lastCarZ);
+    },
+    atmosphereActive: () => atmosphere.active,
+    setEnvironmentQualityFactor: (factor: number) => {
+      envQualityFactor = factor;
+      scene.environmentIntensity = displayedEnvBase * factor;
+    },
+    environmentIntensityBase: (theme: StudioTheme) =>
+      theme.id === 'daylight'
+        ? currentWeather === 'rain'
+          ? 0.55
+          : currentWeather === 'snow'
+            ? 0.85
+            : 1.35
+        : theme.envIntensity *
+          (currentWeather === 'rain' ? 0.7 : currentWeather === 'snow' ? 1.25 : 1.0),
+    setSnowAmount(amount: number) {
+      puddleUniforms.uSnowAmount.value = Math.max(0, Math.min(1, amount));
     },
     setWeather(weather: WeatherId) {
       currentWeather = weather;
-      syncAtmosphereAndWetness(scene);
+      if (!atmosphereReady) {
+        syncAtmosphereAndWetness(scene, lastRenderer ?? undefined);
+        return;
+      }
+      const warm = atmosphere.active && transitionWarm;
+      transitionWarm = warm;
+      atmosphere.begin(
+        () => syncAtmosphereAndWetness(scene, lastRenderer ?? undefined),
+        ATMOSPHERE_TRANSITION_SEC,
+        { twilightWarm: warm }
+      );
+      updateNearestHighwayLamps(lastCarZ);
     },
     setShadowQuality(enabled: boolean, mapSize: number) {
       shadowsAllowed = enabled;
@@ -918,6 +1077,8 @@ export function buildHighwayMap(
     setImpactType(_type: ImpactType) {},
     updateFloorRotation(_deltaAngle: number) {},
     updateSky(dt: number) {
+      const wasActive = atmosphere.active;
+      if (atmosphere.step(dt) || wasActive) updateNearestHighwayLamps(lastCarZ);
       skyUniforms.uTime.value += dt;
       if (puddleUniforms.uRainAmount.value > 0.005) {
         puddleUniforms.uRainTime.value += dt;

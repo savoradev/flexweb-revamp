@@ -72,7 +72,9 @@ export function computeDamagedPaintMaterialParams(
   bodyCrushRatio: number
 ): PaintDamageMaterialParams {
   const baseSpecularIntensity = finish.clearcoat > 0.5 ? 1.0 : 0.62;
-  const baseEnvMapIntensity = finish.clearcoat > 0.5 ? 1.42 : 0.92;
+  // Real paint: dielectric basecoat + clearcoat; env reflection comes from the
+  // clearcoat Fresnel, not a boosted metal env term.
+  const baseEnvMapIntensity = finish.clearcoat > 0.5 ? 1.12 : 0.8;
   const crushT = Math.max(0, Math.min(1, bodyCrushRatio));
 
   if (crushT <= 0.001) {

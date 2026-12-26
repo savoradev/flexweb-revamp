@@ -1,11 +1,66 @@
 import * as THREE from 'three';
 
 export interface LiveDashboardCluster {
+  /** Analog needle cluster (behind the steering wheel). */
   material: THREE.MeshStandardMaterial;
+  /** The single centre infotainment screen. */
+  centerMaterial: THREE.MeshStandardMaterial;
+  /** Wide curved dash surface: analog cluster on the driver side,
+   *  dark gap, centre infotainment — one mesh, Hugo's layout. */
+  combinedMaterial: THREE.MeshStandardMaterial;
   texture: THREE.CanvasTexture | null;
   update: (speedKmh: number, rpm: number, gear: string, nowMs?: number, force?: boolean) => void;
   dispose: () => void;
 }
+
+export type DashboardVariant = 'g82' | 'f82' | 'x7';
+
+/**
+ * Oval-dial correction (Hugo, 2026-12-26): the canvas is bbox-mapped
+ * onto a physical screen whose aspect differs from the canvas, so a
+ * pixel-circle dial renders as a wide oval. Measured screen sizes
+ * (car-local metres, post-normalisation): G82 curved dash screen
+ * 0.774 wide, dy 0.075 / dz 0.143 (surface height 0.1615) under the
+ * 1280x320 combined canvas -> 1.198x horizontal stretch; X7 curved
+ * dashscreen 0.645, dy 0.067 / dz 0.135 (surface 0.1507) -> 1.070x;
+ * F82 synthetic cluster plane 0.258x0.098 under the 640x320 analog
+ * canvas -> 1.316x. Drawing the dial as an ellipse with
+ * rx/ry = 1/stretch cancels it; a further 2.5% squeeze compensates
+ * cockpit foreshortening (eye above a raked screen compresses the
+ * dial's apparent height). Fonts are NOT scaled, only geometry.
+ */
+export function dialOvalCorrection(
+  meshWidthM: number,
+  meshDyM: number,
+  meshDzM: number,
+  canvasW: number,
+  canvasH: number,
+  cockpitCompensation = 0.975
+): number {
+  const surfaceH = Math.hypot(meshDyM, meshDzM);
+  if (!(meshWidthM > 0) || !(surfaceH > 0) || !(canvasW > 0) || !(canvasH > 0)) return 1;
+  const stretch = canvasH / surfaceH / (canvasW / meshWidthM);
+  return Math.max(0.5, Math.min(1, cockpitCompensation / stretch));
+}
+
+/** rx/ry for the needle dials per variant (see above): ~0.814/0.741/0.911. */
+export const DIAL_CORRECTION: Record<DashboardVariant, number> = {
+  g82: dialOvalCorrection(0.774, 0.075, 0.143, 1280, 320),
+  f82: dialOvalCorrection(0.258, 0.098, 0, 640, 320),
+  x7: dialOvalCorrection(0.645, 0.067, 0.135, 1280, 320),
+};
+
+/**
+ * Horizontal squeeze for the centre-screen artwork so map/text are not
+ * stretched either. G82/F82 centre content shares the dial surface
+ * correction; the X7 centre screen is its own 0.34x0.13 plane under
+ * the 640x320 centre canvas (1.308x stretch -> ~0.746).
+ */
+export const CENTER_SCREEN_CORRECTION: Record<DashboardVariant, number> = {
+  g82: DIAL_CORRECTION.g82,
+  f82: DIAL_CORRECTION.f82,
+  x7: dialOvalCorrection(0.34, 0.13, 0, 640, 320),
+};
 
 export interface AirbagTextileTextures {
   map: THREE.CanvasTexture | null;
@@ -13,12 +68,22 @@ export interface AirbagTextileTextures {
 }
 
 /**
- * Generates a crisp, zero-cost live digital instrument cluster (Speed km/h, RPM bar & readout, Gear)
- * rendered onto a 512x256 CanvasTexture and dirty-throttled to <= 12 Hz so it has zero FPS impact.
+ * Interior instruments, Hugo 2026-12-25: the car's ORIGINAL-style needle
+ * speedometer behind the steering wheel (speed + RPM dials, needles
+ * animated from live values) and ONE screen in the middle of the dash.
+ * No wide digital cluster covering the original instruments.
+ *
+ * Model audit: G82 ships one needle_speedo mesh + dash_tach/gearUI
+ * fragments but no dial faces; F82 ships 4 needle meshes sharing the
+ * etk_gauges material, again no separate dial faces or pivots (geometry
+ * is baked, so needles cannot rotate in place); X7 ships no needles at
+ * all, only navscreen/dashscreen. So the dials are faithfully rebuilt
+ * at the original instrument location on each car, needles drawn live.
+ * Canvas textures are dirty-throttled to <= 12 Hz (zero FPS impact).
  */
-export function createLiveDashboardCluster(maxAniso = 4): LiveDashboardCluster {
-  if (typeof document === 'undefined') {
-    const fallbackMat = new THREE.MeshStandardMaterial({
+export function createLiveDashboardCluster(maxAniso = 4, variant: 'g82' | 'f82' | 'x7' = 'g82'): LiveDashboardCluster {
+  const fallback = () =>
+    new THREE.MeshStandardMaterial({
       color: new THREE.Color('#0c121c'),
       emissive: new THREE.Color('#1e293b'),
       emissiveIntensity: 0.9,
@@ -26,206 +91,270 @@ export function createLiveDashboardCluster(maxAniso = 4): LiveDashboardCluster {
       metalness: 0.08,
       side: THREE.DoubleSide,
     });
+  if (typeof document === 'undefined') {
+    const material = fallback();
+    const centerMaterial = fallback();
+    const combinedMaterial = fallback();
     return {
-      material: fallbackMat,
+      material,
+      centerMaterial,
+      combinedMaterial,
       texture: null,
       update: () => {},
-      dispose: () => fallbackMat.dispose(),
+      dispose: () => {
+        material.dispose();
+        centerMaterial.dispose();
+        combinedMaterial.dispose();
+      },
     };
   }
 
-  const W = 512;
-  const H = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
+  const makeCanvas = (w: number, h: number) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = Math.min(4, maxAniso);
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = false;
+    const material = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#090d14'),
+      map: texture,
+      emissive: new THREE.Color('#ffffff'),
+      emissiveMap: texture,
+      emissiveIntensity: 1.15,
+      roughness: 0.18,
+      metalness: 0.05,
+      envMapIntensity: 0.5,
+      side: THREE.DoubleSide,
+    });
+    return { canvas, ctx: canvas.getContext('2d'), texture, material };
+  };
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = Math.min(4, maxAniso);
-  texture.minFilter = THREE.LinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.generateMipmaps = false;
+  const analog = makeCanvas(640, 320);
+  const center = makeCanvas(640, 320);
+  const combined = makeCanvas(1280, 320);
 
-  const material = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#090d14'),
-    map: texture,
-    emissive: new THREE.Color('#ffffff'),
-    emissiveMap: texture,
-    emissiveIntensity: 1.25,
-    roughness: 0.16,
-    metalness: 0.06,
-    envMapIntensity: 0.55,
-    side: THREE.DoubleSide,
-  });
+  type Ctx = CanvasRenderingContext2D;
+  // Dial sweep: 0 at lower-left (135°), full at lower-right (405°).
+  const dialAngle = (frac: number) => Math.PI * (0.75 + Math.max(0, Math.min(1, frac)) * 1.5);
+
+  const drawDial = (
+    ctx: Ctx,
+    cx: number,
+    cy: number,
+    r: number,
+    frac: number,
+    majorTicks: number,
+    label: (i: number) => string,
+    unit: string,
+    redFrom: number,
+    corr = 1
+  ) => {
+    // Ellipse radii: rx is pre-squeezed so the dial is round on the
+    // physical screen (see DIAL_CORRECTION); ry/font sizes unchanged.
+    const rx = r * corr;
+    const ry = r;
+    // Recessed black dial face with a machined ring, like the originals.
+    const face = ctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
+    face.addColorStop(0, '#171b21');
+    face.addColorStop(0.8, '#0b0e13');
+    face.addColorStop(1, '#05070a');
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = face;
+    ctx.fill();
+    ctx.lineWidth = Math.max(2, r * 0.035);
+    ctx.strokeStyle = 'rgba(203,213,225,0.55)';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * 0.92, ry * 0.92, 0, 0, Math.PI * 2);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(148,163,184,0.25)';
+    ctx.stroke();
+
+    // Red zone arc.
+    if (redFrom < 1) {
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * 0.86, ry * 0.86, 0, dialAngle(redFrom), dialAngle(1));
+      ctx.lineWidth = r * 0.07;
+      ctx.strokeStyle = 'rgba(225,29,72,0.85)';
+      ctx.stroke();
+    }
+    // Ticks + numerals.
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i <= majorTicks * 2; i++) {
+      const f = i / (majorTicks * 2);
+      const a = dialAngle(f);
+      const major = i % 2 === 0;
+      const f0 = major ? 0.78 : 0.83;
+      const f1 = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * rx * f0, cy + Math.sin(a) * ry * f0);
+      ctx.lineTo(cx + Math.cos(a) * rx * f1, cy + Math.sin(a) * ry * f1);
+      ctx.lineWidth = major ? Math.max(2, r * 0.03) : 1;
+      ctx.strokeStyle = f >= redFrom ? '#fb7185' : 'rgba(226,232,240,0.9)';
+      ctx.stroke();
+      if (major) {
+        ctx.font = `700 ${Math.round(r * 0.19)}px Inter, system-ui, sans-serif`;
+        ctx.fillStyle = f >= redFrom ? '#fb7185' : '#e2e8f0';
+        ctx.fillText(label(i / 2), cx + Math.cos(a) * rx * 0.62, cy + Math.sin(a) * ry * 0.62);
+      }
+    }
+    ctx.font = `600 ${Math.round(r * 0.13)}px Inter, system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(148,163,184,0.9)';
+    ctx.fillText(unit, cx, cy + ry * 0.42);
+
+    // Needle with counterweight tail and centre cap.
+    const a = dialAngle(frac);
+    ctx.beginPath();
+    ctx.moveTo(cx - Math.cos(a) * rx * 0.18, cy - Math.sin(a) * ry * 0.18);
+    ctx.lineTo(cx + Math.cos(a) * rx * 0.84, cy + Math.sin(a) * ry * 0.84);
+    ctx.lineWidth = Math.max(2.5, r * 0.045);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#f43f5e';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * 0.09, ry * 0.09, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#1f2937';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(203,213,225,0.7)';
+    ctx.stroke();
+  };
+
+  const drawAnalog = (ctx: Ctx, x: number, y: number, w: number, h: number, speed: number, rpm: number, gear: string, corr = DIAL_CORRECTION[variant]) => {
+    ctx.fillStyle = '#05070a';
+    ctx.fillRect(x, y, w, h);
+    // F82 dials shrink a touch so the corrected ellipse clears the bezel.
+    const r = Math.min(w * 0.235, h * 0.46) * (variant === 'f82' ? 0.94 : 1);
+    const cy = y + h * 0.52;
+    // Original layout: speedometer left, tachometer right, gear between.
+    drawDial(ctx, x + w * 0.27, cy, r, speed / 280, 7, (i) => String(i * 40), 'km/h', 0.86, corr);
+    drawDial(ctx, x + w * 0.73, cy, r, rpm / 8000, 8, (i) => String(i), 'x1000/min', 0.875, corr);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 ${Math.round(h * 0.16)}px Inter, system-ui, sans-serif`;
+    ctx.fillStyle = rpm >= 6900 ? '#fb7185' : '#f8fafc';
+    ctx.fillText(gear || 'N', x + w * 0.5, cy + h * 0.3);
+  };
+
+  const drawCenter = (ctx: Ctx, x: number, y: number, w: number, h: number, gear: string, squeeze = CENTER_SCREEN_CORRECTION[variant]) => {
+    // Background fills the full sub-rect; artwork is pre-squeezed
+    // horizontally around the sub-rect centre so it is not stretched
+    // by the physical screen aspect (same correction as the dials).
+    ctx.fillStyle = '#070d16';
+    ctx.fillRect(x, y, w, h);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.translate(x + w / 2, 0);
+    ctx.scale(squeeze, 1);
+    ctx.translate(-(x + w / 2), 0);
+    // The ONE centre screen: navigation-style infotainment, no speedo.
+    const bg = ctx.createLinearGradient(x, y, x, y + h);
+    bg.addColorStop(0, '#0d1622');
+    bg.addColorStop(1, '#070d16');
+    ctx.fillStyle = bg;
+    ctx.fillRect(x, y, w, h);
+    // Stylised road map.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(71,85,105,0.55)';
+    ctx.lineWidth = Math.max(2, h * 0.012);
+    for (let i = -2; i < 8; i++) {
+      ctx.beginPath();
+      ctx.moveTo(x + (i * w) / 6, y + h);
+      ctx.lineTo(x + (i * w) / 6 + w * 0.18, y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x, y + (i * h) / 5);
+      ctx.lineTo(x + w, y + (i * h) / 5 - h * 0.12);
+      ctx.stroke();
+    }
+    // Route.
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.16, y + h * 0.92);
+    ctx.bezierCurveTo(x + w * 0.34, y + h * 0.62, x + w * 0.44, y + h * 0.72, x + w * 0.58, y + h * 0.42);
+    ctx.bezierCurveTo(x + w * 0.68, y + h * 0.2, x + w * 0.8, y + h * 0.26, x + w * 0.88, y + h * 0.12);
+    ctx.lineWidth = Math.max(4, h * 0.028);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.stroke();
+    // Car marker.
+    ctx.beginPath();
+    ctx.arc(x + w * 0.16, y + h * 0.92, h * 0.045, 0, Math.PI * 2);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#0284c7';
+    ctx.stroke();
+    ctx.restore();
+    // Header + footer bars.
+    ctx.fillStyle = 'rgba(2,6,12,0.72)';
+    ctx.fillRect(x, y, w, h * 0.14);
+    ctx.fillRect(x, y + h * 0.86, w, h * 0.14);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.font = `700 ${Math.round(h * 0.075)}px Inter, system-ui, sans-serif`;
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText('Navigation', x + w * 0.04, y + h * 0.07);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(148,163,184,0.95)';
+    ctx.fillText('SPORT', x + w * 0.96, y + h * 0.07);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText('12.4 km', x + w * 0.04, y + h * 0.93);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(`Gear ${gear || 'N'}`, x + w * 0.96, y + h * 0.93);
+    ctx.restore();
+  };
 
   let lastSpeed = -1;
   let lastRpmStep = -1;
   let lastGear = '';
   let lastDrawMs = -9999;
 
-  const draw = (speedKmh: number, rpm: number, gear: string) => {
-    if (!ctx) return;
-    const clampedSpeed = Math.max(0, Math.min(399, Math.round(speedKmh)));
-    const clampedRpm = Math.max(0, Math.min(8200, Math.round(rpm)));
-    const rpmFrac = Math.max(0, Math.min(1, clampedRpm / 8000));
-    const isRedline = clampedRpm >= 6900;
-    const isShiftZone = clampedRpm >= 6200;
-
-    // 1. Deep OLED anti-glare obsidian backdrop
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
-    bgGrad.addColorStop(0, '#070b13');
-    bgGrad.addColorStop(0.55, '#0b1220');
-    bgGrad.addColorStop(1, '#06090f');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, W, H);
-
-    // Subtle brushed framing bezel & M tri-color accent strip
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(8, 8, W - 16, H - 16);
-
-    ctx.fillStyle = '#0ea5e9';
-    ctx.fillRect(16, 12, 46, 5);
-    ctx.fillStyle = '#1d4ed8';
-    ctx.fillRect(62, 12, 46, 5);
-    ctx.fillStyle = '#e11d48';
-    ctx.fillRect(108, 12, 46, 5);
-
-    // Top telemetry status header
-    ctx.font = '700 13px Inter, system-ui, sans-serif';
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
-    ctx.textAlign = 'right';
-    ctx.fillText('M TRACK  •  LIVE CLUSTER', W - 20, 25);
-
-    // 2. Left Zone: Digital Speedometer + arc gauge (positioned high to clear steering wheel hub)
-    const speedCx = 122;
-    const speedCy = 114;
-    const speedFrac = Math.min(1, clampedSpeed / 280);
-
-    // Background speed arc
-    ctx.beginPath();
-    ctx.arc(speedCx, speedCy, 70, Math.PI * 0.78, Math.PI * 2.22, false);
-    ctx.strokeStyle = 'rgba(51, 65, 85, 0.55)';
-    ctx.lineWidth = 10;
-    ctx.lineCap = 'round';
-    ctx.stroke();
-
-    // Active speed arc
-    if (speedFrac > 0.005) {
-      ctx.beginPath();
-      ctx.arc(
-        speedCx,
-        speedCy,
-        70,
-        Math.PI * 0.78,
-        Math.PI * (0.78 + speedFrac * 1.44),
-        false
-      );
-      ctx.strokeStyle = clampedSpeed > 180 ? '#f43f5e' : '#38bdf8';
-      ctx.lineWidth = 10;
-      ctx.lineCap = 'round';
-      ctx.stroke();
-    }
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '800 56px Inter, system-ui, sans-serif';
-    ctx.fillText(String(clampedSpeed), speedCx, speedCy + 14);
-
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 15px Inter, system-ui, sans-serif';
-    ctx.fillText('KM/H', speedCx, speedCy + 37);
-
-    // 3. Center Zone: Gear Indicator Box
-    const gearX = 256;
-    const gearY = 108;
-    ctx.fillStyle = isRedline ? 'rgba(225, 29, 72, 0.25)' : 'rgba(15, 23, 42, 0.92)';
-    ctx.strokeStyle = isRedline ? '#f43f5e' : isShiftZone ? '#f59e0b' : '#38bdf8';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.roundRect(gearX - 38, gearY - 48, 76, 92, 12);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 12px Inter, system-ui, sans-serif';
-    ctx.fillText('GEAR', gearX, gearY - 26);
-
-    ctx.fillStyle = isRedline ? '#fb7185' : isShiftZone ? '#fbbf24' : '#ffffff';
-    ctx.font = '900 52px Inter, system-ui, sans-serif';
-    ctx.fillText(gear || 'N', gearX, gearY + 26);
-
-    // 4. Right Zone: Progressive M-Style Tachometer (0..8 x1000 RPM)
-    const rpmLeft = 318;
-    const rpmRight = W - 24;
-    const rpmBarY = 142;
-    const barCount = 24;
-    const gap = 3;
-    const barW = (rpmRight - rpmLeft - gap * (barCount - 1)) / barCount;
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 13px Inter, system-ui, sans-serif';
-    ctx.fillText('RPM', rpmLeft, 66);
-
-    ctx.textAlign = 'right';
-    ctx.fillStyle = isRedline ? '#fb7185' : '#f8fafc';
-    ctx.font = '800 32px Inter, system-ui, sans-serif';
-    ctx.fillText(String(clampedRpm), rpmRight, 72);
-
-    for (let i = 0; i < barCount; i++) {
-      const segFrac = (i + 1) / barCount;
-      const lit = rpmFrac >= i / barCount && clampedRpm > 50;
-      const h = 24 + segFrac * 44;
-      const bx = rpmLeft + i * (barW + gap);
-      const by = rpmBarY - h;
-      if (!lit) {
-        ctx.fillStyle = segFrac > 0.84 ? 'rgba(225, 29, 72, 0.22)' : 'rgba(51, 65, 85, 0.45)';
-      } else if (segFrac > 0.84) {
-        ctx.fillStyle = '#f43f5e';
-      } else if (segFrac > 0.72) {
-        ctx.fillStyle = '#f59e0b';
+  const drawAll = (speedKmh: number, rpm: number, gear: string) => {
+    const speed = Math.max(0, Math.min(399, Math.round(speedKmh)));
+    const revs = Math.max(0, Math.min(8200, Math.round(rpm)));
+    if (analog.ctx) drawAnalog(analog.ctx, 0, 0, 640, 320, speed, revs, gear);
+    if (center.ctx) drawCenter(center.ctx, 0, 0, 640, 320, gear);
+    if (combined.ctx) {
+      const ctx = combined.ctx;
+      ctx.fillStyle = '#04060a';
+      ctx.fillRect(0, 0, 1280, 320);
+      // Driver side: needle cluster. Centre: the one screen. Dark
+      // dashboard gap between them, like separate original units.
+      if (variant === 'x7') {
+        // X7 dash brow occludes the passenger end of the curved
+        // surface: keep both units in the visible driver/centre span.
+        drawAnalog(ctx, 0, 0, 520, 320, speed, revs, gear);
+        drawCenter(ctx, 560, 6, 520, 308, gear, DIAL_CORRECTION.x7);
       } else {
-        ctx.fillStyle = '#38bdf8';
+        drawAnalog(ctx, 0, 0, 560, 320, speed, revs, gear);
+        drawCenter(ctx, 640, 6, 600, 308, gear);
       }
-      ctx.fillRect(bx, by, barW, h);
     }
-
-    // RPM scale ticks 1..8
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 12px Inter, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    for (let n = 1; n <= 8; n++) {
-      const tx = rpmLeft + ((n / 8) * (rpmRight - rpmLeft));
-      ctx.fillStyle = n >= 7 ? '#fb7185' : '#94a3b8';
-      ctx.fillText(String(n), tx - 4, rpmBarY + 18);
-    }
-
-    // Bottom auxiliary telemetry strip (oil temp / coolant / mode)
-    ctx.fillStyle = 'rgba(30, 41, 59, 0.75)';
-    ctx.fillRect(22, H - 36, W - 44, 20);
-    ctx.font = '700 11px Inter, system-ui, sans-serif';
-    ctx.fillStyle = '#38bdf8';
-    ctx.textAlign = 'left';
-    ctx.fillText('OIL 94°C', 32, H - 22);
-    ctx.fillStyle = '#94a3b8';
-    ctx.textAlign = 'center';
-    ctx.fillText('SPORT PLUS  •  SHIFT READY', W * 0.5, H - 22);
-    ctx.fillStyle = '#34d399';
-    ctx.textAlign = 'right';
-    ctx.fillText('FUEL 82%', W - 32, H - 22);
-
-    texture.needsUpdate = true;
+    analog.texture.needsUpdate = true;
+    center.texture.needsUpdate = true;
+    combined.texture.needsUpdate = true;
   };
 
-  // Initial crisp idle render
-  draw(0, 820, 'N');
+  drawAll(0, 820, 'N');
 
   return {
-    material,
-    texture,
+    material: analog.material,
+    centerMaterial: center.material,
+    combinedMaterial: combined.material,
+    texture: analog.texture,
     update(speedKmh: number, rpm: number, gear: string, nowMs = 0, force = false) {
       const s = Math.round(speedKmh);
       const rStep = Math.round(rpm / 50) * 50;
@@ -239,11 +368,13 @@ export function createLiveDashboardCluster(maxAniso = 4): LiveDashboardCluster {
       lastRpmStep = rStep;
       lastGear = g;
       lastDrawMs = nowMs;
-      draw(s, rpm, g);
+      drawAll(s, rpm, g);
     },
     dispose() {
-      texture.dispose();
-      material.dispose();
+      for (const part of [analog, center, combined]) {
+        part.texture.dispose();
+        part.material.dispose();
+      }
     },
   };
 }

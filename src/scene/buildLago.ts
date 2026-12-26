@@ -3,6 +3,10 @@ import { ImpactType, StudioTheme, WeatherId } from './carConfig';
 import { ProceduralTextureSet } from './textures';
 import { MdbTrolleyState } from './softBodyPhysics';
 import { StudioRig } from './buildStudio';
+import {
+  ATMOSPHERE_TRANSITION_SEC,
+  AtmosphereBlender,
+} from './atmosphereTransition';
 import { createCityTextureAtlas } from './cityTextures';
 import {
   LAGO_SPEC,
@@ -563,17 +567,83 @@ export function buildLagoMap(
   const atlas = createCityTextureAtlas(aniso);
   disposables.push(atlas);
 
+  // Cheap real-foliage cues: backlit translucency (leaves glow toward the sun,
+  // trunks/forest floor stay dark) + gentle vertex wind sway. Instancing and
+  // draw calls unchanged; shadow depth pass is untouched (sway is centimetres).
+  const leafUniforms = {
+    uLeafTime: { value: 0 },
+    uLeafSunDir: { value: new THREE.Vector3(-24, 15, 48).normalize() },
+    uLeafSunColor: { value: new THREE.Color('#ffdfae') },
+    uLeafStrength: { value: 0.38 },
+  };
+  const applyLeafShader = (
+    mat: THREE.MeshStandardMaterial,
+    strengthScale: number,
+    windAmp: number
+  ) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uLeafTime = leafUniforms.uLeafTime;
+      shader.uniforms.uLeafSunDir = leafUniforms.uLeafSunDir;
+      shader.uniforms.uLeafSunColor = leafUniforms.uLeafSunColor;
+      shader.uniforms.uLeafStrength = leafUniforms.uLeafStrength;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nuniform float uLeafTime;'
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          {
+            #ifdef USE_INSTANCING
+              float leafPhase = instanceMatrix[3].x * 0.35 + instanceMatrix[3].z * 0.27;
+            #else
+              float leafPhase = 0.0;
+            #endif
+            float leafSway =
+              sin(uLeafTime * 1.25 + leafPhase) * 0.6 +
+              sin(uLeafTime * 2.3 + leafPhase * 1.7) * 0.4;
+            float leafWeight = uv.y * uv.y;
+            transformed.x += leafSway * ${windAmp.toFixed(3)} * leafWeight;
+            transformed.z += leafSway * ${(windAmp * 0.6).toFixed(3)} * leafWeight;
+          }`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform vec3 uLeafSunDir;
+           uniform vec3 uLeafSunColor;
+           uniform float uLeafStrength;`
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `{
+             vec3 leafViewDir = normalize(vViewPosition);
+             vec3 leafSunView = normalize((viewMatrix * vec4(uLeafSunDir, 0.0)).xyz);
+             float leafBack = pow(max(-dot(leafViewDir, leafSunView), 0.0), 3.0);
+             outgoingLight +=
+               diffuseColor.rgb * uLeafSunColor * leafBack *
+               uLeafStrength * ${strengthScale.toFixed(2)};
+           }
+           #include <opaque_fragment>`
+        );
+    };
+    mat.customProgramCacheKey = () => `lago-leaf-${strengthScale}-${windAmp}`;
+  };
+
   // 1. Golden-Hour Italian Alpine Sky Dome with Sun Disc & Soft Volumetric Clouds
   const skyUniforms = {
-    uZenith: { value: new THREE.Color('#275c96') },
-    uMidSky: { value: new THREE.Color('#7aa3c8') },
-    uHorizon: { value: new THREE.Color('#e2d2ae') },
+    uZenith: { value: new THREE.Color('#3e71b5') },
+    uMidSky: { value: new THREE.Color('#86aacd') },
+    uHorizon: { value: new THREE.Color('#dfe8f2') },
     uGround: { value: new THREE.Color('#3a483a') },
     uCloudLit: { value: new THREE.Color('#fff5dc') },
     uCloudShade: { value: new THREE.Color('#86939e') },
     uSunColor: { value: new THREE.Color('#ffda92') },
     // Warm golden sun positioned down the Bosco Verde forest corridor so sunbeams glow straight ahead!
-    uSunDir: { value: new THREE.Vector3(-0.22, 0.30, 0.92).normalize() },
+    // Aligned 1:1 with keyLightOffset (-24, 15, 48): ~15.6 deg elevation golden sun
+    uSunDir: { value: new THREE.Vector3(-24, 15, 48).normalize() },
     uSunStrength: { value: 1.05 },
     uCloudCoverage: { value: 0.46 },
     uStarStrength: { value: 0.0 },
@@ -581,7 +651,9 @@ export function buildLagoMap(
     uTime: { value: 0 },
   };
 
-  const skyGeo = new THREE.SphereGeometry(920, 32, 20);
+  // 470 m: inside the camera far plane (650 m) even at max orbit distance (165 m).
+  // The old 920 m dome was entirely clipped by the far plane and never rendered.
+  const skyGeo = new THREE.SphereGeometry(470, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -611,16 +683,24 @@ export function buildLagoMap(
           ? mix(uHorizon, uGround, smoothstep(0.0, -0.26, y))
           : mix(uHorizon, mix(uMidSky, uZenith, smoothstep(0.14, 0.85, y)), smoothstep(0.0, 0.42, y));
         float sunDot = max(dot(d, uSunDir), 0.0);
-        // Warm golden-hour atmospheric Mie halo + crisp sun disc
-        sky += uSunColor * (pow(sunDot, 6.0) * 0.34 + pow(sunDot, 42.0) * 0.42 + pow(sunDot, 220.0) * 1.15) * uSunStrength;
+        float cloudAlpha = 0.0;
         if (y > 0.015) {
           vec2 uv = d.xz / (y + 0.16) * 0.22 + vec2(uTime * 0.0018, -uTime * 0.0007);
           vec4 cTex = texture2D(uCloudMap, uv);
           float cov = smoothstep(0.92 - uCloudCoverage * 0.58, 0.96, cTex.r);
           float horizonFade = smoothstep(0.015, 0.20, y);
           vec3 cloudCol = mix(uCloudShade, uCloudLit, clamp(cTex.g * 0.72 + sunDot * 0.46, 0.0, 1.0));
-          sky = mix(sky, cloudCol, cov * horizonFade * 0.85);
+          // Rain coverage (~0.96) closes the deck almost fully; clear day
+          // (0.46) keeps the softer 0.85 cumulus blend.
+          cloudAlpha = cov * horizonFade * mix(0.85, 0.97, smoothstep(0.60, 0.95, uCloudCoverage));
+          sky = mix(sky, cloudCol, cloudAlpha);
         }
+        // The sun itself in the sky, on the key-light direction (-24,15,48)
+        // ~15.6 deg, added after clouds and veiled by them. Drawn before
+        // the clouds it was painted over; rain uSunStrength 0.05 hides it.
+        float sunDisc = smoothstep(0.99930, 0.99972, sunDot);
+        sky += uSunColor * (sunDisc * 2.6 + pow(sunDot, 42.0) * 0.42 + pow(sunDot, 6.0) * 0.34)
+          * uSunStrength * (1.0 - cloudAlpha * 0.88);
         if (uStarStrength > 0.01 && y > 0.08) {
           vec2 sg = floor(d.xz / (y + 0.22) * 190.0);
           float h = hash21(sg);
@@ -640,16 +720,17 @@ export function buildLagoMap(
 
   // 2. Damp Reflective Mountain Tarmac Shader (matches the signature wet-sheen alpine road in reference!)
   const roadUniforms = {
-    uWetness: { value: 0.56 }, // Damp morning alpine mist even in clear Day mode -> vivid reflections!
+    uSnowAmount: { value: 0.0 },
+    uWetness: { value: 0.16 }, // Clear day: mostly dry matte asphalt, faint damp patches only
     uRainTime: { value: 0.0 },
     uIsNight: { value: 0.0 },
-    uSkyHorizon: { value: new THREE.Color('#e0cf9f') },
+    uSkyHorizon: { value: new THREE.Color('#dfe4ea') },
     uSkyZenith: { value: new THREE.Color('#5a7562') }, // Warm forest canopy & sky bounce reflection
   };
 
   const roadTex = atlas.asphaltMap.clone();
   roadTex.needsUpdate = true;
-  roadTex.anisotropy = Math.min(8, Math.max(1, aniso));
+  roadTex.anisotropy = Math.max(1, aniso);
   const roadRgh = atlas.asphaltRoughness.clone();
   roadRgh.needsUpdate = true;
   const roadBmp = atlas.asphaltBump.clone();
@@ -662,12 +743,13 @@ export function buildLagoMap(
     bumpMap: roadBmp,
     bumpScale: 0.024,
     color: '#9ca2a8',
-    roughness: 0.68,
-    metalness: 0.05,
-    envMapIntensity: 0.85,
+    roughness: 0.78,
+    metalness: 0.0,
+    envMapIntensity: 0.50,
   });
 
   roadMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSnowAmount = roadUniforms.uSnowAmount;
     shader.uniforms.uWetness = roadUniforms.uWetness;
     shader.uniforms.uRainTime = roadUniforms.uRainTime;
     shader.uniforms.uIsNight = roadUniforms.uIsNight;
@@ -691,6 +773,7 @@ export function buildLagoMap(
         '#include <common>',
         `#include <common>
          varying vec3 vLagoWorldPos;
+         uniform float uSnowAmount;
          uniform float uWetness;
          uniform float uRainTime;
          uniform float uIsNight;
@@ -705,8 +788,25 @@ export function buildLagoMap(
          }`
       )
       .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         float lgSnow = 0.0;
+         if (uSnowAmount > 0.01) {
+           float sn1 = lgNoise(vLagoWorldPos.xz * vec2(0.05, 0.04));
+           float sn2 = lgNoise(vLagoWorldPos.xz * vec2(0.3, 0.24) + vec2(6.2, 1.8));
+           float sn3 = lgNoise(vLagoWorldPos.xz * 1.6 + vec2(2.4, 8.8));
+           float snMask = sn1 * 0.55 + sn2 * 0.30 + sn3 * 0.15;
+           lgSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
+           vec3 snowAlbedo = mix(vec3(0.66, 0.71, 0.78), vec3(0.83, 0.86, 0.90), sn3);
+           diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, lgSnow * 0.97);
+         }`
+      )
+      .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
+         if (lgSnow > 0.01) {
+           roughnessFactor = mix(roughnessFactor, 0.92, lgSnow);
+         }
          float lgPuddle = 0.0;
          if (uWetness > 0.01) {
            float p1 = lgNoise(vLagoWorldPos.xz * vec2(0.09, 0.065));
@@ -716,20 +816,25 @@ export function buildLagoMap(
            roughnessFactor *= mix(1.0, 0.72, uWetness * (1.0 - lgPuddle));
          }`
       )
+      // Pre-tonemap injection (see Grid puddles): linear sky colors must
+      // go through ACES + sRGB like the rest of the scene or the mirror
+      // renders near-black.
       .replace(
-        '#include <dithering_fragment>',
-        `if (uWetness > 0.01) {
+        '#include <opaque_fragment>',
+        `#include <opaque_fragment>
+         if (uWetness > 0.01) {
            vec3 lgView = normalize(cameraPosition - vLagoWorldPos);
-           float fres = pow(1.0 - clamp(lgView.y, 0.0, 1.0), 3.0);
-           vec3 envRefl = mix(uSkyZenith, uSkyHorizon, clamp(fres * 1.18, 0.0, 1.0));
-           // Rich damp tarmac darkening + grazing golden-canopy Fresnel sheen
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.70 + 0.12 * uIsNight), uWetness * (0.55 - lgPuddle * 0.25));
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, envRefl * (0.88 - 0.42 * uIsNight), lgPuddle * (0.14 + 0.58 * fres));
-         }
-         #include <dithering_fragment>`
+           float fres = pow(1.0 - clamp(lgView.y, 0.0, 1.0), 2.4);
+           vec3 envRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.30 + fres * 0.90, 0.0, 1.0));
+           // Rich damp tarmac darkening + sky mirror standing in the puddles
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.64 + 0.12 * uIsNight), uWetness * (0.55 - lgPuddle * 0.25));
+           // DRFT wet mirror: stronger puddle sky + grazing sheen.
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, envRefl * (1.30 - 0.46 * uIsNight), lgPuddle * (0.36 + 0.62 * fres));
+           gl_FragColor.rgb += envRefl * fres * uWetness * (1.0 - lgPuddle) * 0.12;
+         }`
       );
   };
-  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-v1';
+  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-snow-v4';
   disposables.push(roadMat);
 
   // 3. Build Curved Spline Road, Crisp Markings, W-Beam Guardrails & Lakefront Stone Balustrade
@@ -744,7 +849,7 @@ export function buildLagoMap(
   const markingsMat = new THREE.MeshStandardMaterial({
     color: '#eceff2',
     roughness: 0.58,
-    metalness: 0.02,
+    metalness: 0.0,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -774,7 +879,7 @@ export function buildLagoMap(
     bumpScale: 0.025,
     color: '#b7b3a8',
     roughness: 0.84,
-    metalness: 0.04,
+    metalness: 0.0,
   });
   const balustradeMesh = new THREE.Mesh(balustradeGeo, stoneBalustradeMat);
   balustradeMesh.receiveShadow = !isSoftwareGl;
@@ -965,7 +1070,7 @@ export function buildLagoMap(
     uDeepColor: { value: new THREE.Color('#134650') },
     uShallowColor: { value: new THREE.Color('#276a6c') },
     uSkyColor: { value: new THREE.Color('#9ab7c8') },
-    uFogColor: { value: new THREE.Color('#c2b89b') },
+    uFogColor: { value: new THREE.Color('#c2d0da') },
     uFogDensity: { value: 0.00175 },
   };
   const waterGeo = new THREE.PlaneGeometry(520, 620, 1, 1);
@@ -1161,15 +1266,15 @@ export function buildLagoMap(
   // 7. Lush Multi-Species Instanced Forest (Birch + Arching Oak/Beech + Alpine Pine + Boulders + Ferns!)
   const birchBarkTex = createBirchBarkTexture(aniso);
   const oakFoliageTex = createFoliageClusterTexture(
-    ['#1e3419', '#2b4721', '#3d5e28', '#56782d', '#7a9436', '#a4ae40'],
+    ['#14251e', '#1d3629', '#2a4a36', '#3d5c3a', '#6d7038', '#a87c34'],
     aniso
   );
   const birchFoliageTex = createFoliageClusterTexture(
-    ['#2b4a22', '#44682b', '#678833', '#8ca43b', '#b5b848', '#d2c258'],
+    ['#1c3529', '#2c4d34', '#40603c', '#5f743e', '#9a843c', '#c49a44'],
     aniso
   );
   const fernFoliageTex = createFoliageClusterTexture(
-    ['#1f361a', '#2e4e22', '#456b2a', '#648532', '#7c943c'],
+    ['#152a20', '#20402c', '#2f5438', '#46663e', '#6d7a3a'],
     aniso
   );
 
@@ -1209,7 +1314,7 @@ export function buildLagoMap(
     bumpScale: 0.08,
     color: '#676b62',
     roughness: 0.94,
-    metalness: 0.04,
+    metalness: 0.0,
     flatShading: true,
   });
   const fernMat = new THREE.MeshStandardMaterial({
@@ -1219,6 +1324,10 @@ export function buildLagoMap(
     roughness: 0.85,
     metalness: 0.0,
   });
+  applyLeafShader(oakCanopyMat, 1.0, 0.055);
+  applyLeafShader(birchCanopyMat, 1.15, 0.07);
+  applyLeafShader(fernMat, 0.8, 0.045);
+  applyLeafShader(pineCanopyMat, 0.35, 0.02);
 
   // Extra-deep trunk skirts extend 2.4m below base so ZERO trunks ever float on steep Alpine slopes!
   const oakTrunkGeo = new THREE.CylinderGeometry(0.28, 0.62, 13.8, 7);
@@ -1405,7 +1514,7 @@ export function buildLagoMap(
       dummy.scale.set(t.sc * 1.24, t.sc * 0.98, t.sc * 1.24);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.24 + (t.tint - 0.5) * 0.08, 0.42, 0.44 + t.tint * 0.16);
+      tmpColor.setHSL(0.33 + (t.tint - 0.5) * 0.06, 0.30, 0.34 + t.tint * 0.12);
       canopyInst.setColorAt(ci++, tmpColor);
 
       dummy.position.set(topX + t.leanX * 3.8, t.y + 11.6 * t.sc, topZ + t.leanZ * 3.8);
@@ -1413,7 +1522,7 @@ export function buildLagoMap(
       dummy.scale.set(t.sc * 0.96, t.sc * 0.86, t.sc * 0.96);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.22 + (t.tint - 0.5) * 0.08, 0.46, 0.52 + t.tint * 0.16);
+      tmpColor.setHSL(0.31 + (t.tint - 0.5) * 0.06, 0.32, 0.40 + t.tint * 0.12);
       canopyInst.setColorAt(ci++, tmpColor);
     });
     trunkInst.instanceMatrix.needsUpdate = true;
@@ -1443,7 +1552,7 @@ export function buildLagoMap(
       dummy.scale.set(t.sc * 1.14, t.sc * 1.06, t.sc * 1.14);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.20 + (t.tint - 0.5) * 0.07, 0.48, 0.52 + t.tint * 0.16);
+      tmpColor.setHSL(0.29 + (t.tint - 0.5) * 0.05, 0.34, 0.40 + t.tint * 0.12);
       canopyInst.setColorAt(ci++, tmpColor);
 
       dummy.position.set(topX, t.y + 12.2 * t.sc, topZ);
@@ -1451,7 +1560,7 @@ export function buildLagoMap(
       dummy.scale.set(t.sc * 0.86, t.sc * 0.9, t.sc * 0.86);
       dummy.updateMatrix();
       canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.18 + (t.tint - 0.5) * 0.06, 0.54, 0.58 + t.tint * 0.15);
+      tmpColor.setHSL(0.26 + (t.tint - 0.5) * 0.05, 0.36, 0.46 + t.tint * 0.11);
       canopyInst.setColorAt(ci++, tmpColor);
     });
     trunkInst.instanceMatrix.needsUpdate = true;
@@ -1470,7 +1579,7 @@ export function buildLagoMap(
       dummy.scale.set(p.sc, p.sc, p.sc);
       dummy.updateMatrix();
       pineInst.setMatrixAt(idx, dummy.matrix);
-      tmpColor.setHSL(0.35 + (p.tint - 0.5) * 0.05, 0.30, 0.22 + p.tint * 0.10);
+      tmpColor.setHSL(0.38 + (p.tint - 0.5) * 0.04, 0.26, 0.18 + p.tint * 0.08);
       pineInst.setColorAt(idx, tmpColor);
     });
     pineInst.instanceMatrix.needsUpdate = true;
@@ -1506,7 +1615,7 @@ export function buildLagoMap(
       dummy.scale.set(f.sc, f.sc * 0.75, f.sc);
       dummy.updateMatrix();
       fInst.setMatrixAt(idx, dummy.matrix);
-      tmpColor.setHSL(0.25 + ((idx * 13) % 10) * 0.008, 0.45, 0.42 + ((idx * 7) % 15) * 0.01);
+      tmpColor.setHSL(0.33 + ((idx * 13) % 10) * 0.006, 0.32, 0.32 + ((idx * 7) % 15) * 0.008);
       fInst.setColorAt(idx, tmpColor);
     });
     fInst.instanceMatrix.needsUpdate = true;
@@ -1521,7 +1630,7 @@ export function buildLagoMap(
     map: godRayTex,
     color: '#ffe6ad',
     transparent: true,
-    opacity: 0.26,
+    opacity: 0.14,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
@@ -1550,7 +1659,7 @@ export function buildLagoMap(
     const sMat = new THREE.MeshBasicMaterial({
       map: textures.contactShadow,
       transparent: true,
-      opacity: 0.76,
+      opacity: 0.45,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -1568,7 +1677,7 @@ export function buildLagoMap(
         map: tailGlowTex,
         color: '#ff2c1c',
         transparent: true,
-        opacity: 0.30,
+        opacity: 0.08,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
         polygonOffset: true,
@@ -1586,6 +1695,28 @@ export function buildLagoMap(
   };
 
   const primaryShadow = makeContactShadow(true);
+
+  // Per-tire contact patches: dark flattened footprint under each tire so the
+  // car stays anchored now that the whole-car blob is only contact AO (0.45).
+  const wheelPatchGeo = new THREE.PlaneGeometry(0.66, 1.04);
+  wheelPatchGeo.rotateX(-Math.PI / 2);
+  const wheelPatchMat = new THREE.MeshBasicMaterial({
+    map: textures.wheelShadow,
+    transparent: true,
+    opacity: 0.58,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+  });
+  const wheelPatchMeshes: THREE.Mesh[] = [];
+  for (let i = 0; i < 4; i++) {
+    const wm = new THREE.Mesh(wheelPatchGeo, wheelPatchMat);
+    wm.position.y = 0.052;
+    wm.visible = false;
+    primaryShadow.g.add(wm);
+    wheelPatchMeshes.push(wm);
+  }
+  disposables.push(wheelPatchGeo, wheelPatchMat);
   const secondShadow = makeContactShadow(false);
   secondShadow.g.visible = false;
   const extraShadows = [
@@ -1597,8 +1728,8 @@ export function buildLagoMap(
   for (const s of extraShadows) s.g.visible = false;
 
   // 10. Golden-Hour 3-Point Alpine Lighting Rig + 2 Recycled Warm Lakeside Lamp PointLights
-  const keyLightOffset = new THREE.Vector3(-24, 34, 48);
-  const keyLight = new THREE.DirectionalLight('#ffe4b5', 2.85);
+  const keyLightOffset = new THREE.Vector3(-24, 15, 48);
+  const keyLight = new THREE.DirectionalLight('#ffe4b5', 3.0);
   keyLight.position.set(
     LAGO_SPEC.spawnX + keyLightOffset.x,
     LAGO_SPEC.spawnY + keyLightOffset.y,
@@ -1609,19 +1740,21 @@ export function buildLagoMap(
   keyLight.shadow.mapSize.set(1536, 1536);
   keyLight.shadow.camera.near = 6;
   keyLight.shadow.camera.far = 140;
-  keyLight.shadow.camera.left = -26;
-  keyLight.shadow.camera.right = 26;
-  keyLight.shadow.camera.top = 26;
-  keyLight.shadow.camera.bottom = -26;
+  // +-22 m (was +-34): ~2.9 cm/texel at 1536, ~4.3 cm at auto 1024, still covers
+  // the car plus near trees/guardrails that cast into frame at 15 deg sun.
+  keyLight.shadow.camera.left = -22;
+  keyLight.shadow.camera.right = 22;
+  keyLight.shadow.camera.top = 22;
+  keyLight.shadow.camera.bottom = -22;
   keyLight.shadow.bias = -0.0005;
-  keyLight.shadow.normalBias = 0.025;
+  keyLight.shadow.normalBias = 0.03;
   scene.add(keyLight);
   scene.add(keyLight.target);
 
-  const hemiLight = new THREE.HemisphereLight('#96bce3', '#3b4931', 0.82);
+  const hemiLight = new THREE.HemisphereLight('#8494a8', '#3b4931', 0.70);
   scene.add(hemiLight);
 
-  const rimLight = new THREE.DirectionalLight('#c8def6', 0.68);
+  const rimLight = new THREE.DirectionalLight('#c8def6', 0.20);
   rimLight.position.set(34, 22, -32);
   scene.add(rimLight);
 
@@ -1634,25 +1767,132 @@ export function buildLagoMap(
     lakePointLights.push(pl);
   }
 
+  let blobBaseOpacity = 0.45;
   let currentNight = false;
   let currentWeather: WeatherId = 'clear';
+  let lastRenderer: THREE.WebGLRenderer | null = null;
+  // Rain env/exposure: grey sky reflects and lights far less than clear day.
+  const envBase = () =>
+    currentNight
+      ? currentWeather === 'snow'
+        ? 0.34
+        : 0.26
+      : currentWeather === 'rain'
+        ? 0.55
+        : currentWeather === 'snow'
+          ? 0.8
+          : 1.05;
+  const exposureFor = () =>
+    currentNight
+      ? currentWeather === 'snow'
+        ? 1.0
+        : 0.92
+      : currentWeather === 'rain'
+        ? 0.94
+        : currentWeather === 'snow'
+          ? 0.98
+          : 1.07; // blue-hour dusk, still readable
+  let lastSnapX = Number.NaN;
+  let lastSnapZ = Number.NaN;
   let skyElapsed = 0;
+
+  // Animated transitions: persistent background/fog objects (mutated in
+  // place, never replaced) + every value updateAtmosphere writes is
+  // registered with the blender below.
+  const bgColor = new THREE.Color('#c2d0da');
+  const fogObj = new THREE.FogExp2('#c2d0da', 0.00165);
+  const atmosphere = new AtmosphereBlender();
+  let displayedExposure = 1.07;
+  let displayedEnvBase = 1.05;
+  let envQualityFactor = 1;
+  const setDisplayedExposure = (v: number) => {
+    displayedExposure = v;
+    if (lastRenderer) lastRenderer.toneMappingExposure = v;
+  };
+  const setDisplayedEnvBase = (v: number) => {
+    displayedEnvBase = v;
+    scene.environmentIntensity = v * envQualityFactor;
+  };
+  atmosphere.registerColor(bgColor);
+  atmosphere.registerColor(fogObj.color);
+  atmosphere.registerNumber(() => fogObj.density, (v) => { fogObj.density = v; });
+  for (const c of [
+    skyUniforms.uZenith.value, skyUniforms.uMidSky.value, skyUniforms.uHorizon.value,
+    skyUniforms.uGround.value, skyUniforms.uCloudLit.value, skyUniforms.uCloudShade.value,
+    skyUniforms.uSunColor.value, roadUniforms.uSkyHorizon.value,
+    roadUniforms.uSkyZenith.value, waterUniforms.uDeepColor.value,
+    waterUniforms.uShallowColor.value, waterUniforms.uSkyColor.value,
+    waterUniforms.uSunColor.value, waterUniforms.uFogColor.value,
+    leafUniforms.uLeafSunColor.value, roadMat.color,
+    keyLight.color, hemiLight.color, hemiLight.groundColor, rimLight.color,
+  ]) atmosphere.registerColor(c);
+  const regNum = (get: () => number, set: (v: number) => void) =>
+    atmosphere.registerNumber(get, set);
+  regNum(() => skyUniforms.uSunStrength.value, (v) => { skyUniforms.uSunStrength.value = v; });
+  regNum(() => skyUniforms.uCloudCoverage.value, (v) => { skyUniforms.uCloudCoverage.value = v; });
+  regNum(() => skyUniforms.uStarStrength.value, (v) => { skyUniforms.uStarStrength.value = v; });
+  regNum(() => roadUniforms.uWetness.value, (v) => { roadUniforms.uWetness.value = v; });
+  regNum(() => roadUniforms.uIsNight.value, (v) => { roadUniforms.uIsNight.value = v; });
+  regNum(() => roadMat.envMapIntensity, (v) => { roadMat.envMapIntensity = v; });
+  regNum(() => roadMat.roughness, (v) => { roadMat.roughness = v; });
+  regNum(() => waterUniforms.uFogDensity.value, (v) => { waterUniforms.uFogDensity.value = v; });
+  regNum(() => keyLight.intensity, (v) => { keyLight.intensity = v; });
+  regNum(() => hemiLight.intensity, (v) => { hemiLight.intensity = v; });
+  regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
+  regNum(() => warmLanternMat.emissiveIntensity, (v) => { warmLanternMat.emissiveIntensity = v; });
+  regNum(() => leafUniforms.uLeafStrength.value, (v) => { leafUniforms.uLeafStrength.value = v; });
+  regNum(() => wheelPatchMat.opacity, (v) => { wheelPatchMat.opacity = v; });
+  regNum(() => godRayMat.opacity, (v) => { godRayMat.opacity = v; });
+  regNum(() => blobBaseOpacity, (v) => { blobBaseOpacity = v; });
+  regNum(() => primaryShadow.sMat.opacity, (v) => { primaryShadow.sMat.opacity = v; });
+  if (primaryShadow.tailMat) {
+    const tailMat = primaryShadow.tailMat;
+    regNum(() => tailMat.opacity, (v) => { tailMat.opacity = v; });
+  }
+  for (const pl of lakePointLights) {
+    regNum(() => pl.intensity, (v) => { pl.intensity = v; });
+  }
+  regNum(() => displayedExposure, setDisplayedExposure);
+  regNum(() => displayedEnvBase, setDisplayedEnvBase);
+  atmosphere.registerTwilightWarm(skyUniforms.uSunColor.value, { r: 1, g: 0.3, b: 0.06 }, 0.45);
+  atmosphere.registerTwilightWarm(keyLight.color, { r: 1, g: 0.34, b: 0.08 }, 0.4);
+  let atmosphereReady = false;
+  let transitionWarm = false;
+  // Full instant apply (atmosphere + env base + exposure). The blender
+  // wraps this; first call at boot is instant.
+  const applyAtmosphereInstant = () => {
+    updateAtmosphere();
+    setDisplayedEnvBase(envBase());
+    setDisplayedExposure(exposureFor());
+  };
+  const beginAtmosphereTransition = (warm: boolean) => {
+    transitionWarm = warm;
+    atmosphere.begin(applyAtmosphereInstant, ATMOSPHERE_TRANSITION_SEC, {
+      twilightWarm: warm,
+    });
+  };
 
   const updateAtmosphere = () => {
     const isRain = currentWeather === 'rain';
-    roadUniforms.uWetness.value = isRain ? 1.0 : currentNight ? 0.68 : 0.56;
+    const isSnow = currentWeather === 'snow';
+    // Clear day reads dry (0.16); full wet mirror is reserved for rain,
+    // damp sheen at night; snow cover replaces the wet look entirely.
+    roadUniforms.uWetness.value = isSnow ? 0.10 : isRain ? 1.0 : currentNight ? 0.68 : 0.34;
+    roadMat.envMapIntensity = isSnow ? 0.32 : isRain ? 0.95 : currentNight ? 0.70 : 0.68;
+    roadMat.color.set(isSnow ? (currentNight ? '#a7b4c0' : '#e2e8ec') : '#9ca2a8');
     roadUniforms.uIsNight.value = currentNight ? 1.0 : 0.0;
 
     if (currentNight) {
-      skyUniforms.uZenith.value.set(isRain ? '#04070d' : '#060c19');
-      skyUniforms.uMidSky.value.set(isRain ? '#090e18' : '#0c182c');
-      skyUniforms.uHorizon.value.set(isRain ? '#121824' : '#18253a');
-      skyUniforms.uGround.value.set('#05070b');
-      skyUniforms.uCloudLit.value.set('#1f2a3c');
-      skyUniforms.uCloudShade.value.set('#0b1019');
+      skyUniforms.uZenith.value.set(isSnow ? '#0a1220' : isRain ? '#04070d' : '#060c19');
+      skyUniforms.uMidSky.value.set(isSnow ? '#16233a' : isRain ? '#090e18' : '#0c182c');
+      skyUniforms.uHorizon.value.set(isSnow ? '#2e425c' : isRain ? '#121824' : '#18253a');
+      skyUniforms.uGround.value.set(isSnow ? '#232f3c' : '#05070b');
+      skyUniforms.uCloudLit.value.set(isSnow ? '#354c68' : '#1f2a3c');
+      skyUniforms.uCloudShade.value.set(isSnow ? '#101a29' : '#0b1019');
+      skyUniforms.uSunColor.value.set('#5b76a0');
       skyUniforms.uSunStrength.value = 0.0;
-      skyUniforms.uStarStrength.value = isRain ? 0.0 : 0.92;
-      skyUniforms.uCloudCoverage.value = isRain ? 0.86 : 0.36;
+      skyUniforms.uStarStrength.value = isRain || isSnow ? 0.0 : 0.92;
+      skyUniforms.uCloudCoverage.value = isSnow ? 0.95 : isRain ? 0.86 : 0.36;
 
       roadUniforms.uSkyHorizon.value.set('#22324c');
       roadUniforms.uSkyZenith.value.set('#0a101d');
@@ -1660,33 +1900,85 @@ export function buildLagoMap(
       waterUniforms.uShallowColor.value.set('#0f2830');
       waterUniforms.uSkyColor.value.set('#1c2a40');
       waterUniforms.uSunColor.value.set('#334766');
-      waterUniforms.uFogColor.value.set('#0b111c');
-      waterUniforms.uFogDensity.value = isRain ? 0.0046 : 0.0028;
+      waterUniforms.uFogColor.value.set(isSnow ? '#16222f' : '#0b111c');
+      waterUniforms.uFogDensity.value = isSnow ? 0.0042 : isRain ? 0.0046 : 0.0028;
 
-      scene.background = new THREE.Color('#0a101b');
-      scene.fog = new THREE.FogExp2('#0b111c', isRain ? 0.0046 : 0.0028);
+      bgColor.set(isSnow ? '#131e2b' : '#0a101b');
+      fogObj.color.set(isSnow ? '#16222f' : '#0b111c');
+      fogObj.density = isSnow ? 0.0042 : isRain ? 0.0046 : 0.0028;
+      scene.background = bgColor;
+      scene.fog = fogObj;
 
       keyLight.color.set('#6482b8');
-      keyLight.intensity = isRain ? 0.34 : 0.48;
-      hemiLight.color.set('#1c2c4a');
-      hemiLight.groundColor.set('#080b10');
-      hemiLight.intensity = isRain ? 0.24 : 0.32;
+      keyLight.intensity = isSnow ? 0.42 : isRain ? 0.34 : 0.48;
+      hemiLight.color.set(isSnow ? '#33496e' : '#1c2c4a');
+      hemiLight.groundColor.set(isSnow ? '#333e49' : '#080b10');
+      hemiLight.intensity = isSnow ? 0.44 : isRain ? 0.24 : 0.32;
+      rimLight.color.set('#7d94bd');
       rimLight.intensity = 0.16;
 
       warmLanternMat.emissiveIntensity = 3.2;
-      godRayGroup.visible = false;
+      leafUniforms.uLeafStrength.value = 0.0;
+      wheelPatchMat.opacity = 0.50;
+      godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 18.0;
+      blobBaseOpacity = 0.55;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.72;
-    } else if (isRain) {
-      skyUniforms.uZenith.value.set('#445261');
-      skyUniforms.uMidSky.value.set('#6e7c8a');
-      skyUniforms.uHorizon.value.set('#a3aeb8');
-      skyUniforms.uGround.value.set('#38403c');
-      skyUniforms.uCloudLit.value.set('#c4cdd6');
-      skyUniforms.uCloudShade.value.set('#5e6b78');
-      skyUniforms.uSunStrength.value = 0.12;
+    } else if (isSnow) {
+      // Pale snow day over the lake: white-grey deck, cold diffuse
+      // light, lanterns on, fog closing over the water.
+      skyUniforms.uZenith.value.set('#6d7f8f');
+      skyUniforms.uMidSky.value.set('#9db0bd');
+      skyUniforms.uHorizon.value.set('#dde5e8');
+      skyUniforms.uGround.value.set('#c3ced4');
+      skyUniforms.uCloudLit.value.set('#edf0f2');
+      skyUniforms.uCloudShade.value.set('#7f90a0');
+      skyUniforms.uSunColor.value.set('#dfe9f2');
+      skyUniforms.uSunStrength.value = 0.04;
       skyUniforms.uStarStrength.value = 0.0;
-      skyUniforms.uCloudCoverage.value = 0.88;
+      skyUniforms.uCloudCoverage.value = 0.97;
+
+      roadUniforms.uSkyHorizon.value.set('#dde5e8');
+      roadUniforms.uSkyZenith.value.set('#71808f');
+      waterUniforms.uDeepColor.value.set('#22383f');
+      waterUniforms.uShallowColor.value.set('#3d5a5e');
+      waterUniforms.uSkyColor.value.set('#aebbc2');
+      waterUniforms.uSunColor.value.set('#c3d2dc');
+      waterUniforms.uFogColor.value.set('#c0cad1');
+      waterUniforms.uFogDensity.value = 0.0040;
+
+      bgColor.set('#c0cad1');
+      fogObj.color.set('#c0cad1');
+      fogObj.density = 0.0040;
+      scene.background = bgColor;
+      scene.fog = fogObj;
+
+      keyLight.color.set('#d9e6f2');
+      keyLight.intensity = 1.30;
+      hemiLight.color.set('#b4c6d4');
+      hemiLight.groundColor.set('#e2e8ec');
+      hemiLight.intensity = 0.90;
+      rimLight.color.set('#c2d4e2');
+      rimLight.intensity = 0.14;
+
+      warmLanternMat.emissiveIntensity = 2.6;
+      leafUniforms.uLeafStrength.value = 0.04;
+      wheelPatchMat.opacity = 0.52;
+      godRayMat.opacity = 0;
+      for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 5.0;
+      blobBaseOpacity = 0.50;
+      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.50;
+    } else if (isRain) {
+      skyUniforms.uZenith.value.set('#3d4a58');
+      skyUniforms.uMidSky.value.set('#5f6c79');
+      skyUniforms.uHorizon.value.set('#939ea9');
+      skyUniforms.uGround.value.set('#38403c');
+      skyUniforms.uCloudLit.value.set('#9fa9b3');
+      skyUniforms.uCloudShade.value.set('#49535e');
+      skyUniforms.uSunColor.value.set('#c8d6e6');
+      skyUniforms.uSunStrength.value = 0.05;
+      skyUniforms.uStarStrength.value = 0.0;
+      skyUniforms.uCloudCoverage.value = 0.96;
 
       roadUniforms.uSkyHorizon.value.set('#a0acb6');
       roadUniforms.uSkyZenith.value.set('#4e5c68');
@@ -1694,59 +1986,78 @@ export function buildLagoMap(
       waterUniforms.uShallowColor.value.set('#2c595c');
       waterUniforms.uSkyColor.value.set('#8f9ca6');
       waterUniforms.uSunColor.value.set('#b8c4ce');
-      waterUniforms.uFogColor.value.set('#96a2ac');
-      waterUniforms.uFogDensity.value = 0.0036;
+      waterUniforms.uFogColor.value.set('#8b98a3');
+      waterUniforms.uFogDensity.value = 0.0042;
 
-      scene.background = new THREE.Color('#96a2ac');
-      scene.fog = new THREE.FogExp2('#96a2ac', 0.0036);
+      bgColor.set('#8b98a3');
+      fogObj.color.set('#8b98a3');
+      fogObj.density = 0.0042;
+      scene.background = bgColor;
+      scene.fog = fogObj;
 
-      keyLight.color.set('#dce4ec');
-      keyLight.intensity = 1.45;
-      hemiLight.color.set('#98a8b8');
+      keyLight.color.set('#c8d6e6');
+      keyLight.intensity = 1.15;
+      hemiLight.color.set('#788a9e');
       hemiLight.groundColor.set('#394338');
-      hemiLight.intensity = 0.78;
-      rimLight.intensity = 0.42;
+      hemiLight.intensity = 0.62;
+      rimLight.color.set('#aebfd2');
+      rimLight.intensity = 0.15;
 
       warmLanternMat.emissiveIntensity = 2.0;
-      godRayGroup.visible = false;
+      leafUniforms.uLeafStrength.value = 0.06;
+      wheelPatchMat.opacity = 0.62;
+      godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = 0;
+      blobBaseOpacity = 0.52;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.56;
     } else {
-      // Iconic Golden-Hour Sun-Drenched Bosco Verde & Lago di Sera look!
-      skyUniforms.uZenith.value.set('#275c96');
-      skyUniforms.uMidSky.value.set('#7aa3c8');
-      skyUniforms.uHorizon.value.set('#e2d2ae');
-      skyUniforms.uGround.value.set('#3a483a');
-      skyUniforms.uCloudLit.value.set('#fff5dc');
-      skyUniforms.uCloudShade.value.set('#86939e');
-      skyUniforms.uSunStrength.value = 1.05;
+      // Blue-hour dusk forest (Hugo's Shorts reference): overcast cyan-grey
+      // sky, diffuse cold light, no hard sun; warm lanterns/lights carry
+      // the amber side. Day stays readable and transitions to Night/Rain
+      // through the same blender values.
+      skyUniforms.uZenith.value.set('#2c4f66');
+      skyUniforms.uMidSky.value.set('#5f8496');
+      skyUniforms.uHorizon.value.set('#c3d6d8');
+      skyUniforms.uGround.value.set('#22302c');
+      skyUniforms.uCloudLit.value.set('#cfdde0');
+      skyUniforms.uCloudShade.value.set('#465e6a');
+      skyUniforms.uSunColor.value.set('#ffd9a8');
+      skyUniforms.uSunStrength.value = 0.45;
       skyUniforms.uStarStrength.value = 0.0;
-      skyUniforms.uCloudCoverage.value = 0.46;
+      skyUniforms.uCloudCoverage.value = 0.64;
 
-      roadUniforms.uSkyHorizon.value.set('#e0cf9f');
-      roadUniforms.uSkyZenith.value.set('#5a7562');
-      waterUniforms.uDeepColor.value.set('#134650');
-      waterUniforms.uShallowColor.value.set('#276a6c');
-      waterUniforms.uSkyColor.value.set('#9ab7c8');
-      waterUniforms.uSunColor.value.set('#ffe09e');
-      waterUniforms.uFogColor.value.set('#c4ba9b');
-      waterUniforms.uFogDensity.value = 0.00165;
+      roadUniforms.uSkyHorizon.value.set('#c3d6d8');
+      roadUniforms.uSkyZenith.value.set('#33504e');
+      waterUniforms.uDeepColor.value.set('#0e323c');
+      waterUniforms.uShallowColor.value.set('#1d4f52');
+      waterUniforms.uSkyColor.value.set('#7d9aa8');
+      waterUniforms.uSunColor.value.set('#e8c898');
+      waterUniforms.uFogColor.value.set('#93aeb6');
+      waterUniforms.uFogDensity.value = 0.00215;
 
-      scene.background = new THREE.Color('#c4ba9b');
-      scene.fog = new THREE.FogExp2('#c4ba9b', 0.00165);
+      bgColor.set('#93aeb6');
+      fogObj.color.set('#93aeb6');
+      fogObj.density = 0.00215; // aerial perspective, blue-grey distance
+      scene.background = bgColor;
+      scene.fog = fogObj;
 
-      keyLight.color.set('#ffe4b5');
-      keyLight.intensity = 2.85;
-      hemiLight.color.set('#96bce3');
-      hemiLight.groundColor.set('#3b4931');
-      hemiLight.intensity = 0.82;
-      rimLight.intensity = 0.68;
+      // Diffuse cold key (overcast dusk): soft shadows, no hard sun disc
+      // glare; hemi sky fill carries the blue-grey ambient.
+      keyLight.color.set('#cfe0ea');
+      keyLight.intensity = 2.35;
+      hemiLight.color.set('#7d99ac');
+      hemiLight.groundColor.set('#26332a');
+      hemiLight.intensity = 0.88;
+      rimLight.color.set('#a8c8d8');
+      rimLight.intensity = 0.24;
 
-      warmLanternMat.emissiveIntensity = 1.65;
-      godRayGroup.visible = true;
-      godRayMat.opacity = 0.26;
-      for (const pl of lakePointLights) pl.intensity = 0;
-      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.30;
+      warmLanternMat.emissiveIntensity = 2.6; // amber lanterns already on at dusk
+      leafUniforms.uLeafStrength.value = 0.16;
+      wheelPatchMat.opacity = 0.72;
+      godRayMat.opacity = 0.04;
+      for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 7.0;
+      blobBaseOpacity = 0.58;
+      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.08;
     }
   };
 
@@ -1767,23 +2078,56 @@ export function buildLagoMap(
     sh.g.position.set(x, roadY, z);
     sh.g.rotation.y = yawRad;
     sh.m.scale.set(1, 1, Math.max(0.65, scaleZ));
-    sh.sMat.opacity = Math.max(0.15, (currentNight ? 0.55 : 0.76) * (1 - liftRatio * 0.7));
+    sh.sMat.opacity = Math.max(0.12, blobBaseOpacity * (1 - liftRatio * 0.7));
   };
 
   return {
     group,
     applyTheme: (theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) => {
+      const wasNight = currentNight;
       currentNight = theme.id !== 'daylight';
-      updateAtmosphere();
-      targetScene.environmentIntensity = currentNight ? 0.26 : 1.05;
-      renderer.toneMappingExposure = currentNight ? 0.92 : 1.12;
+      lastRenderer = renderer;
+      void targetScene;
+      if (!atmosphereReady) {
+        atmosphereReady = true;
+        applyAtmosphereInstant();
+        return;
+      }
+      const warm = wasNight !== currentNight || (atmosphere.active && transitionWarm);
+      beginAtmosphereTransition(warm);
+    },
+    atmosphereActive: () => atmosphere.active,
+    setEnvironmentQualityFactor: (factor: number) => {
+      envQualityFactor = factor;
+      scene.environmentIntensity = displayedEnvBase * factor;
+    },
+    // Controller multiplies this base by the quality factor instead of
+    // overwriting it with the Grid theme intensity (was 1.05 -> 1.72, +64%).
+    environmentIntensityBase: (theme: StudioTheme) =>
+      theme.id === 'daylight'
+        ? currentWeather === 'rain'
+          ? 0.55
+          : currentWeather === 'snow'
+            ? 0.8
+            : 1.05
+        : currentWeather === 'snow'
+          ? 0.34
+          : 0.26,
+    setSnowAmount: (amount: number) => {
+      roadUniforms.uSnowAmount.value = Math.max(0, Math.min(1, amount));
     },
     setWeather: (weather: WeatherId) => {
       currentWeather = weather;
-      updateAtmosphere();
+      if (!atmosphereReady) {
+        applyAtmosphereInstant();
+        return;
+      }
+      beginAtmosphereTransition(atmosphere.active && transitionWarm);
     },
     setShadowQuality: (enabled: boolean, mapSize: number) => {
       keyLight.castShadow = enabled && !isSoftwareGl;
+      lastSnapX = Number.NaN;
+      lastSnapZ = Number.NaN;
       if (keyLight.shadow.mapSize.width !== mapSize) {
         keyLight.shadow.mapSize.set(mapSize, mapSize);
         keyLight.shadow.map?.dispose();
@@ -1805,15 +2149,23 @@ export function buildLagoMap(
       const roadY = queryLagoRoad(centerX, centerZ).roadY;
       updateSingleShadow(primaryShadow, true, centerX, centerZ, scaleZ, liftRatio, yawRad);
 
-      // Keep sky dome & tight directional shadow frustum smoothly centered on player car
+      // Sky dome follows the car; the shadow frustum follows in texel steps so
+      // shadow edges do not shimmer/swim while driving (44 m frustum width).
       skyDome.position.set(centerX, roadY, centerZ);
-      keyLight.position.set(
-        centerX + keyLightOffset.x,
-        roadY + keyLightOffset.y,
-        centerZ + keyLightOffset.z
-      );
-      keyLight.target.position.set(centerX, roadY + 0.5, centerZ);
-      keyLight.target.updateMatrixWorld();
+      const shadowTexelWorld = 44.0 / Math.max(512, keyLight.shadow.mapSize.width);
+      const snapX = Math.round(centerX / shadowTexelWorld) * shadowTexelWorld;
+      const snapZ = Math.round(centerZ / shadowTexelWorld) * shadowTexelWorld;
+      if (snapX !== lastSnapX || snapZ !== lastSnapZ) {
+        lastSnapX = snapX;
+        lastSnapZ = snapZ;
+        keyLight.position.set(
+          snapX + keyLightOffset.x,
+          roadY + keyLightOffset.y,
+          snapZ + keyLightOffset.z
+        );
+        keyLight.target.position.set(snapX, roadY + 0.5, snapZ);
+        keyLight.target.updateMatrixWorld();
+      }
 
       // Move 2 warm lakeside PointLights to nearest vintage lamps at night
       if (currentNight && !isSoftwareGl && lakeLamps.length > 0) {
@@ -1842,6 +2194,21 @@ export function buildLagoMap(
         lakePointLights[1].position.set(lm2.x, lm2.y + 4.4, lm2.z);
       }
     },
+    updateCarWheelShadows: (wheels, scaleX = 1.0, scaleZ = 1.0) => {
+      for (let i = 0; i < wheelPatchMeshes.length; i++) {
+        const wm = wheelPatchMeshes[i];
+        const w = wheels[i];
+        if (!w || !w.grounded) {
+          wm.visible = false;
+          continue;
+        }
+        wm.visible = true;
+        wm.position.set(w.x * scaleX, 0.052, w.z * scaleZ);
+        wm.rotation.y = w.yaw;
+        const rScale = Math.max(0.85, Math.min(1.38, w.radius / 0.34));
+        wm.scale.set(rScale, 1, rScale);
+      }
+    },
     updateSecondCarShadow: (visible, cx, cz, sz = 1, lr = 0, yr = 0) => {
       updateSingleShadow(secondShadow, visible, cx, cz, sz, lr, yr);
     },
@@ -1851,8 +2218,10 @@ export function buildLagoMap(
       updateSingleShadow(sh, visible, cx, cz, sz, lr, yr);
     },
     updateSky: (dt: number) => {
+      atmosphere.step(dt);
       skyElapsed += dt;
       skyUniforms.uTime.value = skyElapsed;
+      leafUniforms.uLeafTime.value = skyElapsed;
       roadUniforms.uRainTime.value = skyElapsed;
       waterUniforms.uTime.value = skyElapsed;
     },

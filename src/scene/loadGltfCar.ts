@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BMW_DIMS } from './carConfig';
-import { applyAutomotiveGlassFresnel, CarMaterials } from './materials';
+import { applyAutomotiveGlassFresnel, CarMaterials, TIRE_SNOW_UNIFORM } from './materials';
 import {
   createAirbagTextileTextures,
   createLiveDashboardCluster,
@@ -90,7 +91,34 @@ export interface HazardLightCoords {
   rearZ: number;
 }
 
+/** Measured per-model camera anchors, car-local meters (nose +Z, ground y=0). */
+export interface CarCameraAnchors {
+  /** Driver eye point, derived from the measured steering wheel position. */
+  eye: { x: number; y: number; z: number };
+  /** Hood-mount point, just above the measured hood panel. */
+  hood: { x: number; y: number; z: number };
+  /** Overall body height (roof) and length, for chase framing. */
+  bodyHeight: number;
+  bodyLength: number;
+}
+
+export interface WiperRig {
+  /** Tilt groups at the cowl pivots (children of the cabin anchor). */
+  pivots: THREE.Group[];
+  /** Sweep groups; rotation.z is driven by setAngle. */
+  sweeps: THREE.Group[];
+  /** 0 = parked along the cowl, 1 = full sweep. */
+  setAngle: (angle01: number) => void;
+  /** Pivot |x| in car-local metres (shader clearing sector). */
+  pivotX: number;
+  /** Measured windshield bbox, car-local metres (null if not found). */
+  bounds: {
+    minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number;
+  } | null;
+}
+
 export interface AdaptedCarRig {
+  cameraAnchors: CarCameraAnchors;
   root: THREE.Group;
   bodyAssembly: THREE.Group;
   carScale: { sx: number; sy: number; sz: number };
@@ -100,6 +128,7 @@ export interface AdaptedCarRig {
   leftDoorPivots: THREE.Group[];
   rightDoorPivots: THREE.Group[];
   steeringWheel: THREE.Object3D | null;
+  wipers: WiperRig;
   airbags: AirbagRig;
   hazardLights: HazardLightRig;
   dashboard: LiveDashboardCluster;
@@ -287,94 +316,18 @@ export function buildAirbagRig(
   };
 }
 
-function createAmberGlowSpriteTexture(): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    const cx = size / 2;
-    const g = ctx.createRadialGradient(cx, cx, 0, cx, cx, cx);
-    g.addColorStop(0.0, 'rgba(255, 245, 200, 1.0)');
-    g.addColorStop(0.18, 'rgba(255, 168, 28, 0.92)');
-    g.addColorStop(0.45, 'rgba(255, 118, 0, 0.38)');
-    g.addColorStop(0.76, 'rgba(255, 92, 0, 0.09)');
-    g.addColorStop(1.0, 'rgba(255, 80, 0, 0.0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, size, size);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 /**
- * Builds crisp 6-point amber hazard warning lights (recessed LED strips + soft radial additive light halos
- * + real front/rear amber PointLights casting orange spill onto dark pavement) anchored to the car!
+ * Hazard warning lights: the model's OWN turn-signal optics blink amber
+ * (turnSignalAmber material assigned to the signal meshes of all three
+ * models in classifyMaterial) + real front/rear amber SpotLights casting
+ * orange spill onto dark pavement. No external yellow strip meshes.
  */
 export function buildHazardLightRig(
   frontParentL: THREE.Group,
-  frontParentR: THREE.Group,
   rearParent: THREE.Group,
-  ownedGeos: THREE.BufferGeometry[],
-  ownedMats: THREE.Material[],
-  coords?: HazardLightCoords,
-  mirrorParentL?: THREE.Group,
-  mirrorParentR?: THREE.Group,
-  ownedTextures?: THREE.Texture[]
+  setTurnSignal: (on: boolean) => void,
+  coords?: HazardLightCoords
 ): HazardLightRig {
-  const amberMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#ff8000'),
-    emissive: new THREE.Color('#ff5e00'),
-    emissiveIntensity: 6.2,
-    roughness: 0.12,
-    metalness: 0.02,
-    toneMapped: false,
-  });
-  const glowTex = createAmberGlowSpriteTexture();
-  if (ownedTextures) ownedTextures.push(glowTex);
-  const spriteMat = new THREE.SpriteMaterial({
-    map: glowTex,
-    color: new THREE.Color('#ff7b00'),
-    transparent: true,
-    opacity: 0.9,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    toneMapped: false,
-  });
-  ownedMats.push(amberMat, spriteMat);
-
-  const frontGeo = new THREE.BoxGeometry(0.095, 0.016, 0.014);
-  const rearGeo = new THREE.BoxGeometry(0.135, 0.016, 0.014);
-  const mirrorGeo = new THREE.BoxGeometry(0.085, 0.012, 0.016);
-  ownedGeos.push(frontGeo, rearGeo, mirrorGeo);
-
-  const visualNodes: THREE.Object3D[] = [];
-  const addHazardCorner = (
-    parent: THREE.Group,
-    geo: THREE.BufferGeometry,
-    wx: number,
-    wy: number,
-    wz: number,
-    haloSize: number,
-    haloOffsetZ: number
-  ) => {
-    const lx = wx - parent.position.x;
-    const ly = wy - parent.position.y;
-    const lz = wz - parent.position.z;
-
-    const core = new THREE.Mesh(geo, amberMat);
-    core.position.set(lx, ly, lz);
-    core.visible = false;
-    core.frustumCulled = false;
-    parent.add(core);
-    visualNodes.push(core);
-    void haloSize;
-    void haloOffsetZ;
-  };
-
   const c = coords ?? {
     frontX: 0.69,
     frontY: 0.68,
@@ -383,35 +336,6 @@ export function buildHazardLightRig(
     rearY: 0.85,
     rearZ: -2.18,
   };
-
-  // Place outer corner amber turn signals + soft light coronas neatly tucked inside headlight/taillight housings
-  addHazardCorner(frontParentL, frontGeo, c.frontX - 0.01, c.frontY - 0.01, c.frontZ + 0.02, 0.44, 0.035);
-  addHazardCorner(frontParentR, frontGeo, -(c.frontX - 0.01), c.frontY - 0.01, c.frontZ + 0.02, 0.44, 0.035);
-  addHazardCorner(rearParent, rearGeo, c.rearX - 0.05, c.rearY - 0.008, c.rearZ - 0.015, 0.42, -0.04);
-  addHazardCorner(rearParent, rearGeo, -(c.rearX - 0.05), c.rearY - 0.008, c.rearZ - 0.015, 0.42, -0.04);
-
-  if (mirrorParentL) {
-    addHazardCorner(
-      mirrorParentL,
-      mirrorGeo,
-      mirrorParentL.position.x + 0.052,
-      mirrorParentL.position.y + 0.008,
-      mirrorParentL.position.z + 0.055,
-      0.22,
-      0.03
-    );
-  }
-  if (mirrorParentR) {
-    addHazardCorner(
-      mirrorParentR,
-      mirrorGeo,
-      mirrorParentR.position.x - 0.052,
-      mirrorParentR.position.y + 0.008,
-      mirrorParentR.position.z + 0.055,
-      0.22,
-      0.03
-    );
-  }
 
   // Forward- & rear-facing amber SpotLights cast warm orange spill onto dark asphalt with ZERO hotspot on hood or trunk!
   const frontAmberLight = new THREE.SpotLight('#ff7e00', 0, 18, Math.PI * 0.48, 0.78, 1.35);
@@ -444,9 +368,7 @@ export function buildHazardLightRig(
 
   return {
     setState(blinkOn: boolean) {
-      for (const n of visualNodes) {
-        n.visible = blinkOn;
-      }
+      setTurnSignal(blinkOn);
       frontAmberLight.intensity = blinkOn ? 24.0 : 0;
       rearAmberLight.intensity = blinkOn ? 22.0 : 0;
     },
@@ -468,6 +390,10 @@ const SKIP_PATTERNS_G82: RegExp[] = [
   /^M4_2024_v8_/,
   /^M4_2024_unused/,
   /^M4_2024_needle_speedo/,
+  // Leftover model gauges in front of the live dash screen (double
+  // screen / hidden speedometer, Hugo 2026-12-24).
+  /^M4_2024_dash_tach/,
+  /^M4_2024_gearUI/,
 ];
 
 const SKIP_PATTERNS_F82: RegExp[] = [
@@ -482,9 +408,19 @@ const SKIP_PATTERNS_F82: RegExp[] = [
   /^ARm4_fender_trim_R$/,
   /^ARm4_header_i6$/,
   /^ARm4_gts_pad$/,
+  // Debadged (Hugo 2026-12-24): nose/trunk logo nodes incl. their black
+  // backing plates, rear badge, model gauge needles behind the live
+  // cluster plane.
+  /^ARm4_F_logo_M$/,
+  /^ARm4_R_logo_M$/,
+  /^ARm4_m4_badge_black$/,
+  /^ARm4_needle_/,
 ];
 
-const SKIP_PATTERNS_X7: RegExp[] = [];
+const SKIP_PATTERNS_X7: RegExp[] = [
+  // Debadged: rear lettering + M stripes node (all 4 children).
+  /^inmx7m60i_lettering$/,
+];
 
 function shouldSkipNode(name: string, variant: GltfCarVariant): boolean {
   const list =
@@ -492,8 +428,22 @@ function shouldSkipNode(name: string, variant: GltfCarVariant): boolean {
   return list.some((rx) => rx.test(name));
 }
 
+/**
+ * Debadging (Hugo 2026-12-24: "enleve le logo des voitures"). Every
+ * badge/logo/lettering sub-mesh is hidden at load (visible=false before
+ * the deformable bake, so it leaves skinning/shadows/detachables too).
+ * Audited per model: badges sit on separate panels, so hiding leaves
+ * no hole; the two backing pieces that would ghost are named exactly.
+ * F82 sparse interior geometry whose name merely contains "badge" is
+ * NOT a logo and is excluded (re-materialised as interior trim).
+ */
 function isBadgeMesh(mesh: THREE.Mesh, variant: GltfCarVariant): boolean {
   const matName = (mesh.material as THREE.Material | undefined)?.name ?? '';
+  if (variant === 'f82' && /^ARm4_interior_.*badge/i.test(mesh.name)) {
+    return false;
+  }
+  if (mesh.name === 'M4_2024_grille_F_competi_M4_2024_silver_0') return true;
+  if (mesh.name === 'ARm4_steer_carbon_ARm4_common_chrome_0') return true;
   if (variant === 'g82') {
     return /badge/i.test(mesh.name) || /badge/i.test(matName);
   }
@@ -686,7 +636,7 @@ function applyPlanarWindshieldUVs(mesh: THREE.Mesh): void {
  * Projects clean driver-facing [0..1] UVs onto a baked car-space dashboard display mesh
  * (+X is driver-left => u=0, -X is driver-right => u=1, +Y is screen-top => v=1).
  */
-function applyDriverFacingDashboardUVs(mesh: THREE.Mesh): void {
+function applyDriverFacingDashboardUVs(mesh: THREE.Mesh, curvedScreen = false): void {
   const pos = mesh.geometry.getAttribute('position');
   if (!pos) return;
   mesh.geometry.computeBoundingBox();
@@ -694,10 +644,56 @@ function applyDriverFacingDashboardUVs(mesh: THREE.Mesh): void {
   if (!bb) return;
   const dx = Math.max(1e-4, bb.max.x - bb.min.x);
   const dy = Math.max(1e-4, bb.max.y - bb.min.y);
+  // Curved/raked screens (G82/X7 combined dash): v from y alone
+  // compresses the texture where the surface runs mostly in z.
+  // Project (y,z) onto its principal axis (PCA) so v follows surface
+  // arc length instead; flat synthetic planes keep the plain y-v.
+  let axisY = 1;
+  let axisZ = 0;
+  let projMin = bb.min.y;
+  let projSpan = dy;
+  if (curvedScreen && pos.count > 2) {
+    let my = 0;
+    let mz = 0;
+    for (let i = 0; i < pos.count; i++) {
+      my += pos.getY(i);
+      mz += pos.getZ(i);
+    }
+    my /= pos.count;
+    mz /= pos.count;
+    let syy = 0;
+    let szz = 0;
+    let syz = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const ey = pos.getY(i) - my;
+      const ez = pos.getZ(i) - mz;
+      syy += ey * ey;
+      szz += ez * ez;
+      syz += ey * ez;
+    }
+    // Principal eigenvector of the 2x2 covariance (closed form).
+    const theta = 0.5 * Math.atan2(2 * syz, syy - szz);
+    axisY = Math.cos(theta);
+    axisZ = Math.sin(theta);
+    if (axisY < 0) {
+      axisY = -axisY;
+      axisZ = -axisZ;
+    }
+    projMin = Infinity;
+    let projMax = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const p = pos.getY(i) * axisY + pos.getZ(i) * axisZ;
+      if (p < projMin) projMin = p;
+      if (p > projMax) projMax = p;
+    }
+    projSpan = Math.max(1e-4, projMax - projMin);
+  }
   const uvs = new Float32Array(pos.count * 2);
   for (let i = 0; i < pos.count; i++) {
     const u = (bb.max.x - pos.getX(i)) / dx;
-    const v = (pos.getY(i) - bb.min.y) / dy;
+    const v = curvedScreen
+      ? (pos.getY(i) * axisY + pos.getZ(i) * axisZ - projMin) / projSpan
+      : (pos.getY(i) - bb.min.y) / dy;
     uvs[i * 2] = Math.max(0, Math.min(1, u));
     uvs[i * 2 + 1] = Math.max(0, Math.min(1, v));
   }
@@ -706,8 +702,8 @@ function applyDriverFacingDashboardUVs(mesh: THREE.Mesh): void {
 
 function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.30): THREE.MeshPhysicalMaterial {
   const sideGlass = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#16242e'),
-    metalness: 0.06,
+    color: new THREE.Color('#283a42'),
+    metalness: 0.0,
     roughness: 0.016,
     ior: 1.52,
     reflectivity: 1.0,
@@ -717,10 +713,10 @@ function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.30)
     transparent: true,
     opacity: Math.min(0.32, opacity),
     depthWrite: false,
-    envMapIntensity: 1.90,
+    envMapIntensity: 0.85,
     side: THREE.DoubleSide,
   });
-  applyAutomotiveGlassFresnel(sideGlass, 0.24, 0.66);
+  applyAutomotiveGlassFresnel(sideGlass, 0.16, 0.52);
   ownedMaterials.push(sideGlass);
   return sideGlass;
 }
@@ -738,12 +734,14 @@ function createPerformanceTireMaterial(
   const rStr = Math.max(0.25, tireRadius).toFixed(4);
   const wStr = Math.max(0.09, tireHalfW).toFixed(4);
   const tireMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#252a33'),
-    roughness: 0.78,
-    metalness: 0.05,
-    envMapIntensity: 0.68,
+    // Dusty warm-dark rubber (shader below paints the tread/sidewall tones)
+    color: new THREE.Color('#211e1b'),
+    roughness: 0.90,
+    metalness: 0.0,
+    envMapIntensity: 0.3,
   });
   tireMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTireSnow = TIRE_SNOW_UNIFORM;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -761,6 +759,7 @@ function createPerformanceTireMaterial(
       .replace(
         '#include <common>',
         `#include <common>
+        uniform float uTireSnow;
         varying vec3 vTireLocalPos;
         varying vec3 vTireLocalNorm;`
       )
@@ -781,7 +780,7 @@ function createPerformanceTireMaterial(
         float sipeGroove = smoothstep(0.84, 0.96, sin(sipePhase)) * smoothstep(0.10, 0.28, abs(tU));
         float centerSipe = smoothstep(0.88, 0.98, sin(tAng * 44.0 - tU * 9.0)) * (1.0 - smoothstep(0.12, 0.22, abs(tU)));
         float treadCut = clamp(max(longGroove, max(sipeGroove * 0.78, centerSipe * 0.65)), 0.0, 1.0);
-        vec3 treadRubber = mix(vec3(0.072, 0.080, 0.095), vec3(0.015, 0.017, 0.021), treadCut);
+        vec3 treadRubber = mix(vec3(0.058, 0.054, 0.049), vec3(0.013, 0.012, 0.011), treadCut);
 
         // 2. Molded tire sidewall: rim-protector bead, concentric satin ribs, shoulder lugs & embossed markings
         float beadRing = smoothstep(0.018, 0.005, abs(tRad - 0.73)) + smoothstep(0.016, 0.004, abs(tRad - 0.78));
@@ -791,12 +790,23 @@ function createPerformanceTireMaterial(
         // Subtle radial embossed sidewall markings in 4 quadrants around the velvet band
         float quadArc = smoothstep(0.12, 0.45, abs(sin(tAng * 2.0)));
         float letterTicks = smoothstep(0.55, 0.92, sin(tAng * 124.0)) * smoothstep(0.825, 0.842, tRad) * (1.0 - smoothstep(0.865, 0.882, tRad)) * quadArc;
-        vec3 sideRubber = vec3(0.048, 0.055, 0.066);
-        sideRubber = mix(sideRubber, vec3(0.028, 0.032, 0.040), velvetBand * 0.65);
-        sideRubber += vec3(0.034, 0.038, 0.046) * clamp(beadRing * 0.75 + shoulderRib * 0.75 + shoulderLug * 0.55, 0.0, 1.0);
-        sideRubber += vec3(0.060, 0.066, 0.076) * letterTicks;
+        vec3 sideRubber = vec3(0.042, 0.040, 0.037);
+        sideRubber = mix(sideRubber, vec3(0.026, 0.024, 0.022), velvetBand * 0.65);
+        sideRubber += vec3(0.030, 0.028, 0.025) * clamp(beadRing * 0.75 + shoulderRib * 0.75 + shoulderLug * 0.55, 0.0, 1.0);
+        sideRubber += vec3(0.052, 0.049, 0.045) * letterTicks;
 
-        diffuseColor.rgb = mix(treadRubber, sideRubber, isSidewall);`
+        diffuseColor.rgb = mix(treadRubber, sideRubber, isSidewall);
+        if (uTireSnow > 0.01) {
+          // Snow packs into the tread grooves first, then dusts the
+          // tread blocks and the sidewall shoulder.
+          float snowPack = uTireSnow * (
+            treadCut * (1.0 - isSidewall) * 0.98 +
+            (1.0 - isSidewall) * 0.34 +
+            isSidewall * smoothstep(0.68, 0.98, tRad) * 0.38
+          );
+          diffuseColor.rgb = mix(
+            diffuseColor.rgb, vec3(0.80, 0.84, 0.88), clamp(snowPack, 0.0, 0.94));
+        }`
       )
       .replace(
         '#include <normal_fragment_maps>',
@@ -823,10 +833,10 @@ function createPerformanceTireMaterial(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float isSwR = smoothstep(0.46, 0.68, abs(normalize(vTireLocalNorm).x));
-        roughnessFactor = mix(0.86, 0.72, isSwR);`
+        roughnessFactor = mix(0.92, 0.88, isSwR);`
       );
   };
-  tireMat.customProgramCacheKey = () => `perf-tire-sculpted-${rStr}-${wStr}`;
+  tireMat.customProgramCacheKey = () => `perf-tire-sculpted-snow-${rStr}-${wStr}`;
   ownedMaterials.push(tireMat);
   return tireMat;
 }
@@ -841,6 +851,8 @@ function upgradeGltfMaterial(
   ownedTextures: THREE.Texture[],
   maxAniso: number,
   dashboardMat: THREE.MeshStandardMaterial,
+  centerScreenMat: THREE.MeshStandardMaterial,
+  combinedDashMat: THREE.MeshStandardMaterial,
   dashboardMeshes: Set<THREE.Mesh>,
   sharedTireMat: THREE.MeshStandardMaterial,
   sharedSideGlassMat: THREE.MeshPhysicalMaterial,
@@ -859,7 +871,10 @@ function upgradeGltfMaterial(
       return;
     }
     if (matName === 'etkc_screen' || /etkc_screen/i.test(mesh.name)) {
-      mesh.material = dashboardMat;
+      // Hugo 2026-12-25: needle speedometer behind the wheel + ONE
+      // screen in the middle. This original centre screen is that one
+      // live infotainment display; the needle cluster is separate.
+      mesh.material = centerScreenMat;
       dashboardMeshes.add(mesh);
       return;
     }
@@ -997,12 +1012,17 @@ function upgradeGltfMaterial(
       mesh.material = materials.mirrorGlass;
       return;
     }
-    if (
-      matName === 'inmx7m60i_dashscreen' ||
-      matName === 'inmx7m60i_navscreen' ||
-      /dashscreen|navscreen/i.test(mesh.name)
-    ) {
-      mesh.material = dashboardMat;
+    if (matName === 'inmx7m60i_navscreen' || /navscreen/i.test(mesh.name)) {
+      // The nav screen sits entirely inside the dash screen's footprint
+      // at the same depth: both showing the full cluster z-fought and
+      // hid the speedometer. Hide it; the dash screen covers the area.
+      mesh.visible = false;
+      return;
+    }
+    if (matName === 'inmx7m60i_dashscreen' || /dashscreen/i.test(mesh.name)) {
+      // Wide curved surface: needle cluster driver-side + one centre
+      // screen drawn on it (navscreen subset stays hidden, no double).
+      mesh.material = combinedDashMat;
       dashboardMeshes.add(mesh);
       return;
     }
@@ -1128,7 +1148,9 @@ function upgradeGltfMaterial(
         mesh.visible = false;
         return;
       }
-      mesh.material = dashboardMat;
+      // Wide curved surface: needle cluster driver-side + one centre
+      // screen (Hugo 2026-12-25), not a digital cluster over the dials.
+      mesh.material = combinedDashMat;
       dashboardMeshes.add(mesh);
       return;
     }
@@ -1318,7 +1340,7 @@ export async function loadAdaptedGltfBMW(
   const ownedMaterials: THREE.Material[] = [];
   const ownedGeometries: THREE.BufferGeometry[] = [];
   const ownedTextures: THREE.Texture[] = [];
-  const dashboard = createLiveDashboardCluster(maxAniso);
+  const dashboard = createLiveDashboardCluster(maxAniso, variant);
   const dashboardMeshes = new Set<THREE.Mesh>();
 
   const rawScene = gltf.scene;
@@ -1588,12 +1610,12 @@ export async function loadAdaptedGltfBMW(
 
   // Shared per-car PBR materials (allocated ONCE per vehicle -> zero draw-call bloat, 60 FPS preserved!)
   const sharedTireMat = createPerformanceTireMaterial(ownedMaterials, localTireRadius, localTireHalfW);
-  const sharedSideGlassMat = createSideTintedGlass(ownedMaterials, 0.30);
+  const sharedSideGlassMat = createSideTintedGlass(ownedMaterials, 0.22);
   const sharedAlumMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#cfd8e4'),
     metalness: 0.90,
-    roughness: 0.17,
-    envMapIntensity: 1.50,
+    roughness: 0.23,
+    envMapIntensity: 1.15,
   });
   const sharedAlcantaraMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#232934'),
@@ -1642,6 +1664,7 @@ export async function loadAdaptedGltfBMW(
   let steeringWheel: THREE.Object3D | null = null;
   let measuredSteerPos: THREE.Vector3 | undefined;
   let measuredDashPos: THREE.Vector3 | undefined;
+  const windshieldBox = new THREE.Box3();
 
   const addBakedDeformablePart = (
     partObj: THREE.Object3D,
@@ -1675,7 +1698,9 @@ export async function loadAdaptedGltfBMW(
       geom.computeBoundingSphere();
 
       if (dashboardMeshes.has(m)) {
-        applyDriverFacingDashboardUVs(m);
+        // G82/X7 dashboard meshes are the curved combined screens;
+        // the F82 etkc centre screen keeps the flat y-v mapping.
+        applyDriverFacingDashboardUVs(m, variant !== 'f82');
       }
 
       m.position.set(0, 0, 0);
@@ -1715,6 +1740,9 @@ export async function loadAdaptedGltfBMW(
     if (/^(M4_2024_dash|inmx7m60i_dash|ARm4_interior)$/i.test(name) && !tmpBox.isEmpty()) {
       measuredDashPos = partCenter.clone();
     }
+    if (panel === 'windshield' && !tmpBox.isEmpty()) {
+      windshieldBox.union(tmpBox);
+    }
 
     const castsExteriorShadow =
       panel !== 'interior' &&
@@ -1742,27 +1770,28 @@ export async function loadAdaptedGltfBMW(
         o.frustumCulled = false;
         ownedGeometries.push(o.geometry);
         if (isBadgeMesh(o, variant)) {
-          const origStd = o.material as THREE.MeshStandardMaterial | undefined;
+          // Debadged: hide before the deformable bake collects visible
+          // meshes, so logos leave rendering, shadows, skinning and
+          // detachable groups in one move. No transparent material, no
+          // ghost outline (backing plates are in the predicate).
+          o.visible = false;
+          o.castShadow = false;
+          o.receiveShadow = false;
+          return;
+        }
+        if (variant === 'f82' && /^ARm4_interior_.*badge/i.test(o.name)) {
+          // Sparse interior geometry, not a logo: plain trim, not chrome.
+          o.material = materials.interiorTrim;
           o.castShadow = false;
           o.receiveShadow = true;
-          if (origStd && origStd.isMeshStandardMaterial && origStd.map) {
-            origStd.map.colorSpace = THREE.SRGBColorSpace;
-            origStd.map.anisotropy = maxAniso;
-            ownedTextures.push(origStd.map);
-            origStd.color.set('#ffffff');
-            origStd.roughness = 0.14;
-            origStd.metalness = 0.24;
-            origStd.envMapIntensity = 1.4;
-            ownedMaterials.push(origStd);
-          } else if (/common_black/i.test(origMatName)) {
-            o.material = materials.glossBlackTrim;
-          } else if (/letter|badge_comp|badge1|Details_D/i.test(o.name) || /letter/i.test(name)) {
-            o.material = materials.chrome;
-          } else if (role === 'wheelSpin') {
-            o.material = materials.alloyMachined;
-          } else {
-            o.material = materials.chrome;
-          }
+          return;
+        }
+        if (variant === 'f82' && /ARm4_Details_D/i.test(o.name)) {
+          // Grille/fender/cowl trim whose atlas contains badge artwork:
+          // keep the trim geometry, neutralise the branded texture.
+          o.material = materials.glossBlackTrim;
+          o.castShadow = false;
+          o.receiveShadow = true;
           return;
         }
         o.castShadow = castsExteriorShadow;
@@ -1788,6 +1817,8 @@ export async function loadAdaptedGltfBMW(
           ownedTextures,
           maxAniso,
           dashboard.material,
+          dashboard.centerMaterial,
+          dashboard.combinedMaterial,
           dashboardMeshes,
           sharedTireMat,
           sharedSideGlassMat,
@@ -1962,7 +1993,8 @@ export async function loadAdaptedGltfBMW(
         cc.pivot.add(calGroup);
       }
 
-      // Flush 5-lug machined chrome wheel bolts + center hub cap roundel on every wheel corner
+      // Flush 5-lug machined chrome wheel bolts + plain dark center hub
+      // cap on every wheel corner (debadged: no procedural roundel)
       const outerHubX = cc.side * (hubFaceAbsX > 0.025 ? hubFaceAbsX + 0.004 : measuredRimHalfW * 0.58);
       const hubRing = new THREE.Mesh(hubCapRingGeo, materials.chrome);
       hubRing.name = `Wheel_HubCapRing_${cc.key}`;
@@ -1970,7 +2002,7 @@ export async function loadAdaptedGltfBMW(
       hubRing.frustumCulled = false;
       cc.spinGroup.add(hubRing);
 
-      const hubFace = new THREE.Mesh(hubCapFaceGeo, materials.bmwRoundel);
+      const hubFace = new THREE.Mesh(hubCapFaceGeo, materials.alloyForgedDark);
       hubFace.name = `Wheel_HubCapFace_${cc.key}`;
       hubFace.position.set(outerHubX + cc.side * 0.006, 0, 0);
       hubFace.rotation.y = cc.side > 0 ? Math.PI / 2 : -Math.PI / 2;
@@ -2196,7 +2228,10 @@ export async function loadAdaptedGltfBMW(
       }
     }
 
-    // Recessed driver instrument cluster screen behind the F82 steering wheel for crisp cockpit telemetry
+    // Recessed ORIGINAL-style needle cluster behind the F82 steering
+    // wheel (model needles have no dial faces/pivots to animate, so the
+    // dials are rebuilt at the original binnacle; centre screen is the
+    // model's own etkc_screen, live infotainment).
     if (measuredSteerPos) {
       const screenW = 0.258;
       const screenH = 0.098;
@@ -2213,7 +2248,7 @@ export async function loadAdaptedGltfBMW(
       ownedGeometries.push(clusterGeo);
 
       const clusterMesh = new THREE.Mesh(clusterGeo, dashboard.material);
-      clusterMesh.name = 'ARm4_driver_digital_cluster';
+      clusterMesh.name = 'ARm4_driver_needle_cluster';
       clusterMesh.frustumCulled = false;
       applyDriverFacingDashboardUVs(clusterMesh);
       deformableGroup.add(clusterMesh);
@@ -2237,6 +2272,131 @@ export async function loadAdaptedGltfBMW(
     }
   }
 
+  // X7: the curved dashscreen's centre span is occluded by the dash
+  // brow trim, so the ONE centre screen is a separate unit mounted at
+  // the dash centre (needle cluster stays on the dashscreen driver
+  // side, drawn in the combined layout's left span only visually).
+  if (variant === 'x7' && measuredSteerPos) {
+    const screenW = 0.34;
+    const screenH = 0.13;
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.12, Math.PI, 0));
+    const centerPos = new THREE.Vector3(
+      measuredSteerPos.x - 0.38,
+      measuredSteerPos.y + 0.10,
+      measuredSteerPos.z + 0.24
+    );
+    const frameGeo = new THREE.BoxGeometry(screenW + 0.016, screenH + 0.014, 0.014);
+    frameGeo.applyMatrix4(
+      new THREE.Matrix4().compose(
+        centerPos.clone().add(new THREE.Vector3(0, 0, 0.008)),
+        q,
+        new THREE.Vector3(1, 1, 1)
+      )
+    );
+    frameGeo.computeBoundingSphere();
+    ownedGeometries.push(frameGeo);
+    const frameMesh = new THREE.Mesh(frameGeo, materials.interiorTrim);
+    frameMesh.name = 'inmx7m60i_center_screen_bezel';
+    frameMesh.frustumCulled = false;
+    deformableGroup.add(frameMesh);
+    deformableMeshes.push({ mesh: frameMesh, panel: 'interior' });
+
+    const screenGeo = new THREE.PlaneGeometry(screenW, screenH, 4, 2);
+    screenGeo.applyMatrix4(new THREE.Matrix4().compose(centerPos, q, new THREE.Vector3(1, 1, 1)));
+    screenGeo.computeBoundingSphere();
+    ownedGeometries.push(screenGeo);
+    const screenMesh = new THREE.Mesh(screenGeo, dashboard.centerMaterial);
+    screenMesh.name = 'inmx7m60i_center_screen';
+    screenMesh.frustumCulled = false;
+    applyDriverFacingDashboardUVs(screenMesh);
+    deformableGroup.add(screenMesh);
+    deformableMeshes.push({ mesh: screenMesh, panel: 'interior' });
+  }
+
+
+  // Procedural windshield wipers (no wiper meshes in any GLTF model):
+  // two opposed pivots at the cowl under cabinGroup (like the steering
+  // pivot, so the rigid anchor carries pose/crash), sweep plane tilted
+  // to the measured glass rake, arm+blade merged into 1 geometry each
+  // (2 draw calls/car), NOT in deformableMeshes (no GPU skinning).
+  const wipers: WiperRig = (() => {
+    const hasGlass = !windshieldBox.isEmpty();
+    const bounds = hasGlass
+      ? {
+          minX: windshieldBox.min.x, maxX: windshieldBox.max.x,
+          minY: windshieldBox.min.y, maxY: windshieldBox.max.y,
+          minZ: windshieldBox.min.z, maxZ: windshieldBox.max.z,
+        }
+      : null;
+    // Fallback glass ~1.35x0.65 m raked ~28 deg if a model hides it.
+    const minX = bounds?.minX ?? -0.67;
+    const maxX = bounds?.maxX ?? 0.67;
+    const cowlY = (bounds?.minY ?? 0.92) + 0.02;
+    const topY = bounds?.maxY ?? 1.42;
+    const cowlZ = (bounds?.maxZ ?? 0.78) - 0.03;
+    const rakeDz = Math.max(0.05, (bounds?.maxZ ?? 0.78) - (bounds?.minZ ?? 0.42));
+    const rakeDy = Math.max(0.1, topY - (bounds?.minY ?? 0.92));
+    const rake = Math.atan2(rakeDz, rakeDy);
+    const pivotX = Math.min(0.35, (maxX - minX) * 0.26);
+    const wiperMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#14161a'),
+      roughness: 0.62,
+      metalness: 0.35,
+      envMapIntensity: 0.5,
+    });
+    ownedMaterials.push(wiperMat);
+    const pivots: THREE.Group[] = [];
+    const sweeps: THREE.Group[] = [];
+    // Blade 0.60 m along the arm axis, inner end near the pivot so the
+    // parked blade lies along the cowl without overhanging the glass.
+    const bladeLen = variant === 'x7' ? 0.65 : 0.6;
+    for (const side of [1, -1] as const) {
+      const tilt = new THREE.Group();
+      tilt.name = side > 0 ? 'GLTF_Wiper_Pivot_L' : 'GLTF_Wiper_Pivot_R';
+      // Offset off the glass along its normal; passenger blade rides
+      // 2 cm proud so the opposed blades pass without clipping.
+      const proud = side > 0 ? 0.028 : 0.048;
+      tilt.position.set(
+        side * pivotX,
+        cowlY - 0.65 + Math.sin(rake) * proud,
+        cowlZ + Math.cos(rake) * proud
+      );
+      tilt.rotation.x = -rake;
+      const sweep = new THREE.Group();
+      tilt.add(sweep);
+      const armGeo = new THREE.BoxGeometry(0.016, 0.38, 0.007);
+      armGeo.translate(0, 0.2, 0.004);
+      const bridgeGeo = new THREE.BoxGeometry(0.026, 0.3, 0.01);
+      bridgeGeo.translate(0, 0.36, 0.01);
+      const bladeGeo = new THREE.BoxGeometry(0.02, bladeLen, 0.013);
+      bladeGeo.translate(0, 0.05 + bladeLen / 2, 0.016);
+      const hubGeo = new THREE.CylinderGeometry(0.026, 0.03, 0.03, 12);
+      hubGeo.rotateX(Math.PI / 2);
+      const geo = mergeGeometries([armGeo, bridgeGeo, bladeGeo, hubGeo]) ?? bladeGeo;
+      ownedGeometries.push(geo);
+      const mesh = new THREE.Mesh(geo, wiperMat);
+      mesh.name = side > 0 ? 'GLTF_Wiper_L' : 'GLTF_Wiper_R';
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.frustumCulled = false;
+      sweep.add(mesh);
+      cabinGroup.add(tilt);
+      pivots.push(tilt);
+      sweeps.push(sweep);
+    }
+    const parkRad = THREE.MathUtils.degToRad(82);
+    const topRad = THREE.MathUtils.degToRad(-12);
+    const setAngle = (angle01: number) => {
+      const a = Math.max(0, Math.min(1, angle01));
+      // Driver (+X) parks pointing across the cowl (-X) and sweeps up
+      // over the driver side; passenger mirrors it (opposed tandem).
+      sweeps[0].rotation.z = parkRad + (topRad - parkRad) * a;
+      sweeps[1].rotation.z = -(parkRad + (topRad - parkRad) * a);
+    };
+    setAngle(0);
+    return { pivots, sweeps, setAngle, pivotX, bounds };
+  })();
+
   // Attach accurately aligned SRS Airbags & 4-corner Hazard Lights inside the rigid cabin/headlight anchors
   const airbags = buildAirbagRig(
     cabinGroup,
@@ -2254,10 +2414,8 @@ export async function loadAdaptedGltfBMW(
   const rearX = !rearLightBox.isEmpty() ? Math.max(0.55, Math.min(0.84, rearLightBox.max.x - 0.14)) : 0.63;
   const hazardLights = buildHazardLightRig(
     anchorHL.group,
-    anchorHR.group,
     cabinGroup,
-    ownedGeometries,
-    ownedMaterials,
+    (on) => materials.setTurnSignal(on),
     {
       frontX: hlX,
       frontY: hlY,
@@ -2265,10 +2423,7 @@ export async function loadAdaptedGltfBMW(
       rearX,
       rearY,
       rearZ,
-    },
-    anchorML.group,
-    anchorMR.group,
-    ownedTextures
+    }
   );
 
   // Order wheels consistently: FL, FR, RL, RR
@@ -2291,11 +2446,38 @@ export async function loadAdaptedGltfBMW(
     angVel: new THREE.Vector3(),
   }));
 
+  // Measured camera anchors per model (the tall SUV must not reuse coupe
+  // offsets): eye sits behind/above the real steering wheel, hood cam just
+  // above the real hood panel, chase framing from real body height/length.
+  const hoodBox = new THREE.Box3();
+  for (const dm of deformableMeshes) {
+    if (dm.panel !== 'hood') continue;
+    dm.mesh.geometry.computeBoundingBox();
+    if (dm.mesh.geometry.boundingBox) hoodBox.union(dm.mesh.geometry.boundingBox);
+  }
+  const bodyHeight = Math.max(1.1, normBodyBox.max.y);
+  const bodyLength = Math.max(3.5, normBodyBox.max.z - normBodyBox.min.z);
+  const steer = measuredSteerPos ?? new THREE.Vector3(0.34, 0.72, 0.14);
+  const eyeY = Math.min(steer.y + 0.34, bodyHeight - 0.16);
+  const cameraAnchors: CarCameraAnchors = {
+    eye: { x: steer.x, y: eyeY, z: steer.z - 0.48 },
+    hood: {
+      x: 0,
+      y: !hoodBox.isEmpty() ? hoodBox.max.y + 0.14 : bodyHeight - 0.05,
+      z: !hoodBox.isEmpty()
+        ? Math.min(hoodBox.max.z - 0.25, (hoodBox.min.z + hoodBox.max.z) * 0.5 + 0.35)
+        : 0.35,
+    },
+    bodyHeight,
+    bodyLength,
+  };
+
   root.updateMatrixWorld(true);
 
   return {
     root,
     bodyAssembly,
+    cameraAnchors,
     carScale,
     deformableMeshes,
     rigidAnchors,
@@ -2303,6 +2485,7 @@ export async function loadAdaptedGltfBMW(
     leftDoorPivots: leftRearDoorPivot ? [leftDoorPivot, leftRearDoorPivot] : [leftDoorPivot],
     rightDoorPivots: rightRearDoorPivot ? [rightDoorPivot, rightRearDoorPivot] : [rightDoorPivot],
     steeringWheel,
+    wipers,
     airbags,
     hazardLights,
     dashboard,

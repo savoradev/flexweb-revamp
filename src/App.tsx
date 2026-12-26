@@ -13,11 +13,14 @@ import {
   ShowroomState,
   StudioId,
   WeatherId,
+  ZoneId,
 } from './scene/carConfig';
 import { BMWSceneController, SpawnedVehicleInfo } from './scene/BMWSceneController';
 import { AirportCameraMode, AirportSceneController } from './scene/AirportSceneController';
 import { A320_SPEC, FlapSetting, FlightControls, FlightTelemetry } from './scene/flightPhysics';
 import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
+import { rampSteerInput, rampThrottleInput } from './scene/driftRealism';
+import { ThrowableKind } from './scene/throwables';
 import {
   buildMapSwitchShowroomState,
   buildRepairShowroomState,
@@ -160,7 +163,7 @@ interface SavedPrefs {
 }
 
 const VALID_MAPS = new Set<ActiveMapId>(['grid', 'lago', 'highway', 'airport']);
-const VALID_WEATHERS = new Set<WeatherId>(['clear', 'rain']);
+const VALID_WEATHERS = new Set<WeatherId>(['clear', 'rain', 'snow']);
 
 function loadSavedPrefs(): SavedPrefs {
   try {
@@ -229,9 +232,15 @@ export default function App() {
   const [crashSpeedKmh, setCrashSpeedKmh] = useState<number>(saved.crashSpeedKmh ?? 64);
   const [impactType, setImpactType] = useState<ImpactType>(saved.impactType ?? 'full');
   const [slowMo, setSlowMo] = useState<number>(saved.slowMo ?? 1);
+  const [replayActive, setReplayActive] = useState<boolean>(false);
   const [autoSlowMo, setAutoSlowMo] = useState<boolean>(saved.autoSlowMo ?? false);
   const [audioMuted, setAudioMuted] = useState<boolean>(saved.audioMuted ?? false);
   const [showJBeam, setShowJBeam] = useState<boolean>(false);
+  const [grabberOn, setGrabberOn] = useState<boolean>(false);
+  const [throwKind, setThrowKind] = useState<ThrowableKind>('wheel');
+  const [throwPower, setThrowPower] = useState<number>(0.65);
+  const [throwCharge, setThrowCharge] = useState<number | null>(null);
+  const throwChargeRef = useRef<{ startMs: number; raf: number } | null>(null);
   const [telemetry, setTelemetry] = useState<CrashTelemetry>(INITIAL_TELEMETRY);
   const [vehicles, setVehicles] = useState<SpawnedVehicleInfo[]>([]);
   const [activeDrivingControls, setActiveDrivingControls] = useState<DrivingControls>({
@@ -386,6 +395,8 @@ export default function App() {
         undefined,
         activeMap === 'lago' ? 'lago' : activeMap === 'highway' ? 'highway' : 'grid'
       );
+      controller.onReplayStateChange = (active) => setReplayActive(active);
+      controller.onGrabberModeChange = (on) => setGrabberOn(on);
       controllerRef.current = controller;
       if (!cfg.trafficEnabled) {
         controller.setTrafficEnabled(false);
@@ -408,8 +419,8 @@ export default function App() {
       if (cfg.resolutionScale && cfg.resolutionScale !== 'auto') {
         controller.setResolutionScale(cfg.resolutionScale);
       }
-      if (cfg.weather === 'rain') {
-        controller.setWeather('rain');
+      if (cfg.weather && cfg.weather !== 'clear') {
+        controller.setWeather(cfg.weather);
       }
     } catch (err) {
       setWebglError(
@@ -435,6 +446,10 @@ export default function App() {
         impactType === 'blocks' ||
         impactType === 'wedge' ||
         impactType === 'bumps' ||
+        impactType === 'guardrail' ||
+        impactType === 'corner45' ||
+        impactType === 'truck-underride' ||
+        impactType === 'foam-wall' ||
         impactType === 'side-mdb' ||
         impactType === 'side-pole' ||
         impactType === 'c2c-headon' ||
@@ -465,6 +480,16 @@ export default function App() {
   const handleResetCrash = useCallback(() => {
     controllerRef.current?.resetCrash();
     setState((prev) => buildRepairShowroomState(prev));
+  }, []);
+
+  const handleToggleReplay = useCallback(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    if (controller.isReplayActive()) {
+      controller.stopReplay();
+    } else {
+      controller.startReplay();
+    }
   }, []);
 
   const handleSpawnVehicle = useCallback((modelId: CarModelId) => {
@@ -514,6 +539,50 @@ export default function App() {
       };
     });
     controllerRef.current?.startFreeDrive();
+  }, []);
+
+  const handleTeleportToZone = useCallback((zone: ZoneId) => {
+    // Drop any held driving input so the car does not lurch on arrival.
+    pressedKeysRef.current.clear();
+    touchControlsRef.current = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    // Zero the input ramp too, so a held key cannot re-apply after arrival.
+    rampTargetRef.current = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    rampCurrentRef.current = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    setActiveDrivingControls(touchControlsRef.current);
+    setState((prev) => {
+      const isOnboard = prev.camera === 'cockpit' || prev.camera === 'hood';
+      return {
+        ...prev,
+        doorsOpen: false,
+        steerDeg: 0,
+        wheelSpin: false,
+        camera: isOnboard ? prev.camera : 'chase',
+      };
+    });
+    controllerRef.current?.teleportToZone(zone);
+  }, []);
+
+  const handleToggleGrabber = useCallback(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    // Controller refuses during Replay and reports the real mode back
+    // through onGrabberModeChange.
+    controller.setGrabberMode(!controller.isGrabberMode());
+  }, []);
+
+  const handleThrowObject = useCallback(
+    (power01?: number) => {
+      controllerRef.current?.throwObject(throwKind, power01 ?? throwPower);
+    },
+    [throwKind, throwPower]
+  );
+
+  const handleDropObject = useCallback(() => {
+    controllerRef.current?.dropObject(throwKind);
+  }, [throwKind]);
+
+  const handleClearThrowables = useCallback(() => {
+    controllerRef.current?.clearThrowables();
   }, []);
 
   const handleToggleJBeam = useCallback(() => {
@@ -595,6 +664,24 @@ export default function App() {
     steer: 0,
     handbrake: false,
   });
+  // drft_realism input shaping: digital steer/throttle are ramped toward
+  // their target (steer attack ~3/s, return ~5/s, throttle smoothed) so
+  // keyboard/touch inputs read like hands+rack instead of a step function.
+  // Brake and handbrake stay instant. VF input format is unchanged.
+  const rampTargetRef = useRef<DrivingControls>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+  });
+  const rampCurrentRef = useRef<DrivingControls>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+  });
+  const rampRafRef = useRef<number | null>(null);
+  const rampLastMsRef = useRef(0);
 
   const syncMergedDrivingControls = useCallback(() => {
     const keys = pressedKeysRef.current;
@@ -606,14 +693,48 @@ export default function App() {
     const kbSteer = kbLeft - kbRight;
     const kbHandbrake = keys.has(' ');
 
-    const merged: DrivingControls = {
+    const target: DrivingControls = {
       throttle: Math.max(kbThrottle, touch.throttle),
       brake: Math.max(kbBrake, touch.brake),
       steer: kbSteer !== 0 ? kbSteer : touch.steer,
       handbrake: kbHandbrake || touch.handbrake,
     };
-    setActiveDrivingControls(merged);
-    controllerRef.current?.setDrivingControls(merged);
+    rampTargetRef.current = target;
+    // Brake/handbrake apply this instant; steer/throttle keep their
+    // current ramped value and travel toward the target in the loop.
+    const immediate: DrivingControls = {
+      throttle: rampCurrentRef.current.throttle,
+      brake: target.brake,
+      steer: rampCurrentRef.current.steer,
+      handbrake: target.handbrake,
+    };
+    rampCurrentRef.current = immediate;
+    setActiveDrivingControls(immediate);
+    controllerRef.current?.setDrivingControls(immediate);
+
+    if (rampRafRef.current !== null) return;
+    rampLastMsRef.current = performance.now();
+    const stepRamp = (nowMs: number) => {
+      const dt = Math.min(0.05, Math.max(0, (nowMs - rampLastMsRef.current) / 1000));
+      rampLastMsRef.current = nowMs;
+      const tgt = rampTargetRef.current;
+      const cur = rampCurrentRef.current;
+      const next: DrivingControls = {
+        throttle: rampThrottleInput(cur.throttle, tgt.throttle, dt),
+        brake: tgt.brake,
+        steer: rampSteerInput(cur.steer, tgt.steer, dt),
+        handbrake: tgt.handbrake,
+      };
+      rampCurrentRef.current = next;
+      setActiveDrivingControls(next);
+      controllerRef.current?.setDrivingControls(next);
+      if (next.steer !== tgt.steer || next.throttle !== tgt.throttle) {
+        rampRafRef.current = window.requestAnimationFrame(stepRamp);
+      } else {
+        rampRafRef.current = null;
+      }
+    };
+    rampRafRef.current = window.requestAnimationFrame(stepRamp);
   }, []);
 
   const handleTouchControlChange = useCallback(
@@ -622,6 +743,16 @@ export default function App() {
       syncMergedDrivingControls();
     },
     [syncMergedDrivingControls]
+  );
+
+  useEffect(
+    () => () => {
+      if (rampRafRef.current !== null) {
+        window.cancelAnimationFrame(rampRafRef.current);
+        rampRafRef.current = null;
+      }
+    },
+    []
   );
 
   useEffect(() => {
@@ -681,6 +812,8 @@ export default function App() {
         handleResetCrash();
       } else if (k === 'b') {
         handleToggleJBeam();
+      } else if (k === 'g') {
+        handleToggleGrabber();
       } else if (k === 'c') {
         const prev = latestConfigRef.current.state;
         const idx = camCycle.indexOf(prev.camera);
@@ -711,13 +844,53 @@ export default function App() {
         controllerRef.current?.updateState(next);
       } else if (k === 'm') {
         handleToggleAudioMuted();
+      } else if (k === 'y') {
+        // Windshield wipers: auto -> on -> off (auto = rain/snow).
+        controllerRef.current?.toggleWipers();
       } else if (k === 'u') {
         setGuiHidden((prev) => !prev);
+      } else if (k === 'p') {
+        handleToggleReplay();
+      } else if (k >= '1' && k <= '5') {
+        const kinds: ThrowableKind[] = ['wheel', 'rock', 'barrel', 'crate', 'cone'];
+        setThrowKind(kinds[Number(k) - 1]);
+      } else if (k === 'x') {
+        handleClearThrowables();
+      } else if (k === 'v') {
+        // Hold V to charge the throw, release to launch.
+        if (!throwChargeRef.current) {
+          const startMs = performance.now();
+          const tick = () => {
+            const charge = Math.min(1, 0.15 + ((performance.now() - startMs) / 1200) * 0.85);
+            setThrowCharge(charge);
+            if (throwChargeRef.current) {
+              throwChargeRef.current.raf = window.requestAnimationFrame(tick);
+            }
+          };
+          throwChargeRef.current = { startMs, raf: window.requestAnimationFrame(tick) };
+          setThrowCharge(0.15);
+        }
+      } else if (k === 'escape') {
+        if (controllerRef.current?.isGrabberMode()) {
+          controllerRef.current.setGrabberMode(false);
+        } else {
+          controllerRef.current?.stopReplay();
+        }
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
+      if (k === 'v' && throwChargeRef.current) {
+        const charge = Math.min(
+          1,
+          0.15 + ((performance.now() - throwChargeRef.current.startMs) / 1200) * 0.85
+        );
+        window.cancelAnimationFrame(throwChargeRef.current.raf);
+        throwChargeRef.current = null;
+        setThrowCharge(null);
+        handleThrowObject(charge);
+      }
       if (pressedKeysRef.current.delete(k)) {
         syncDrivingInputs();
       }
@@ -738,7 +911,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [activeMap, handleResetCrash, handleToggleJBeam, handleToggleAudioMuted, syncMergedDrivingControls]);
+  }, [activeMap, handleResetCrash, handleToggleJBeam, handleToggleGrabber, handleThrowObject, handleClearThrowables, handleToggleAudioMuted, handleToggleReplay, syncMergedDrivingControls]);
 
   useEffect(() => {
     airportRef.current?.setStudio(state.studio);
@@ -830,6 +1003,7 @@ export default function App() {
       data-lights={state.lightMode}
       data-crash-phase={telemetry.phase}
       data-jbeam={showJBeam ? 'on' : 'off'}
+      data-grabber={grabberOn ? 'on' : 'off'}
       data-controls-open={dockOpen ? 'true' : 'false'}
     >
       {/* Dedicated empty mount div strictly separated from sibling React HUD overlays */}
@@ -901,6 +1075,16 @@ export default function App() {
           autoSlowMo={autoSlowMo}
           audioMuted={audioMuted}
           showJBeam={showJBeam}
+          grabberOn={grabberOn}
+          onToggleGrabber={handleToggleGrabber}
+          throwKind={throwKind}
+          onSelectThrowKind={setThrowKind}
+          throwPower={throwPower}
+          onChangeThrowPower={setThrowPower}
+          throwCharge={throwCharge}
+          onThrowObject={() => handleThrowObject()}
+          onDropObject={handleDropObject}
+          onClearThrowables={handleClearThrowables}
           telemetry={telemetry}
           vehicles={vehicles}
           activeDrivingControls={activeDrivingControls}
@@ -927,7 +1111,10 @@ export default function App() {
           onChangeImpactType={handleImpactType}
           onLaunchCrash={() => handleLaunchCrash()}
           onStartFreeDrive={handleStartFreeDrive}
+          onTeleportToZone={handleTeleportToZone}
           onResetCrash={handleResetCrash}
+          replayActive={replayActive}
+          onToggleReplay={handleToggleReplay}
           onChangeSlowMo={handleSlowMo}
           onToggleAutoSlowMo={handleToggleAutoSlowMo}
           onToggleAudioMuted={handleToggleAudioMuted}
