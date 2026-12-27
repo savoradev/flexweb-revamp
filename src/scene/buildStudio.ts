@@ -340,11 +340,10 @@ export function createAutomotiveStudioEnvironment(
       uGroundFar: {
         value: new THREE.Color(isDay ? '#22272f' : isDark ? '#0a0f16' : '#020306'),
       },
-      // High-contrast HDR sky & horizon beltline for crisp automotive clearcoat reflections
-      // (tight solar disc glint instead of a wide flat glare blob).
-      uCloudBoost: { value: isDay ? (isLago ? 1.75 : 2.10) : isDark ? 0.55 : 0.22 },
-      uHorizonBoost: { value: isDay ? (isLago ? 1.32 : 1.48) : isDark ? 0.38 : 0.16 },
-      uSunBoost: { value: isDay ? (isLago ? 9.5 : 11.5) : isDark ? 0.22 : 0.08 },
+      // Strong high-contrast HDR sky & horizon beltline for liquid-glass automotive reflections
+      uCloudBoost: { value: isDay ? (isLago ? 2.15 : 2.55) : isDark ? 0.75 : 0.34 },
+      uHorizonBoost: { value: isDay ? (isLago ? 1.65 : 1.90) : isDark ? 0.55 : 0.24 },
+      uSunBoost: { value: isDay ? (isLago ? 14.0 : 16.0) : isDark ? 0.35 : 0.14 },
       uSunDir: {
         value: isLago
           ? new THREE.Vector3(-24, 15, 48).normalize()
@@ -404,42 +403,42 @@ export function createAutomotiveStudioEnvironment(
           vec3 cloudCol = mix(uCloudShade, uCloudLit * uCloudBoost, lit);
 
           // High-altitude bright wispy cirrus streaks
-          float cirrus = smoothstep(0.56, 0.78, cSample.b) * 0.48;
+          float cirrus = smoothstep(0.56, 0.78, cSample.b) * 0.52;
 
           float horizonMask = smoothstep(0.012, 0.15, y);
           col = mix(col, cloudCol, clamp(density * horizonMask, 0.0, 0.98));
-          col = mix(col, uCloudLit * (uCloudBoost * 0.96), cirrus * horizonMask * (1.0 - density * 0.65));
+          col = mix(col, uCloudLit * (uCloudBoost * 0.98), cirrus * horizonMask * (1.0 - density * 0.65));
 
-          // Crisp automotive horizon reflection strip (sculpts door creases & wheel arches!)
-          float hBand = exp(-abs(y - 0.016) * 52.0);
+          // Crisp automotive horizon reflection strip (bright-over-dark band across doors & fenders!)
+          float hBand = exp(-abs(y - 0.015) * 44.0);
           float hSide = 1.0;
           if (uIsLago > 0.5) {
             vec2 hFlat = normalize(d.xz + vec2(1e-5));
             hSide = mix(0.28, 1.0, smoothstep(-0.25, 0.75, dot(hFlat, normalize(vec2(0.61, 0.79)))));
           }
-          col += uHorizon * (1.25 * uHorizonBoost) * hBand * hSide;
+          col += uHorizon * (1.65 * uHorizonBoost) * hBand * hSide;
 
           // Tight high-energy HDR solar glint (sharp specular pinpoints without washing out panels)
-          col += vec3(1.0, 0.96, 0.88) * pow(sunDot, 480.0) * uSunBoost;
-          col += vec3(1.0, 0.90, 0.76) * pow(sunDot, 36.0) * (uSunBoost * 0.08);
+          col += vec3(1.0, 0.96, 0.88) * pow(sunDot, 420.0) * uSunBoost;
+          col += vec3(1.0, 0.90, 0.76) * pow(sunDot, 32.0) * (uSunBoost * 0.10);
         } else if (uIsLago > 0.5) {
           // Lago lower hemisphere: bright lake reflection sector toward the water
           // (+x/+z quadrant) against a dark forest sector opposite, so clearcoat
           // reflections read as lake-on-one-side / trees-on-the-other like the map.
           vec2 flatDir = normalize(d.xz + vec2(1e-5));
           float lakeSide = smoothstep(-0.25, 0.75, dot(flatDir, normalize(vec2(0.61, 0.79))));
-          vec3 forestCol = mix(vec3(0.012, 0.024, 0.016), vec3(0.032, 0.055, 0.036), smoothstep(0.0, 0.35, -y));
-          vec3 lakeCol = mix(vec3(0.38, 0.52, 0.62), vec3(0.11, 0.22, 0.30), smoothstep(0.0, 0.30, -y));
+          vec3 forestCol = mix(vec3(0.008, 0.018, 0.012), vec3(0.022, 0.042, 0.026), smoothstep(0.0, 0.35, -y));
+          vec3 lakeCol = mix(vec3(0.45, 0.62, 0.74), vec3(0.12, 0.25, 0.34), smoothstep(0.0, 0.30, -y));
           col = mix(forestCol, lakeCol, lakeSide);
-          col *= mix(1.0, 0.16, 1.0 - clamp(uSunBoost / 12.0, 0.0, 1.0));
+          col *= mix(1.0, 0.18, 1.0 - clamp(uSunBoost / 12.0, 0.0, 1.0));
         } else {
           // Razor-sharp horizon-to-dark-tarmac break below y = 0 (key to photorealistic automotive reflections!)
-          float gt = smoothstep(0.0, 0.14, -y);
-          col = mix(uGroundFar, uGroundNear, gt);
+          float gt = smoothstep(0.0, 0.12, -y);
+          col = mix(uGroundFar * 0.85, uGroundNear * 0.65, gt);
           vec2 gUv = d.xz / max(0.04, -y);
           vec2 gridCell = abs(fract(gUv * 0.22 - 0.5) - 0.5) / 0.5;
           float gridLine = smoothstep(0.92, 1.0, max(gridCell.x, gridCell.y)) * exp(-(-y) * 5.0);
-          col += vec3(0.18, 0.20, 0.24) * gridLine * 0.35;
+          col += vec3(0.24, 0.27, 0.32) * gridLine * 0.45;
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -451,7 +450,7 @@ export function createAutomotiveStudioEnvironment(
 
   // Tight sigma keeps clearcoat reflections mirror-sharp instead of hazy satin fog
   // (baked once at startup -> ZERO runtime FPS cost).
-  const rt = pmrem.fromScene(envScene, isLago ? 0.014 : 0.008);
+  const rt = pmrem.fromScene(envScene, isLago ? 0.010 : 0.008);
 
   domeGeo.dispose();
   domeMat.dispose();
@@ -2940,12 +2939,12 @@ export function buildAutomotiveStudio(
   const envBaseFor = (theme: StudioTheme): number =>
     theme.id === 'daylight'
       ? currentWeather === 'rain'
-        ? 0.55
+        ? 1.25
         : currentWeather === 'snow'
-          ? 0.85 // bright diffuse snowfield bounce, no hard sky mirror
-          : 1.35
-      : theme.envIntensity *
-        (currentWeather === 'rain' ? 0.7 : currentWeather === 'snow' ? 1.5 : 1.0);
+          ? 1.45
+          : 1.95
+      : Math.max(0.55, theme.envIntensity * 1.8) *
+        (currentWeather === 'rain' ? 0.85 : currentWeather === 'snow' ? 1.5 : 1.0);
 
   // 6B. Night lampadaires (Hugo: Grid at night was too dark). Instanced
   // furniture in the buffers BETWEEN crash lanes (lanes at x=0,±22,±40,

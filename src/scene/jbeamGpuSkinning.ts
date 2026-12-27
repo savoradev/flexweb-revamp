@@ -1386,10 +1386,9 @@ export function patchMaterialForJBeamGpuSkinning(
             float jbNdv = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
             float jbInv = 1.0 - jbNdv;
             float jbFresnel = jbInv * jbInv * jbInv;
-            // Two-stage automotive metallic flop: richer deep pigment at grazing angles & subtle lower-rocker ground AO
-            float jbLowerAO = mix(0.84, 1.0, smoothstep(0.08, 0.46, vJBeamRestPos.y));
-            float jbFlop = mix(1.0, 0.82, jbFresnel * 0.52);
-            outgoingLight *= jbLowerAO * jbFlop;
+            // Gentle lower-rocker AO only; keep grazing clearcoat Fresnel reflections at 100% full brightness
+            float jbLowerAO = mix(0.90, 1.0, smoothstep(0.08, 0.42, vJBeamRestPos.y));
+            outgoingLight *= jbLowerAO;
             float jbLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
             if (jbLuma > 0.24) {
               float jbHighlightGate = smoothstep(0.24, 0.88, jbLuma);

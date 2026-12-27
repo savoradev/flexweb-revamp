@@ -998,11 +998,11 @@ export function buildHighwayMap(
       setDisplayedEnvBase(
         currentThemeId === 'daylight'
           ? isRain
-            ? 0.55
+            ? 1.25
             : isSnow
-              ? 0.85
-              : 1.35
-          : currentTheme.envIntensity * (isRain ? 0.7 : isSnow ? 1.25 : 1.0)
+              ? 1.45
+              : 1.95
+          : Math.max(0.55, currentTheme.envIntensity * 1.8) * (isRain ? 0.85 : isSnow ? 1.25 : 1.0)
       );
     }
     // Never flip keyLight.castShadow between Day and Night -> ZERO shader recompilation freeze!
