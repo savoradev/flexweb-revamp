@@ -2986,16 +2986,16 @@ export function buildAutomotiveStudio(
   keyLight.position.copy(keyLightOffset);
   keyLight.target.position.set(0, 0.5, 0);
   keyLight.castShadow = !isSoftwareGl;
-  keyLight.shadow.mapSize.set(1536, 1536);
+  keyLight.shadow.mapSize.set(2048, 2048);
   keyLight.shadow.camera.near = 2;
   keyLight.shadow.camera.far = 58;
   keyLight.shadow.camera.left = -7.4;
   keyLight.shadow.camera.right = 7.4;
   keyLight.shadow.camera.top = 7.4;
   keyLight.shadow.camera.bottom = -7.4;
-  keyLight.shadow.bias = -0.00025;
-  keyLight.shadow.normalBias = 0.015;
-  keyLight.shadow.radius = 2.6;
+  keyLight.shadow.bias = -0.00018;
+  keyLight.shadow.normalBias = 0.008;
+  keyLight.shadow.radius = 1.65;
   scene.add(keyLight);
   scene.add(keyLight.target);
 
@@ -3487,8 +3487,8 @@ export function buildAutomotiveStudio(
       }
 
       // Day: sun shadow does the work, blob is only contact AO. Night: blob anchors the car.
-      baseMainShadowOpacity = isSnow ? 0.42 : isRain ? 0.46 : theme.isLightUI ? 0.68 : theme.id === 'dark' ? 0.65 : 0.55; // diffuse precip light = softer contact shadow
-      baseWheelShadowOpacity = isSnow ? 0.52 : isRain ? 0.56 : theme.isLightUI ? 0.80 : theme.id === 'dark' ? 0.74 : 0.66;
+      baseMainShadowOpacity = isSnow ? 0.62 : isRain ? 0.66 : theme.isLightUI ? 0.80 : theme.id === 'dark' ? 0.78 : 0.74;
+      baseWheelShadowOpacity = isSnow ? 0.70 : isRain ? 0.74 : theme.isLightUI ? 0.88 : theme.id === 'dark' ? 0.84 : 0.82;
       mainShadowMat.color.set('#000000');
       wheelShadowMat.color.set('#000000');
       secondMainShadowMat.color.set('#000000');
@@ -3756,7 +3756,7 @@ export function buildAutomotiveStudio(
       }
     },
     setSoftShadows(soft: boolean) {
-      keyLight.shadow.radius = soft ? 2.6 : 0;
+      keyLight.shadow.radius = soft ? 1.65 : 0;
     },
     setContactAoEnabled(enabled: boolean) {
       contactAoEnabled = enabled;

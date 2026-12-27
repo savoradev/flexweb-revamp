@@ -72,6 +72,7 @@ import {
   syncRealisticUniforms,
 } from './realisticGraphics';
 import { RoadPlanarReflection } from './roadPlanarReflection';
+import { installPcssShadowChunk } from './pcssShadows';
 import {
   msaaSamplesForQuality,
   nextAdaptivePixelRatio,
@@ -558,6 +559,11 @@ export class BMWSceneController {
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
+
+    // Install contact-hardening PCSS-style shadow filter before shaders compile
+    if (!this.isSoftwareGl) {
+      installPcssShadowChunk();
+    }
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -4553,9 +4559,9 @@ export class BMWSceneController {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
-    // Contact AO + screen-space crevice AO
+    // Contact AO + real half-res GTAO (radius 0.5m, disabled on software GL)
     this.studio.setContactAoEnabled?.(cfg.ambientOcclusion);
-    this.gradePipeline?.setScreenAoEnabled(cfg.ambientOcclusion);
+    this.gradePipeline?.setScreenAoEnabled(cfg.ambientOcclusion && !this.isSoftwareGl);
 
     // Emissive bloom & volumetric fog/sun shafts
     const bloomOn = cfg.emissiveBloom && !this.isSoftwareGl;
@@ -4615,16 +4621,14 @@ export class BMWSceneController {
       this.studio.setShadowQuality(true, 1024);
     } else if (q === 'ultra') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      // 1536 over the ~15 m shadow frustum is ~1 cm/texel; 2048 cost
-      // 78% more shadow pixels for no visible gain at 150% resolution.
-      this.studio.setShadowQuality(true, 1536);
+      this.studio.setShadowQuality(true, 2048);
     } else if (q === 'high') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      this.studio.setShadowQuality(true, 1536);
+      this.studio.setShadowQuality(true, 2048);
     } else {
-      // 'auto': balanced 1024 shadow map + 4-tap PCF for smooth 60 FPS even during screen recording
+      // 'auto': 2048 directional shadow map + PCSS contact-hardening soft edges
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      this.studio.setShadowQuality(true, 1024);
+      this.studio.setShadowQuality(true, 2048);
     }
     if (this.studio.setEnvironmentQualityFactor) {
       this.studio.setEnvironmentQualityFactor(envQualityFactor);

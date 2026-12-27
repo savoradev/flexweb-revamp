@@ -563,7 +563,7 @@ export class TrafficCarRenderer {
 
   public setNightMode(isNight: boolean): void {
     this.isNight = isNight;
-    this.shadowMat.opacity = isNight ? 0.55 : 0.72;
+    this.shadowMat.opacity = isNight ? 0.76 : 0.84;
   }
 
   public sync(agents: readonly TrafficAgent[], timeSec: number): void {
@@ -834,7 +834,7 @@ export class TrafficCarRenderer {
     // Ground contact shadow disc
     const shadowMesh = new THREE.Mesh(this.shadowGeo, this.shadowMat);
     shadowMesh.scale.set(agent.width * 1.48, 1, agent.length * 1.24);
-    shadowMesh.position.y = 0.022;
+    shadowMesh.position.y = 0.014;
     shadowMesh.renderOrder = 1;
     root.add(shadowMesh);
 

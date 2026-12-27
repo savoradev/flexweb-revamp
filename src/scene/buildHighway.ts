@@ -858,15 +858,16 @@ export function buildHighwayMap(
   keyLight.position.copy(keyLightOffset);
   keyLight.target.position.set(HIGHWAY_SPEC.spawnX, 0.5, HIGHWAY_SPEC.spawnZ);
   keyLight.castShadow = !isSoftwareGl;
-  keyLight.shadow.mapSize.set(1536, 1536);
+  keyLight.shadow.mapSize.set(2048, 2048);
   keyLight.shadow.camera.near = 6;
   keyLight.shadow.camera.far = 145;
   keyLight.shadow.camera.left = -24;
   keyLight.shadow.camera.right = 24;
   keyLight.shadow.camera.top = 24;
   keyLight.shadow.camera.bottom = -24;
-  keyLight.shadow.bias = -0.0005;
-  keyLight.shadow.normalBias = 0.025;
+  keyLight.shadow.bias = -0.00030;
+  keyLight.shadow.normalBias = 0.018;
+  keyLight.shadow.radius = 1.65;
   scene.add(keyLight);
   scene.add(keyLight.target);
 
@@ -1193,7 +1194,7 @@ export function buildHighwayMap(
       primaryShadow.g.position.set(x, 0, z);
       primaryShadow.g.rotation.y = yawRad;
       primaryShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      primaryShadow.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
+      primaryShadow.sMat.opacity = contactAoEnabled ? Math.max(0.28, 0.84 * (1 - liftRatio * 0.5)) : 0;
 
       // Seamlessly recycle all 7 modular highway chunks ahead of the player forever!
       for (let i = 0; i < chunks.length; i++) {
@@ -1227,7 +1228,7 @@ export function buildHighwayMap(
       secondShadow.g.position.set(x, 0, z);
       secondShadow.g.rotation.y = yawRad;
       secondShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      secondShadow.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
+      secondShadow.sMat.opacity = contactAoEnabled ? Math.max(0.28, 0.84 * (1 - liftRatio * 0.5)) : 0;
     },
     updateExtraVehicleShadow(
       slotIdx: number,
@@ -1245,11 +1246,11 @@ export function buildHighwayMap(
       slot.g.position.set(x, 0, z);
       slot.g.rotation.y = yawRad;
       slot.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      slot.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
+      slot.sMat.opacity = contactAoEnabled ? Math.max(0.28, 0.84 * (1 - liftRatio * 0.5)) : 0;
     },
     updateMdbTrolley(_mdb: MdbTrolleyState | null) {},
     setSoftShadows(soft: boolean) {
-      keyLight.shadow.radius = soft ? 2.6 : 0;
+      keyLight.shadow.radius = soft ? 1.65 : 0;
     },
     setContactAoEnabled(enabled: boolean) {
       contactAoEnabled = enabled;

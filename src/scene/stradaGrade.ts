@@ -4,6 +4,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { VolumetricSunShaftsShader } from './realisticGraphics';
 
 /**
@@ -35,10 +36,12 @@ import { VolumetricSunShaftsShader } from './realisticGraphics';
  */
 export class StradaGradePipeline {
   private readonly composer: EffectComposer;
+  private readonly gtaoPass: GTAOPass;
   private readonly bloomPass: UnrealBloomPass;
   private readonly sunShaftsPass: ShaderPass;
   private readonly gradePass: ShaderPass;
   private bloomEnabled = true;
+  private gtaoEnabled = true;
   private sunShaftsEnabled = false;
   private width: number;
   private height: number;
@@ -68,6 +71,35 @@ export class StradaGradePipeline {
       this.createRenderTarget(this.samples)
     );
     this.composer.addPass(new RenderPass(scene, camera));
+
+    // Real ground-truth ambient occlusion (radius ~0.5 m) grounds tires, bumpers,
+    // barriers, walls, and objects cleanly. Runs at half-res with Poisson denoise.
+    this.gtaoPass = new GTAOPass(
+      scene,
+      camera,
+      Math.max(1, Math.round(width * 0.5)),
+      Math.max(1, Math.round(height * 0.5))
+    );
+    this.gtaoPass.output = GTAOPass.OUTPUT.Default;
+    this.gtaoPass.blendIntensity = 0.72;
+    this.gtaoPass.updateGtaoMaterial({
+      radius: 0.5,
+      distanceExponent: 1.5,
+      thickness: 1.0,
+      scale: 1.0,
+      samples: 12,
+      distanceFallOff: 1.0,
+    });
+    this.gtaoPass.updatePdMaterial({
+      lumaPhi: 10,
+      depthPhi: 2,
+      normalPhi: 3,
+      radius: 6,
+      radiusExponent: 2,
+      rings: 2,
+      samples: 8,
+    });
+    this.composer.addPass(this.gtaoPass);
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
@@ -286,9 +318,15 @@ export class StradaGradePipeline {
     u.uTime.value = timeSec;
   }
 
-  /** Screen-space micro crevice AO on/off. */
+  /** Real GTAO (0.5 m radius) + subtle micro crevice AO on/off. */
   public setScreenAoEnabled(enabled: boolean): void {
-    this.gradePass.uniforms.uScreenAo.value = enabled ? 1.0 : 0.0;
+    this.gtaoEnabled = enabled;
+    this.gtaoPass.enabled = enabled;
+    this.gradePass.uniforms.uScreenAo.value = enabled ? 0.35 : 0.0;
+  }
+
+  public get isGtaoEnabled(): boolean {
+    return this.gtaoEnabled;
   }
 
   /** 1 = full day grade, lower at night so blacks stay black. */
@@ -350,14 +388,11 @@ export class StradaGradePipeline {
       Math.max(1, this.width * this.pixelRatio),
       Math.max(1, this.height * this.pixelRatio)
     );
-    // Bloom at half the render resolution (its internal targets then sit
-    // at quarter render size): the halo is soft (radius 0.35, threshold
-    // 1.35 HDR), so this is invisible but cuts the bloom chain's pixel
-    // cost ~4x — the difference that makes 150% resolution viable.
-    this.bloomPass.setSize(
-      Math.max(1, Math.round(this.width * this.pixelRatio * 0.5)),
-      Math.max(1, Math.round(this.height * this.pixelRatio * 0.5))
-    );
+    // Bloom & GTAO at half render resolution (~4x lower fill cost with zero banding)
+    const halfW = Math.max(1, Math.round(this.width * this.pixelRatio * 0.5));
+    const halfH = Math.max(1, Math.round(this.height * this.pixelRatio * 0.5));
+    this.gtaoPass.setSize(halfW, halfH);
+    this.bloomPass.setSize(halfW, halfH);
   }
 
   public setSize(width: number, height: number): void {
@@ -407,6 +442,7 @@ export class StradaGradePipeline {
   }
 
   public dispose(): void {
+    this.gtaoPass.dispose();
     this.bloomPass.dispose();
     this.sunShaftsPass.dispose();
     this.gradePass.dispose();

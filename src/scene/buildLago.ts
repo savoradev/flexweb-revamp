@@ -1826,17 +1826,17 @@ export function buildLagoMap(
   );
   keyLight.target.position.set(LAGO_SPEC.spawnX, LAGO_SPEC.spawnY + 0.5, LAGO_SPEC.spawnZ);
   keyLight.castShadow = !isSoftwareGl;
-  keyLight.shadow.mapSize.set(1536, 1536);
+  keyLight.shadow.mapSize.set(2048, 2048);
   keyLight.shadow.camera.near = 6;
   keyLight.shadow.camera.far = 140;
-  // +-22 m (was +-34): ~2.9 cm/texel at 1536, ~4.3 cm at auto 1024, still covers
-  // the car plus near trees/guardrails that cast into frame at 15 deg sun.
+  // +-22 m (~2.1 cm/texel at 2048), covers the car plus near trees/guardrails.
   keyLight.shadow.camera.left = -22;
   keyLight.shadow.camera.right = 22;
   keyLight.shadow.camera.top = 22;
   keyLight.shadow.camera.bottom = -22;
-  keyLight.shadow.bias = -0.0005;
-  keyLight.shadow.normalBias = 0.03;
+  keyLight.shadow.bias = -0.00028;
+  keyLight.shadow.normalBias = 0.016;
+  keyLight.shadow.radius = 1.65;
   scene.add(keyLight);
   scene.add(keyLight.target);
 
@@ -2023,7 +2023,7 @@ export function buildLagoMap(
       wheelPatchMat.opacity = 0.50;
       godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 18.0;
-      blobBaseOpacity = 0.55;
+      blobBaseOpacity = 0.76;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.72;
     } else if (isSnow) {
       // Pale snow day over the lake: white-grey deck, cold diffuse
@@ -2067,7 +2067,7 @@ export function buildLagoMap(
       wheelPatchMat.opacity = 0.52;
       godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 5.0;
-      blobBaseOpacity = 0.50;
+      blobBaseOpacity = 0.72;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.50;
     } else if (isRain) {
       skyUniforms.uZenith.value.set('#3d4a58');
@@ -2109,7 +2109,7 @@ export function buildLagoMap(
       wheelPatchMat.opacity = 0.62;
       godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = 0;
-      blobBaseOpacity = 0.52;
+      blobBaseOpacity = 0.74;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.56;
     } else {
       // Blue-hour dusk forest (Hugo's Shorts reference): overcast cyan-grey
@@ -2162,7 +2162,7 @@ export function buildLagoMap(
       wheelPatchMat.opacity = 0.72;
       godRayMat.opacity = 0.04;
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 7.0;
-      blobBaseOpacity = 0.58;
+      blobBaseOpacity = 0.80;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.08;
     }
   };
@@ -2344,7 +2344,7 @@ export function buildLagoMap(
       waterUniforms.uSunDir.value.copy(skyUniforms.uSunDir.value);
     },
     setSoftShadows: (soft: boolean) => {
-      keyLight.shadow.radius = soft ? 2.8 : 0;
+      keyLight.shadow.radius = soft ? 1.65 : 0;
     },
     setContactAoEnabled: (enabled: boolean) => {
       contactAoEnabled = enabled;
