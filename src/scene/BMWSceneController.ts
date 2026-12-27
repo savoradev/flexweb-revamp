@@ -71,6 +71,7 @@ import {
   createRealisticTextureBundle,
   syncRealisticUniforms,
 } from './realisticGraphics';
+import { RoadPlanarReflection } from './roadPlanarReflection';
 import {
   msaaSamplesForQuality,
   nextAdaptivePixelRatio,
@@ -426,6 +427,7 @@ export class BMWSceneController {
   private postEnabled = true;
   private realisticTextures: RealisticTextureBundle;
   private realisticUniforms: RealisticSharedUniforms;
+  private roadReflection: RoadPlanarReflection;
   private realisticConfig: RealisticGraphicsConfig = { ...DEFAULT_REALISTIC_GRAPHICS };
   private readonly _fallbackSunDir = new THREE.Vector3(0.45, 0.55, -0.7).normalize();
   private readonly _fallbackSunColor = new THREE.Color('#ffe0a8');
@@ -708,6 +710,8 @@ export class BMWSceneController {
               this.maxAniso,
               this.cloudRenderTarget.texture
             );
+    this.roadReflection = new RoadPlanarReflection(512, 288);
+    this.studio.bindRoadReflectionUniforms?.(this.roadReflection.uniforms);
     this.applyRealisticGraphics();
 
     // Build Soft-Body Physics (primary vehicle + 2nd vehicle for Car-to-Car crashes!)
@@ -4756,6 +4760,26 @@ export class BMWSceneController {
         this.shadowDirty = false;
       }
     }
+    // Wet road planar reflection pass: render scene from mirrored camera below road,
+    // hiding road meshes themselves during the reflection render.
+    const roadReflObjects = this.studio.getRoadReflectionObjects?.();
+    if (
+      this.realisticConfig.planarReflection &&
+      !this.isSoftwareGl &&
+      roadReflObjects &&
+      roadReflObjects.length > 0
+    ) {
+      const planeY = this.studio.getRoadReflectionPlaneY?.(0) ?? 0;
+      this.roadReflection.render(
+        this.renderer,
+        this.scene,
+        this.camera,
+        roadReflObjects,
+        planeY
+      );
+    } else {
+      this.roadReflection.uniforms.uRoadReflEnabled.value = 0.0;
+    }
     if (this.postEnabled && this.gradePipeline) {
       // Update volumetric fog haze & screen-space sun shafts
       if (this.gradePipeline.isSunShaftsEnabled) {
@@ -5716,6 +5740,7 @@ export class BMWSceneController {
     this.opponentMaterials.dispose();
     this.textures.dispose();
     this.realisticTextures.dispose();
+    this.roadReflection.dispose();
     for (const rt of this.envRenderTargetCache.values()) {
       rt.dispose();
     }

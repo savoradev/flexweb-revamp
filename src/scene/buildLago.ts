@@ -18,6 +18,7 @@ import {
   createPlanarReflectiveWater,
   patchMaterialForRealism,
 } from './realisticGraphics';
+import { ROAD_PLANAR_REFL_DECLARATIONS } from './roadPlanarReflection';
 
 /**
  * Photorealistic "Lago di Sera — Bosco Verde" Alpine Lakefront & Forest Corniche
@@ -733,6 +734,10 @@ export function buildLagoMap(
     uIsNight: { value: 0.0 },
     uSkyHorizon: { value: new THREE.Color('#dfe4ea') },
     uSkyZenith: { value: new THREE.Color('#5a7562') }, // Warm forest canopy & sky bounce reflection
+    uRoadReflMap: { value: null as THREE.Texture | null },
+    uRoadReflMatrix: { value: new THREE.Matrix4() },
+    uRoadReflEnabled: { value: 0.0 },
+    uRoadReflTexel: { value: new THREE.Vector2(1 / 512, 1 / 288) },
   };
 
   const roadTex = atlas.asphaltMap.clone();
@@ -762,6 +767,10 @@ export function buildLagoMap(
     shader.uniforms.uIsNight = roadUniforms.uIsNight;
     shader.uniforms.uSkyHorizon = roadUniforms.uSkyHorizon;
     shader.uniforms.uSkyZenith = roadUniforms.uSkyZenith;
+    shader.uniforms.uRoadReflMap = roadUniforms.uRoadReflMap;
+    shader.uniforms.uRoadReflMatrix = roadUniforms.uRoadReflMatrix;
+    shader.uniforms.uRoadReflEnabled = roadUniforms.uRoadReflEnabled;
+    shader.uniforms.uRoadReflTexel = roadUniforms.uRoadReflTexel;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -786,6 +795,7 @@ export function buildLagoMap(
          uniform float uIsNight;
          uniform vec3 uSkyHorizon;
          uniform vec3 uSkyZenith;
+         ${ROAD_PLANAR_REFL_DECLARATIONS}
          float lgHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
          float lgNoise(vec2 p) {
            vec2 i = floor(p); vec2 f = fract(p);
@@ -814,34 +824,37 @@ export function buildLagoMap(
          if (lgSnow > 0.01) {
            roughnessFactor = mix(roughnessFactor, 0.92, lgSnow);
          }
+         float lgWet = max(uWetness, uRoadReflEnabled * 0.92) * (1.0 - lgSnow);
          float lgPuddle = 0.0;
-         if (uWetness > 0.01) {
+         if (lgWet > 0.01) {
            float p1 = lgNoise(vLagoWorldPos.xz * vec2(0.09, 0.065));
            float p2 = lgNoise(vLagoWorldPos.xz * vec2(0.24, 0.19) + vec2(4.1, 8.7));
-           lgPuddle = smoothstep(0.42, 0.72, p1 * 0.66 + p2 * 0.34) * uWetness;
-           roughnessFactor = mix(roughnessFactor, 0.09, lgPuddle * 0.86);
-           roughnessFactor *= mix(1.0, 0.72, uWetness * (1.0 - lgPuddle));
+           lgPuddle = smoothstep(0.46, 0.68, p1 * 0.66 + p2 * 0.34) * lgWet;
+           roughnessFactor = mix(roughnessFactor, 0.04, lgPuddle * 0.92);
+           roughnessFactor *= mix(1.0, 0.60, lgWet * (1.0 - lgPuddle));
          }`
       )
-      // Pre-tonemap injection (see Grid puddles): linear sky colors must
-      // go through ACES + sRGB like the rest of the scene or the mirror
-      // renders near-black.
+      // Pre-tonemap injection so linear HDR mirror reflections go through ACES + sRGB
       .replace(
         '#include <opaque_fragment>',
         `#include <opaque_fragment>
-         if (uWetness > 0.01) {
+         if (lgWet > 0.01) {
            vec3 lgView = normalize(cameraPosition - vLagoWorldPos);
-           float fres = pow(1.0 - clamp(lgView.y, 0.0, 1.0), 2.4);
+           float fres = pow(1.0 - clamp(lgView.y, 0.0, 1.0), 2.5);
            vec3 envRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.30 + fres * 0.90, 0.0, 1.0));
-           // Rich damp tarmac darkening + sky mirror standing in the puddles
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.64 + 0.12 * uIsNight), uWetness * (0.55 - lgPuddle * 0.25));
-           // DRFT wet mirror: stronger puddle sky + grazing sheen.
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, envRefl * (1.30 - 0.46 * uIsNight), lgPuddle * (0.36 + 0.62 * fres));
-           gl_FragColor.rgb += envRefl * fres * uWetness * (1.0 - lgPuddle) * 0.12;
+           vec3 reflCol = uRoadReflEnabled > 0.5
+             ? sampleRoadPlanarRefl(vLagoWorldPos, lgPuddle, uRainTime)
+             : envRefl * (1.30 - 0.46 * uIsNight);
+           // Rich damp tarmac darkening so sharp puddle mirrors pop cleanly
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.56 + 0.12 * uIsNight), lgWet * (0.65 - lgPuddle * 0.25));
+           // Puddles: sharp mirror reflection scaled by Fresnel
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol, lgPuddle * (0.28 + 0.72 * fres));
+           // Damp asphalt: softer vertically-streaked reflection
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol * 0.90, lgWet * (1.0 - lgPuddle) * (0.10 + 0.52 * fres));
          }`
       );
   };
-  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-snow-v4';
+  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-snow-planar-v5';
   disposables.push(roadMat);
 
   // 3. Build Curved Spline Road, Crisp Markings, W-Beam Guardrails & Lakefront Stone Balustrade
@@ -2278,6 +2291,14 @@ export function buildLagoMap(
     getFogColor: () =>
       (scene.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
       waterUniforms.uFogColor.value,
+    getRoadReflectionObjects: () => [roadMesh],
+    getRoadReflectionPlaneY: () => primaryShadow.g.position.y,
+    bindRoadReflectionUniforms: (uniforms) => {
+      roadUniforms.uRoadReflMap = uniforms.uRoadReflMap;
+      roadUniforms.uRoadReflMatrix = uniforms.uRoadReflMatrix;
+      roadUniforms.uRoadReflEnabled = uniforms.uRoadReflEnabled;
+      roadUniforms.uRoadReflTexel = uniforms.uRoadReflTexel;
+    },
     dispose: () => {
       scene.remove(group, keyLight, keyLight.target, hemiLight, rimLight, ...lakePointLights);
       for (const d of disposables) d.dispose();

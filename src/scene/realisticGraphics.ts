@@ -166,9 +166,8 @@ export const DEFAULT_REALISTIC_GRAPHICS: RealisticGraphicsConfig = {
   ambientOcclusion: true,
   fresnelRimLight: true,
   subsurfaceScattering: true,
-  // Heaviest double-render / full-screen passes stay OFF by default to keep 60+ FPS.
-  // Users on strong GPUs can toggle them ON individually in Settings.
-  planarReflection: false,
+  // Lightweight mirrored below-road planar reflection pass (512x288, road hidden during pass)
+  planarReflection: true,
   waterCaustics: true,
   volumetricFogSunShafts: false,
   emissiveBloom: true,

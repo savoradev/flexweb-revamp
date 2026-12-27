@@ -7,6 +7,10 @@ import {
   patchMaterialForRealism,
 } from './realisticGraphics';
 import {
+  ROAD_PLANAR_REFL_DECLARATIONS,
+  type RoadPlanarReflectionUniforms,
+} from './roadPlanarReflection';
+import {
   BMW_DIMS,
   CRASH_EXTENSION_SPEC,
   CRASH_EXTENSION_TYPES,
@@ -124,6 +128,9 @@ export interface StudioRig {
   getSunDirection?: () => THREE.Vector3;
   getSunColor?: () => THREE.Color;
   getFogColor?: () => THREE.Color;
+  getRoadReflectionObjects?: () => THREE.Object3D[];
+  getRoadReflectionPlaneY?: (carY: number) => number;
+  bindRoadReflectionUniforms?: (uniforms: RoadPlanarReflectionUniforms) => void;
   dispose: () => void;
 }
 
@@ -1397,15 +1404,25 @@ export function buildAutomotiveStudio(
     uRainAmount: { value: 0.0 },
     uSnowAmount: { value: 0.0 },
     uIsNight: { value: 0.0 },
+    uRainTime: { value: 0.0 },
     uSkyHorizon: { value: new THREE.Color('#939ea9') },
     uSkyZenith: { value: new THREE.Color('#3d4a58') },
+    uRoadReflMap: { value: null as THREE.Texture | null },
+    uRoadReflMatrix: { value: new THREE.Matrix4() },
+    uRoadReflEnabled: { value: 0.0 },
+    uRoadReflTexel: { value: new THREE.Vector2(1 / 512, 1 / 288) },
   };
   floorMat.onBeforeCompile = (shader) => {
     shader.uniforms.uRainAmount = puddleUniforms.uRainAmount;
     shader.uniforms.uSnowAmount = puddleUniforms.uSnowAmount;
     shader.uniforms.uIsNight = puddleUniforms.uIsNight;
+    shader.uniforms.uRainTime = puddleUniforms.uRainTime;
     shader.uniforms.uSkyHorizon = puddleUniforms.uSkyHorizon;
     shader.uniforms.uSkyZenith = puddleUniforms.uSkyZenith;
+    shader.uniforms.uRoadReflMap = puddleUniforms.uRoadReflMap;
+    shader.uniforms.uRoadReflMatrix = puddleUniforms.uRoadReflMatrix;
+    shader.uniforms.uRoadReflEnabled = puddleUniforms.uRoadReflEnabled;
+    shader.uniforms.uRoadReflTexel = puddleUniforms.uRoadReflTexel;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -1425,8 +1442,10 @@ export function buildAutomotiveStudio(
          uniform float uRainAmount;
          uniform float uSnowAmount;
          uniform float uIsNight;
+         uniform float uRainTime;
          uniform vec3 uSkyHorizon;
          uniform vec3 uSkyZenith;
+         ${ROAD_PLANAR_REFL_DECLARATIONS}
          float gridHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
          float gridNoise(vec2 p) {
            vec2 i = floor(p); vec2 f = fract(p);
@@ -1457,36 +1476,40 @@ export function buildAutomotiveStudio(
          if (gridSnow > 0.01) {
            roughnessFactor = mix(roughnessFactor, 0.92, gridSnow);
          }
+         float gridWet = max(uRainAmount, uRoadReflEnabled * 0.92) * (1.0 - gridSnow);
          float gridPuddle = 0.0;
          float gridDamp = 0.0;
-         if (uRainAmount > 0.01) {
-           float p1 = gridNoise(vGridWorldPos.xz * 0.055);
-           float p2 = gridNoise(vGridWorldPos.xz * 0.16 + vec2(7.2, 3.4));
-           float p3 = gridNoise(vGridWorldPos.xz * 0.45 + vec2(13.7, 9.1));
-           float mask = p1 * 0.62 + p2 * 0.26 + p3 * 0.12;
-           gridPuddle = smoothstep(0.52, 0.70, mask) * uRainAmount;
-           gridDamp = smoothstep(0.44, 0.58, mask) * uRainAmount;
-           roughnessFactor = mix(roughnessFactor, 0.05, gridPuddle * 0.92);
-           roughnessFactor *= mix(1.0, 0.70, gridDamp * (1.0 - gridPuddle));
+         if (gridWet > 0.01) {
+           float p1 = gridNoise(vGridWorldPos.xz * 0.065);
+           float p2 = gridNoise(vGridWorldPos.xz * 0.19 + vec2(7.2, 3.4));
+           float p3 = gridNoise(vGridWorldPos.xz * 0.52 + vec2(13.7, 9.1));
+           float mask = p1 * 0.60 + p2 * 0.28 + p3 * 0.12;
+           gridPuddle = smoothstep(0.49, 0.66, mask) * gridWet;
+           gridDamp = smoothstep(0.32, 0.56, mask) * gridWet;
+           roughnessFactor = mix(roughnessFactor, 0.04, gridPuddle * 0.94);
+           roughnessFactor *= mix(1.0, 0.58, gridWet * (1.0 - gridPuddle));
          }`
       )
-      // Inject BEFORE tone mapping (opaque_fragment): sky uniforms are
-      // linear HDR colors; writing them after colorspace conversion (the
-      // old dithering_fragment hook) rendered them far too dark to read
-      // as a sky reflection on light concrete.
+      // Inject BEFORE tone mapping (opaque_fragment): planar mirror and sky
+      // uniforms are linear HDR colors processed by ACES + sRGB.
       .replace(
         '#include <opaque_fragment>',
         `#include <opaque_fragment>
-         if (uRainAmount > 0.01) {
+         if (gridWet > 0.01) {
            vec3 gridView = normalize(cameraPosition - vGridWorldPos);
-           float fres = pow(1.0 - clamp(gridView.y, 0.0, 1.0), 2.2);
+           float fres = pow(1.0 - clamp(gridView.y, 0.0, 1.0), 2.5);
            vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.35 + fres * 0.85, 0.0, 1.0));
-           // Damp halo: wet concrete darkens around the standing water so
-           // the sky mirror inside the puddle reads clearly against it.
-           gl_FragColor.rgb *= mix(1.0, 0.66, gridDamp * (1.0 - gridPuddle));
-           // DRFT wet mirror: stronger puddle sky + grazing sheen.
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.36 - 0.50 * uIsNight), gridPuddle * (0.40 + 0.60 * fres));
-           gl_FragColor.rgb += skyRefl * fres * gridDamp * (1.0 - gridPuddle) * 0.13;
+           vec3 reflCol = uRoadReflEnabled > 0.5
+             ? sampleRoadPlanarRefl(vGridWorldPos, gridPuddle, uRainTime)
+             : skyRefl * (1.36 - 0.50 * uIsNight);
+           // Wet concrete darkening around puddles so sharp mirrors pop clearly
+           gl_FragColor.rgb *= mix(1.0, 0.56, gridWet * (0.65 + 0.35 * gridDamp));
+           // Puddles: sharp mirror reflection scaled by Fresnel (strongest at low viewing angles)
+           float puddleReflW = gridPuddle * (0.28 + 0.72 * fres);
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol, puddleReflW);
+           // Damp asphalt: softer vertically-streaked reflection (long light streaks!)
+           float dampReflW = gridWet * (1.0 - gridPuddle) * (0.10 + 0.52 * fres);
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol * 0.92, dampReflW);
          }
          if (gridSnow > 0.01) {
            // Sparse crystal sparkle in the snow blanket (hash cells,
@@ -1499,7 +1522,7 @@ export function buildAutomotiveStudio(
          }`
       );
   };
-  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-snow-v4';
+  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-snow-planar-v5';
 
   const floorGeo = new THREE.PlaneGeometry(GRID_MAP_SPEC.floorSize, GRID_MAP_SPEC.floorSize);
   floorGeo.rotateX(-Math.PI / 2);
@@ -3521,6 +3544,7 @@ export function buildAutomotiveStudio(
     },
     updateSky(dt: number) {
       skyUniforms.uTime.value = (skyUniforms.uTime.value + dt) % 6000;
+      puddleUniforms.uRainTime.value = (puddleUniforms.uRainTime.value + dt) % 6000;
       const wasActive = atmosphere.active;
       if (atmosphere.step(dt) || wasActive || lampLevel > 0) syncLampMaterials();
     },
@@ -3676,6 +3700,14 @@ export function buildAutomotiveStudio(
     getFogColor: () =>
       (lastScene?.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
       keyLight.color,
+    getRoadReflectionObjects: () => [floorMesh],
+    getRoadReflectionPlaneY: () => 0,
+    bindRoadReflectionUniforms(uniforms) {
+      puddleUniforms.uRoadReflMap = uniforms.uRoadReflMap;
+      puddleUniforms.uRoadReflMatrix = uniforms.uRoadReflMatrix;
+      puddleUniforms.uRoadReflEnabled = uniforms.uRoadReflEnabled;
+      puddleUniforms.uRoadReflTexel = uniforms.uRoadReflTexel;
+    },
     dispose() {
       for (const pl of lampPointLights) scene.remove(pl);
       for (const d of disposables) {
