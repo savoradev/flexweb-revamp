@@ -120,18 +120,18 @@ export interface CarMaterials {
 }
 
 export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials {
-  // Liquid-mirror metallic clearcoat automotive paint (reflects live CubeCamera cleanly with zero bump ripple)
+  // High-gloss metallic clearcoat automotive paint (sharp live CubeCamera reflection without pure chrome look)
   const paint = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#095a3f'),
     bumpMap: textures.paintFlakeBump,
     bumpScale: 0,
-    metalness: 0.94,
-    roughness: 0.020,
+    metalness: 0.54,
+    roughness: 0.11,
     ior: 1.52,
     reflectivity: 1.0,
     specularIntensity: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.006,
+    clearcoatRoughness: 0.020,
     envMapIntensity: 2.15,
   });
 

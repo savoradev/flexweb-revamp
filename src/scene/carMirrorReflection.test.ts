@@ -6,11 +6,11 @@ import {
 } from './carMirrorReflection';
 
 describe('carMirrorReflection', () => {
-  it('gives glossy clearcoat paints crisp liquid-mirror reflectivity with zero bump ripple', () => {
+  it('gives glossy clearcoat paints crisp balanced reflections with zero bump ripple', () => {
     const mirror = computeMirrorReflectivity(1.0);
-    assert.ok(mirror.strength >= 0.9);
+    assert.ok(mirror.strength >= 0.45 && mirror.strength <= 0.65);
     assert.equal(mirror.bumpScale, 0);
-    assert.ok(mirror.tintMix > 0 && mirror.tintMix <= 0.5);
+    assert.ok(mirror.tintMix >= 0.5 && mirror.tintMix <= 0.75);
   });
 
   it('keeps matte/frozen finishes satin instead of full chrome mirror', () => {

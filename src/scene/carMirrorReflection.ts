@@ -24,11 +24,11 @@ export function computeMirrorReflectivity(clearcoat: number): {
   }
   const t = Math.max(0, Math.min(1, (c - 0.5) / 0.5));
   return {
-    // 0.94 => true crisp mirror reflecting buildings, road, sky, lamps & trees
-    strength: 0.55 + t * 0.39,
-    // Gentle paint-color tint so black/red/green mirrors keep their identity
-    tintMix: 0.34,
-    // Zero micro-flake bump on mirror finishes so reflection lines stay glass-flat
+    // 0.54 => crisp real-scene clearcoat reflection without turning paint into chrome
+    strength: 0.30 + t * 0.24,
+    // Strong paint-color tint so each finish preserves its real automotive hue
+    tintMix: 0.62,
+    // Zero micro-flake bump on glossy clearcoat so reflection lines stay glass-smooth
     bumpScale: 0,
   };
 }
@@ -206,17 +206,18 @@ export function patchCarPaintWithMirror(
             // Keep soot/crushed matte areas un-mirrored if roughness was pushed high
             float mGlossGate = 1.0 - smoothstep(0.18, 0.72, roughnessFactor);
             float mNdv = clamp(dot(mWorldN, mWorldV), 0.0, 1.0);
-            float mFres = 0.72 + 0.28 * pow(1.0 - mNdv, 3.0);
+            // Natural automotive clearcoat Fresnel: rich paint color head-on, crisp mirror at grazing angles
+            float mFres = 0.30 + 0.70 * pow(1.0 - mNdv, 3.2);
 
-            // Subtle paint color tint (chrome-silver sheen tinted by car color)
+            // Preserve the car's paint color inside the reflection
             vec3 mPaintTint = mix(
               vec3(1.0),
-              clamp(diffuseColor.rgb * 1.45 + vec3(0.24), vec3(0.32), vec3(1.0)),
+              clamp(diffuseColor.rgb * 1.35 + vec3(0.28), vec3(0.32), vec3(1.0)),
               uMirrorTintMix
             );
 
-            float mBlend = clamp(uMirrorStrength * mFres * mGlossGate, 0.0, 0.96);
-            outgoingLight = mix(outgoingLight * 0.28, mCube * mPaintTint * 1.06, mBlend);
+            float mBlend = clamp(uMirrorStrength * mFres * mGlossGate, 0.0, 0.62);
+            outgoingLight = mix(outgoingLight * 0.85, mCube * mPaintTint * 1.02, mBlend);
           }
         }
         #include <opaque_fragment>`
