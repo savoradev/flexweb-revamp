@@ -119,19 +119,19 @@ export interface CarMaterials {
 }
 
 export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials {
-  // Two-stage metallic clearcoat automotive paint (balanced base metallic flop + crisp dielectric clearcoat)
+  // Two-stage metallic clearcoat automotive paint (deep metallic flop + mirror-crisp dielectric clearcoat)
   const paint = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#095a3f'),
     bumpMap: textures.paintFlakeBump,
     bumpScale: 0.00032,
-    metalness: 0.12,
-    roughness: 0.19,
-    ior: 1.50,
-    reflectivity: 0.92,
+    metalness: 0.26,
+    roughness: 0.21,
+    ior: 1.52,
+    reflectivity: 1.0,
     specularIntensity: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.070,
-    envMapIntensity: 1.15,
+    clearcoatRoughness: 0.030,
+    envMapIntensity: 1.52,
   });
 
   // Rich dark 2x2 twill carbon fiber for mirrors, splitter, skirts & bladed diffuser (readable weave & sculpting!)
@@ -144,8 +144,8 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     roughness: 0.34,
     specularIntensity: 0.55,
     clearcoat: 0.65,
-    clearcoatRoughness: 0.10,
-    envMapIntensity: 0.85,
+    clearcoatRoughness: 0.065,
+    envMapIntensity: 1.05,
   });
 
   // Dedicated near-black woven carbon-fiber roof panel with crisp glossy clearcoat (readable 2x2 twill weave + sky reflection!)
@@ -154,12 +154,12 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     map: textures.carbonColor,
     bumpMap: textures.carbonBump,
     bumpScale: 0.013,
-    metalness: 0.16,
-    roughness: 0.34,
-    specularIntensity: 0.65,
-    clearcoat: 0.88,
-    clearcoatRoughness: 0.055,
-    envMapIntensity: 1.08,
+    metalness: 0.20,
+    roughness: 0.30,
+    specularIntensity: 0.80,
+    clearcoat: 0.96,
+    clearcoatRoughness: 0.030,
+    envMapIntensity: 1.38,
   });
 
   // Identical satin-black kidney grille / window rubber seals (strictly symmetrical, never silvery)

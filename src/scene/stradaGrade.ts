@@ -201,14 +201,14 @@ export class StradaGradePipeline {
             vec3(graded.r * 0.90, graded.g * 0.93, graded.b * 1.05 + greenness * 0.30),
             greenW);
 
-          // Contrast around the 0.345 pivot + gentle filmic S-curve:
-          // deep but readable blacks, contained highlights.
-          graded = (graded - 0.345) * 1.10 + 0.349;
+          // Contrast around the 0.34 pivot + clean filmic S-curve:
+          // deep readable blacks and punchy specular separation.
+          graded = (graded - 0.340) * 1.12 + 0.345;
           vec3 sCurve = graded * graded * (3.0 - 2.0 * graded);
-          graded = mix(graded, sCurve, 0.20);
-          // Teal toe lift so the deepest blacks stay readable, not crushed.
-          float toeW = 1.0 - smoothstep(0.0, 0.20, luma0);
-          graded += vec3(0.002, 0.007, 0.011) * toeW;
+          graded = mix(graded, sCurve, 0.24);
+          // Subtle toe lift so the deepest blacks stay readable, not crushed.
+          float toeW = 1.0 - smoothstep(0.0, 0.18, luma0);
+          graded += vec3(0.002, 0.005, 0.008) * toeW;
 
           // Saturation: decor contained at uSaturation (0.944 clear,
           // lowered under rain by caller) while already-saturated
@@ -219,14 +219,13 @@ export class StradaGradePipeline {
           float chroma = max(graded.r, max(graded.g, graded.b))
                        - min(graded.r, min(graded.g, graded.b));
           float satProtect = smoothstep(0.10, 0.38, chroma);
-          float satAmount = mix(uSaturation, 1.0, satProtect * 0.85) + uDrift * 0.05;
+          float satAmount = mix(uSaturation, 1.0, satProtect * 0.88) + uDrift * 0.05;
           graded = mix(vec3(luma), graded, satAmount);
 
-          // Soft shoulder above 0.746 (0.65 slope). ACES already rolled
-          // highlights off, but the first version's 0.85 slope let the
-          // contrast push white paint and bright ground to clipping.
-          vec3 over = max(graded - 0.746, 0.0);
-          graded = graded - over * 0.35;
+          // Soft shoulder raised to 0.86 (0.78 slope) so crisp car clearcoat
+          // highlights and sky reflections sparkle cleanly without flat clipping.
+          vec3 over = max(graded - 0.860, 0.0);
+          graded = graded - over * 0.22;
 
           // Vignette: 1.0 - 0.42 * d² (≈ -21% in the corners, centre
           // untouched — the recipe's 1.033 base brightened the centre
