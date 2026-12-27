@@ -61,6 +61,11 @@ import {
 } from './atmosphereTransition';
 import { StradaGradePipeline } from './stradaGrade';
 import {
+  DEFAULT_FINAL_GRADE,
+  type FinalGradeConfig,
+  getToneMappingConstant,
+} from './finalGrade';
+import {
   DEFAULT_REALISTIC_GRAPHICS,
   type RealisticEffectId,
   type RealisticGraphicsConfig,
@@ -430,6 +435,7 @@ export class BMWSceneController {
   private realisticUniforms: RealisticSharedUniforms;
   private roadReflection: RoadPlanarReflection;
   private realisticConfig: RealisticGraphicsConfig = { ...DEFAULT_REALISTIC_GRAPHICS };
+  private finalGrade: FinalGradeConfig = { ...DEFAULT_FINAL_GRADE };
   private readonly _fallbackSunDir = new THREE.Vector3(0.45, 0.55, -0.7).normalize();
   private readonly _fallbackSunColor = new THREE.Color('#ffe0a8');
   private readonly _fallbackFogColor = new THREE.Color('#bfd0dc');
@@ -676,6 +682,12 @@ export class BMWSceneController {
     this.gradePipeline.setPixelRatio(this.currentPixelRatio);
     this.gradePipeline.setBloomEnabled(!this.isSoftwareGl);
     this.gradePipeline.setStrength(initialState.studio === 'daylight' ? 1.0 : 0.55);
+    this.gradePipeline.setFinalGrade(this.finalGrade);
+    this.renderer.toneMapping = getToneMappingConstant(
+      this.finalGrade.toneMapping,
+      this.realisticConfig.acesToneMapping
+    );
+    this.renderer.toneMappingExposure = this.finalGrade.exposure;
     this.atmoPhotoAmount = photoGradeAmount(initialState.studio, 'clear');
     this.gradePipeline.setPhoto(this.atmoPhotoAmount);
 
@@ -4570,10 +4582,11 @@ export class BMWSceneController {
     this.gradePipeline?.setBloomEnabled(bloomOn);
     this.gradePipeline?.setSunShaftsEnabled(shaftsOn);
 
-    // ACES filmic tone mapping
-    const nextTm = cfg.acesToneMapping
-      ? THREE.ACESFilmicToneMapping
-      : THREE.NoToneMapping;
+    // ACES / AgX filmic tone mapping
+    const nextTm = getToneMappingConstant(
+      this.finalGrade.toneMapping,
+      cfg.acesToneMapping
+    );
     if (this.renderer.toneMapping !== nextTm) {
       this.renderer.toneMapping = nextTm;
       if (!this.postEnabled) {
@@ -4586,6 +4599,28 @@ export class BMWSceneController {
       }
     }
 
+    this.requestRender();
+  }
+
+  public setFinalGrade(cfg: FinalGradeConfig): void {
+    this.finalGrade = { ...cfg };
+    this.gradePipeline?.setFinalGrade(this.finalGrade);
+    this.renderer.toneMappingExposure = this.finalGrade.exposure;
+    const nextTm = getToneMappingConstant(
+      this.finalGrade.toneMapping,
+      this.realisticConfig.acesToneMapping
+    );
+    if (this.renderer.toneMapping !== nextTm) {
+      this.renderer.toneMapping = nextTm;
+      if (!this.postEnabled) {
+        this.scene.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.material) return;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const mat of mats) mat.needsUpdate = true;
+        });
+      }
+    }
     this.requestRender();
   }
 

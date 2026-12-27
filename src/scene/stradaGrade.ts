@@ -6,6 +6,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { VolumetricSunShaftsShader } from './realisticGraphics';
+import { DEFAULT_FINAL_GRADE, type FinalGradeConfig } from './finalGrade';
 
 /**
  * STRADA-style final grade, reimplemented from the extracted recipe
@@ -123,6 +124,12 @@ export class StradaGradePipeline {
         uTime: { value: 0 },
         uStrength: { value: 1.0 },
         uSaturation: { value: 0.944 },
+        uGradeEnabled: { value: DEFAULT_FINAL_GRADE.enabled ? 1.0 : 0.0 },
+        uShadowTeal: { value: DEFAULT_FINAL_GRADE.shadowTeal },
+        uHighlightWarm: { value: DEFAULT_FINAL_GRADE.highlightWarm },
+        uContrast: { value: DEFAULT_FINAL_GRADE.contrast },
+        uVignette: { value: DEFAULT_FINAL_GRADE.vignette },
+        uGrain: { value: DEFAULT_FINAL_GRADE.grain },
         // drft_realism: 0..1 slide amount, deepens vignette + saturation
         // a touch inside this same pass (no extra pass, bloom untouched).
         uDrift: { value: 0 },
@@ -146,6 +153,12 @@ export class StradaGradePipeline {
         uniform float uTime;
         uniform float uStrength;
         uniform float uSaturation;
+        uniform float uGradeEnabled;
+        uniform float uShadowTeal;
+        uniform float uHighlightWarm;
+        uniform float uContrast;
+        uniform float uVignette;
+        uniform float uGrain;
         uniform float uDrift;
         uniform float uPhoto;
         uniform float uSpeedBlur;
@@ -161,9 +174,20 @@ export class StradaGradePipeline {
 
         void main() {
           vec3 c = texture2D(tDiffuse, vUv).rgb;
+          // NaN/Inf guard: one poisoned HDR pixel must not black out the frame.
+          if (!(c.r >= 0.0)) c.r = 0.0;
+          if (!(c.g >= 0.0)) c.g = 0.0;
+          if (!(c.b >= 0.0)) c.b = 0.0;
+          c = min(c, vec3(64.0));
+
+          // Instant A/B bypass: shows raw ACES/AgX tone-mapped HDR + bloom.
+          if (uGradeEnabled < 0.5) {
+            gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+            return;
+          }
+
           // Peripheral speed blur (DRFT motion-blurred edges): 4 radial
           // taps toward frame centre, weighted to the corners only.
-          // Uniform branch is coherent; zero taps when parked/slow.
           if (uSpeedBlur > 0.003) {
             vec2 pc = vUv - 0.5;
             float edge = smoothstep(0.18, 0.55, dot(pc, pc));
@@ -175,19 +199,10 @@ export class StradaGradePipeline {
             radial += texture2D(tDiffuse, vUv - stepUv * 1.40).rgb;
             c = mix(c, radial * 0.2, edge * min(1.0, uSpeedBlur * 1.15));
           }
-          // NaN/Inf guard: one poisoned HDR pixel (undefined GLSL pow,
-          // driver quirk) must not black out the whole world. NaN
-          // comparisons are false, so !(x >= 0) catches NaN and
-          // negatives; min() caps +Inf. ES2-safe (no isnan()).
-          if (!(c.r >= 0.0)) c.r = 0.0;
-          if (!(c.g >= 0.0)) c.g = 0.0;
-          if (!(c.b >= 0.0)) c.b = 0.0;
-          c = min(c, vec3(64.0));
+
           vec3 graded = c;
 
-          // Local clarity (unsharp mask, 4 taps): real-camera detail
-          // without raising exposure or bloom. Amount is small enough
-          // to avoid halos on bodywork edges.
+          // Local clarity (unsharp mask, 4 taps) + micro crevice AO
           vec3 blur = (
             texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb +
             texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb +
@@ -195,81 +210,66 @@ export class StradaGradePipeline {
             texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb
           ) * 0.25;
           blur = clamp(blur, 0.0, 1.0);
-          graded += (graded - blur) * 0.16;
-          // Screen-space micro crevice AO reusing the 4-tap blur (zero extra taps)
+          graded += (graded - blur) * 0.14 * uStrength;
           float localCrevice = max(dot(blur - c, vec3(0.2126, 0.7152, 0.0722)), 0.0);
           graded *= 1.0 - clamp(localCrevice * 1.45, 0.0, 0.22) * uScreenAo;
 
-          // Teal-and-amber split tone (Hugo's dusk-forest reference,
-          // 2026-12-25): teal/blue-night shadows, warm amber highlights,
-          // neutrals near-untouched. Pure ALU in the existing grade pass.
+          // Auto day/weather photo tint & forest-green shift (modulated by uStrength)
           float luma0 = dot(graded, vec3(0.2126, 0.7152, 0.0722));
           float shadowW = (1.0 - smoothstep(0.0, 0.45, luma0));
-          graded += vec3(-0.004, 0.010, 0.020) * shadowW;
-          graded = mix(graded, graded * vec3(0.94, 1.02, 1.08), shadowW * 0.55);
-
-          float highW = smoothstep(0.50, 1.0, luma0);
-          graded += vec3(0.020, 0.008, -0.014) * highW;
-
-          // DRFT photo look: colder teal shadows + sky highlights a
-          // touch hotter (photo exposure). Sky lift only on bright,
-          // low-chroma, blue-leaning pixels so white bodywork (neutral,
-          // shoulder-clamped below) is not blown out — Hugo guardrail.
           graded = mix(graded, graded * vec3(0.93, 1.01, 1.09),
-            shadowW * uPhoto * 0.45);
+            shadowW * uPhoto * 0.35 * uStrength);
           float chroma0 = max(graded.r, max(graded.g, graded.b))
                         - min(graded.r, min(graded.g, graded.b));
           float skyW = smoothstep(0.70, 0.96, luma0)
                      * (1.0 - smoothstep(0.05, 0.18, chroma0))
                      * clamp((graded.b - graded.r) * 7.0, 0.0, 1.0);
-          graded += vec3(0.030, 0.034, 0.038) * skyW * uPhoto;
+          graded += vec3(0.030, 0.034, 0.038) * skyW * uPhoto * uStrength;
 
-          // Greens pulled down toward dark blue-green (forest at dusk):
-          // only pixels where green clearly dominates are shifted, so
-          // paint/amber/reds keep their hue.
           float greenness = clamp(graded.g - max(graded.r, graded.b), 0.0, 1.0);
-          float greenW = clamp(greenness * 2.4, 0.0, 0.55);
+          float greenW = clamp(greenness * 2.4, 0.0, 0.55) * uStrength;
           graded = mix(graded,
             vec3(graded.r * 0.90, graded.g * 0.93, graded.b * 1.05 + greenness * 0.30),
             greenW);
 
-          // Contrast around the 0.34 pivot + clean filmic S-curve:
-          // deep readable blacks and punchy specular separation.
-          graded = (graded - 0.340) * 1.12 + 0.345;
-          vec3 sCurve = graded * graded * (3.0 - 2.0 * graded);
-          graded = mix(graded, sCurve, 0.24);
-          // Subtle toe lift so the deepest blacks stay readable, not crushed.
-          float toeW = 1.0 - smoothstep(0.0, 0.18, luma0);
-          graded += vec3(0.002, 0.005, 0.008) * toeW;
+          // User-controlled final grade: shadows -> teal, highlights -> warm orange
+          float tealAmt = uShadowTeal * 2.22;
+          graded += vec3(-0.005, 0.011, 0.022) * shadowW * tealAmt;
+          graded = mix(graded, graded * vec3(0.93, 1.02, 1.09), clamp(shadowW * 0.50 * tealAmt, 0.0, 0.85));
 
-          // Saturation: decor contained at uSaturation (0.944 clear,
-          // lowered under rain by caller) while already-saturated
-          // pixels (the car paint) are protected toward 1.0, like the
-          // reference footage: desaturated test pad, saturated car as
-          // the focal point. One extra smoothstep, zero extra passes.
+          float highW = smoothstep(0.50, 1.0, luma0);
+          float warmAmt = uHighlightWarm * 2.22;
+          graded += vec3(0.024, 0.009, -0.016) * highW * warmAmt;
+
+          // Contrast around 0.34 pivot + gentle filmic S-curve + readable toe lift
+          graded = (graded - 0.340) * uContrast + 0.345;
+          vec3 sCurve = graded * graded * (3.0 - 2.0 * graded);
+          graded = mix(graded, sCurve, 0.22 * uStrength);
+          float toeW = 1.0 - smoothstep(0.0, 0.18, luma0);
+          graded += vec3(0.002, 0.005, 0.008) * toeW * uStrength;
+
+          // Saturation containment on decor while protecting car paint chroma
           float luma = dot(graded, vec3(0.2126, 0.7152, 0.0722));
           float chroma = max(graded.r, max(graded.g, graded.b))
                        - min(graded.r, min(graded.g, graded.b));
           float satProtect = smoothstep(0.10, 0.38, chroma);
           float satAmount = mix(uSaturation, 1.0, satProtect * 0.88) + uDrift * 0.05;
-          graded = mix(vec3(luma), graded, satAmount);
+          graded = mix(vec3(luma), graded, mix(1.0, satAmount, uStrength));
 
-          // Soft shoulder raised to 0.86 (0.78 slope) so crisp car clearcoat
-          // highlights and sky reflections sparkle cleanly without flat clipping.
+          // Soft highlight shoulder so clearcoat reflections sparkle cleanly
           vec3 over = max(graded - 0.860, 0.0);
           graded = graded - over * 0.22;
 
-          // Vignette: 1.0 - 0.42 * d² (≈ -21% in the corners, centre
-          // untouched — the recipe's 1.033 base brightened the centre
-          // where the car sits).
+          // Light edge vignette (centre untouched)
           vec2 p = vUv - 0.5;
-          graded *= 1.0 - (0.22 + uDrift * 0.16) * dot(p, p); // light vignette, deepens slightly in a slide
+          graded *= 1.0 - (uVignette * 0.78 + uDrift * 0.16) * dot(p, p);
 
-          // Fine grain ±0.0037, animated per frame.
-          float grain = hash12(vUv * vec2(1920.0, 1080.0) + fract(uTime) * 271.0) - 0.5;
-          graded += grain * 0.002; // minimal grain
+          // Very fine resolution-matched animated film grain (1 pixel per grain cell)
+          vec2 grainCoord = vUv / max(uTexel, vec2(0.0001));
+          float grain = hash12(grainCoord + fract(uTime) * 271.0) - 0.5;
+          graded += grain * (uGrain * 0.012);
 
-          gl_FragColor = vec4(clamp(mix(c, graded, uStrength), 0.0, 1.0), 1.0);
+          gl_FragColor = vec4(clamp(graded, 0.0, 1.0), 1.0);
         }
       `,
     });
@@ -332,6 +332,17 @@ export class StradaGradePipeline {
   /** 1 = full day grade, lower at night so blacks stay black. */
   public setStrength(strength: number): void {
     this.gradePass.uniforms.uStrength.value = strength;
+  }
+
+  /** Updates the single-pass final grade controls (on/off, split-tone, contrast, vignette, grain). */
+  public setFinalGrade(cfg: FinalGradeConfig): void {
+    const u = this.gradePass.uniforms;
+    u.uGradeEnabled.value = cfg.enabled ? 1.0 : 0.0;
+    u.uShadowTeal.value = Math.max(0, Math.min(1, cfg.shadowTeal));
+    u.uHighlightWarm.value = Math.max(0, Math.min(1, cfg.highlightWarm));
+    u.uContrast.value = Math.max(0.85, Math.min(1.35, cfg.contrast));
+    u.uVignette.value = Math.max(0, Math.min(1, cfg.vignette));
+    u.uGrain.value = Math.max(0, Math.min(1, cfg.grain));
   }
 
   /** Recipe: saturation 0.944 clear, 0.944 - 0.091 under rain. */
