@@ -10,21 +10,6 @@ import {
   AtmosphereBlender,
 } from './atmosphereTransition';
 import { patchMaterialForRealism } from './realisticGraphics';
-import {
-  ROAD_PLANAR_REFL_DECLARATIONS,
-  type RoadPlanarReflectionUniforms,
-} from './roadPlanarReflection';
-import {
-  type SignLightSource,
-  createNightWindowTextures,
-  createSignLightPool,
-  updateSignLightPool,
-} from './nightSignLights';
-import {
-  SURFACE_VARIATION_GLSL,
-  patchSurfaceWeathering,
-  patchWornLanePaint,
-} from './surfaceVariation';
 
 /**
  * Endless Divided Interstate Highway Environment ("Pacific Coast Expressway")
@@ -209,10 +194,6 @@ export function buildHighwayMap(
     uIsNight: { value: 0.0 },
     uSkyHorizon: { value: new THREE.Color('#95a2b0') },
     uSkyZenith: { value: new THREE.Color('#3f4d5c') },
-    uRoadReflMap: { value: null as THREE.Texture | null },
-    uRoadReflMatrix: { value: new THREE.Matrix4() },
-    uRoadReflEnabled: { value: 0.0 },
-    uRoadReflTexel: { value: new THREE.Vector2(1 / 512, 1 / 288) },
   };
 
   const patchRoadWithRain = (mat: THREE.MeshStandardMaterial) => {
@@ -223,10 +204,6 @@ export function buildHighwayMap(
       shader.uniforms.uIsNight = puddleUniforms.uIsNight;
       shader.uniforms.uSkyHorizon = puddleUniforms.uSkyHorizon;
       shader.uniforms.uSkyZenith = puddleUniforms.uSkyZenith;
-      shader.uniforms.uRoadReflMap = puddleUniforms.uRoadReflMap;
-      shader.uniforms.uRoadReflMatrix = puddleUniforms.uRoadReflMatrix;
-      shader.uniforms.uRoadReflEnabled = puddleUniforms.uRoadReflEnabled;
-      shader.uniforms.uRoadReflTexel = puddleUniforms.uRoadReflTexel;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -249,8 +226,6 @@ export function buildHighwayMap(
            uniform float uSnowAmount;
            uniform float uRainTime;
            uniform float uIsNight;
-           ${ROAD_PLANAR_REFL_DECLARATIONS}
-           ${SURFACE_VARIATION_GLSL}
            uniform vec3 uSkyHorizon;
            uniform vec3 uSkyZenith;
            float hwHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -264,84 +239,50 @@ export function buildHighwayMap(
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-           float hwMacroNoise = svFbm2(vHwWorldPos.xz * vec2(0.06, 0.025) + vec2(1.4, -3.7));
-           float hwCrack = 0.0;
-           float hwTyre = 0.0;
            float hwSnow = 0.0;
            if (uSnowAmount > 0.01) {
-             float sn1 = hwNoise(vHwWorldPos.xz * vec2(0.09, 0.04));
+             float sn1 = hwNoise(vHwWorldPos.xz * vec2(0.06, 0.035));
              float sn2 = hwNoise(vHwWorldPos.xz * vec2(0.3, 0.18) + vec2(5.1, 3.3));
              float sn3 = hwNoise(vHwWorldPos.xz * 1.5 + vec2(9.7, 4.2));
              float snMask = sn1 * 0.55 + sn2 * 0.30 + sn3 * 0.15;
              hwSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
              vec3 snowAlbedo = mix(vec3(0.67, 0.72, 0.79), vec3(0.83, 0.86, 0.90), sn3);
              diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, hwSnow * 0.97);
-           }
-           {
-             float dryFade = 1.0 - hwSnow;
-             float hwMid = svNoise2(vHwWorldPos.xz * vec2(0.18, 0.06) + vec2(4.9, 2.2));
-             vec3 hwTint = mix(vec3(0.97, 0.985, 1.015), vec3(1.02, 1.00, 0.97), hwMid);
-             diffuseColor.rgb *= mix(vec3(1.0), hwTint * (1.0 + (hwMacroNoise - 0.5) * 0.10), dryFade);
-
-             float camDist = length(cameraPosition - vHwWorldPos);
-             hwCrack = svRoadCracks(vHwWorldPos.xz * vec2(1.0, 0.82), camDist) * dryFade;
-             // Lane-aligned tyre wear across all 4 northbound + 2 southbound lanes
-             float lx = vHwWorldPos.x;
-             float lz = vHwWorldPos.z;
-             float tWear = 0.0;
-             tWear = max(tWear, svLaneTyrePair(lx, -3.44, 0.82, lz));
-             tWear = max(tWear, svLaneTyrePair(lx, -7.25, 0.82, lz));
-             tWear = max(tWear, svLaneTyrePair(lx, -11.05, 0.82, lz) * 0.9);
-             tWear = max(tWear, svLaneTyrePair(lx, -14.89, 0.82, lz) * 0.78);
-             tWear = max(tWear, svLaneTyrePair(lx,  3.44, 0.82, lz) * 0.88);
-             tWear = max(tWear, svLaneTyrePair(lx,  7.28, 0.82, lz) * 0.78);
-             float scuff = svRoadScuffs(vHwWorldPos.xz * vec2(0.9, 0.6)) * 0.5;
-             hwTyre = clamp(tWear * 0.85 + scuff, 0.0, 1.0) * dryFade;
-
-             diffuseColor.rgb *= 1.0 - hwTyre * 0.125;
-             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.48, hwCrack * 0.48);
            }`
         )
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-           roughnessFactor = clamp(
-             roughnessFactor - (hwMacroNoise - 0.5) * 0.11 - hwTyre * 0.075 + hwCrack * 0.06,
-             0.08, 0.98
-           );
            if (hwSnow > 0.01) {
              roughnessFactor = mix(roughnessFactor, 0.92, hwSnow);
            }
-           float hwWet = max(uRainAmount, uRoadReflEnabled * 0.92) * (1.0 - hwSnow);
            float hwPuddle = 0.0;
-           if (hwWet > 0.01) {
+           if (uRainAmount > 0.01) {
              float p1 = hwNoise(vHwWorldPos.xz * vec2(0.11, 0.045));
              float p2 = hwNoise(vHwWorldPos.xz * vec2(0.28, 0.14) + vec2(7.2, 3.4));
-             hwPuddle = smoothstep(0.50, 0.68, p1 * 0.68 + p2 * 0.32) * hwWet;
-             roughnessFactor = mix(roughnessFactor, 0.04, hwPuddle * 0.92);
-             roughnessFactor *= mix(1.0, 0.58, hwWet * (1.0 - hwPuddle));
+             hwPuddle = smoothstep(0.56, 0.74, p1 * 0.68 + p2 * 0.32) * uRainAmount;
+             roughnessFactor = mix(roughnessFactor, 0.06, hwPuddle * 0.88);
+             roughnessFactor *= mix(1.0, 0.62, uRainAmount * (1.0 - hwPuddle));
            }`
         )
-        // Pre-tonemap injection so linear HDR mirror reflections go through ACES + sRGB
+        // Pre-tonemap injection (see Grid puddles) so the linear sky
+        // mirror is tone-mapped like the rest of the scene.
         .replace(
           '#include <opaque_fragment>',
           `#include <opaque_fragment>
-           if (hwWet > 0.01) {
+           if (uRainAmount > 0.01) {
              vec3 hwView = normalize(cameraPosition - vHwWorldPos);
-             float fres = pow(1.0 - clamp(hwView.y, 0.0, 1.0), 2.5);
+             float fres = pow(1.0 - clamp(hwView.y, 0.0, 1.0), 2.4);
              vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.32 + fres * 0.88, 0.0, 1.0));
-             vec3 reflCol = uRoadReflEnabled > 0.5
-               ? sampleRoadPlanarRefl(vHwWorldPos, hwPuddle, uRainTime)
-               : skyRefl * (1.32 - 0.48 * uIsNight);
-             gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.54 + 0.12 * uIsNight), hwWet * (1.0 - hwPuddle * 0.4));
-             // Puddles: sharp mirror reflection scaled by Fresnel
-             gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol, hwPuddle * (0.28 + 0.72 * fres));
-             // Damp asphalt: softer vertically-streaked reflection
-             gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol * 0.90, hwWet * (1.0 - hwPuddle) * (0.10 + 0.54 * fres));
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.58 + 0.14 * uIsNight), uRainAmount * (1.0 - hwPuddle * 0.4));
+             // DRFT wet mirror: stronger puddle sky + grazing sheen on
+             // the damp asphalt between puddles (no SSR, same shader).
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.32 - 0.48 * uIsNight), hwPuddle * (0.38 + 0.62 * fres));
+             gl_FragColor.rgb += skyRefl * fres * uRainAmount * (1.0 - hwPuddle) * 0.14;
            }`
         );
     };
-    mat.customProgramCacheKey = () => 'highway-rain-puddles-snow-planar-v6';
+    mat.customProgramCacheKey = () => 'highway-rain-puddles-snow-v4';
   };
 
   // 3. Shared Highway Materials & Reusable Geometries
@@ -469,64 +410,6 @@ export function buildHighwayMap(
     metalness: 0.0,
   });
 
-  patchSurfaceWeathering(embankmentMat, {
-    key: 'hw-embankment',
-    macroScale: 0.04,
-    macroColorAmp: 0.11,
-    macroRoughAmp: 0.10,
-    groundDirtStrength: 0.0,
-    ledgeDirtStrength: 0.14,
-    streakStrength: 0.0,
-  });
-  patchSurfaceWeathering(concreteMat, {
-    key: 'hw-median-concrete',
-    macroScale: 0.075,
-    macroColorAmp: 0.095,
-    macroRoughAmp: 0.12,
-    groundDirtStrength: 0.28,
-    groundDirtHeight: 0.95,
-    ledgeDirtStrength: 0.28,
-    streakStrength: 0.09,
-  });
-  patchSurfaceWeathering(steelRailMat, {
-    key: 'hw-guardrail',
-    macroScale: 0.09,
-    macroColorAmp: 0.07,
-    macroRoughAmp: 0.11,
-    groundDirtStrength: 0.18,
-    groundDirtHeight: 0.85,
-    ledgeDirtStrength: 0.24,
-    streakStrength: 0.06,
-  });
-  patchSurfaceWeathering(postDarkMat, {
-    key: 'hw-rail-post',
-    macroScale: 0.12,
-    macroColorAmp: 0.07,
-    macroRoughAmp: 0.10,
-    groundDirtStrength: 0.22,
-    groundDirtHeight: 0.75,
-    ledgeDirtStrength: 0.24,
-  });
-  patchSurfaceWeathering(hillMat, {
-    key: 'hw-hills',
-    macroScale: 0.015,
-    macroColorAmp: 0.12,
-    macroRoughAmp: 0.08,
-    groundDirtStrength: 0.0,
-    ledgeDirtStrength: 0.0,
-    streakStrength: 0.0,
-  });
-  patchWornLanePaint(whiteStripeMat, {
-    key: 'hw-white-stripe',
-    wearStrength: 0.30,
-    baseSurfaceHex: '#2f3339',
-  });
-  patchWornLanePaint(yellowStripeMat, {
-    key: 'hw-yellow-stripe',
-    wearStrength: 0.28,
-    baseSurfaceHex: '#333432',
-  });
-
   disposables.push(
     roadMat,
     embankmentMat,
@@ -556,7 +439,7 @@ export function buildHighwayMap(
     const mat = new THREE.MeshStandardMaterial({
       map: tex,
       emissiveMap: tex,
-      emissive: '#e8fff2',
+      emissive: '#ffffff',
       emissiveIntensity: 0.08,
       roughness: 0.36,
       metalness: 0.08,
@@ -564,39 +447,6 @@ export function buildHighwayMap(
     disposables.push(tex, mat);
     return mat;
   });
-
-  // Distant highway skyline buildings with selectively lit HDR windows (reflected in wet asphalt)
-  const skylineWinTex = createNightWindowTextures(4, 10, 4242, aniso);
-  const skylineRoofMat = new THREE.MeshStandardMaterial({
-    color: '#141a24',
-    roughness: 0.85,
-    metalness: 0.15,
-  });
-  patchSurfaceWeathering(skylineRoofMat, {
-    key: 'hw-skyline-roof',
-    macroScale: 0.03,
-    macroColorAmp: 0.10,
-    macroRoughAmp: 0.11,
-    groundDirtStrength: 0.18,
-    groundDirtHeight: 5.0,
-    ledgeDirtStrength: 0.28,
-  });
-  const skylineWinMat = new THREE.MeshStandardMaterial({
-    map: skylineWinTex.map,
-    emissiveMap: skylineWinTex.emissiveMap,
-    emissive: '#fff0d4',
-    emissiveIntensity: 0.0,
-    roughness: 0.25,
-    metalness: 0.20,
-  });
-  const skylineGeo = new THREE.BoxGeometry(1, 1, 1);
-  disposables.push(
-    skylineWinTex.map,
-    skylineWinTex.emissiveMap,
-    skylineRoofMat,
-    skylineWinMat,
-    skylineGeo
-  );
 
   // Shared chunk geometries (built ONCE, shared across all 7 recycled chunks!)
   const roadGeo = new THREE.PlaneGeometry(roadWidth, chunkLen);
@@ -683,7 +533,6 @@ export function buildHighwayMap(
   const lampZAnchorsPerChunk = [-40, 0, 40];
   const dummy = new THREE.Object3D();
 
-  const roadMeshes: THREE.Object3D[] = [];
   for (let c = 0; c < HIGHWAY_SPEC.chunkCount; c++) {
     const chunk = new THREE.Group();
 
@@ -692,7 +541,6 @@ export function buildHighwayMap(
     roadMesh.position.set(roadCenterX, 0, 0);
     roadMesh.receiveShadow = !isSoftwareGl;
     chunk.add(roadMesh);
-    roadMeshes.push(roadMesh);
 
     // Side grassy embankments (left & right out to +-200m so zero empty void!)
     const rightBank = new THREE.Mesh(bankGeo, embankmentMat);
@@ -845,31 +693,6 @@ export function buildHighwayMap(
       chunk.add(legL, legR, beam, signPanel);
     }
 
-    // Distant night-lit skyline buildings (selectively glowing HDR windows reflected in wet road)
-    for (let b = 0; b < 4; b++) {
-      const rightSide = b % 2 === 0;
-      const hHash = Math.sin((c * 53 + b * 29) * 12.9898) * 43758.5453;
-      const frac = hHash - Math.floor(hHash);
-      const bw = 12 + frac * 10;
-      const bh = 18 + ((b * 7 + c * 5) % 4) * 9 + frac * 12;
-      const bd = 14 + frac * 8;
-      const bx = rightSide
-        ? HIGHWAY_SPEC.rightGuardrailX - (48 + frac * 28)
-        : HIGHWAY_SPEC.leftGuardrailX + (48 + frac * 28);
-      const bz = -chunkLen * 0.4 + b * (chunkLen * 0.28);
-      const bMesh = new THREE.Mesh(skylineGeo, [
-        skylineWinMat,
-        skylineWinMat,
-        skylineRoofMat,
-        skylineRoofMat,
-        skylineWinMat,
-        skylineWinMat,
-      ]);
-      bMesh.scale.set(bw, bh, bd);
-      bMesh.position.set(bx, bh * 0.5 - 1.5, bz);
-      chunk.add(bMesh);
-    }
-
     // Scenic Roadside Pine Groves (Instanced per chunk: 28 trees with closer shoulder band for vivid parallax)
     const treeCount = 28;
     const trunkInst = new THREE.InstancedMesh(treeTrunkGeo, trunkMat, treeCount);
@@ -962,16 +785,15 @@ export function buildHighwayMap(
   keyLight.position.copy(keyLightOffset);
   keyLight.target.position.set(HIGHWAY_SPEC.spawnX, 0.5, HIGHWAY_SPEC.spawnZ);
   keyLight.castShadow = !isSoftwareGl;
-  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.mapSize.set(1536, 1536);
   keyLight.shadow.camera.near = 6;
   keyLight.shadow.camera.far = 145;
   keyLight.shadow.camera.left = -24;
   keyLight.shadow.camera.right = 24;
   keyLight.shadow.camera.top = 24;
   keyLight.shadow.camera.bottom = -24;
-  keyLight.shadow.bias = -0.00030;
-  keyLight.shadow.normalBias = 0.018;
-  keyLight.shadow.radius = 1.65;
+  keyLight.shadow.bias = -0.0005;
+  keyLight.shadow.normalBias = 0.025;
   scene.add(keyLight);
   scene.add(keyLight.target);
 
@@ -1000,11 +822,7 @@ export function buildHighwayMap(
   let contactAoEnabled = true;
   let highwayRealisticPatched = false;
   const keyLightDir = keyLightOffset.clone().normalize();
-  // 8 real PointLights recycled onto the nearest 8 overhead gantry signs each frame
-  // so illuminated highway signs light the wet road and barriers near them.
-  const signPointLights = createSignLightPool(scene, 8, 28, 1.65);
   let streetLampIntensity = 0;
-  let signLightIntensity = 0;
   let lastCarX: number = HIGHWAY_SPEC.spawnX;
   let lastCarZ: number = HIGHWAY_SPEC.spawnZ;
   let lastSnapX = Number.NaN;
@@ -1018,23 +836,6 @@ export function buildHighwayMap(
       pl.position.set(-3.2, 9.6, baseZ + (k - 1) * 40);
       pl.intensity = streetLampIntensity;
     }
-    const signSources: SignLightSource[] = [];
-    for (let c = 0; c < chunks.length; c++) {
-      if (c % 2 !== 0) continue;
-      const gz = chunks[c].position.z + 56 - 1.4;
-      // Split each wide overhead gantry sign into left & right real light emitters
-      signSources.push(
-        { x: -13.0, y: 6.2, z: gz, color: '#c4ffe2', range: 26, weight: 1.0 },
-        { x: -5.8, y: 6.2, z: gz, color: '#c4ffe2', range: 26, weight: 1.0 }
-      );
-    }
-    updateSignLightPool(
-      signPointLights,
-      signSources,
-      lastCarX,
-      carZ,
-      isSoftwareGl ? 0 : signLightIntensity
-    );
   };
 
   // Animated transitions: persistent background/fog + every value
@@ -1075,9 +876,7 @@ export function buildHighwayMap(
   for (const sm of signMats) {
     regNum(() => sm.emissiveIntensity, (v) => { sm.emissiveIntensity = v; });
   }
-  regNum(() => skylineWinMat.emissiveIntensity, (v) => { skylineWinMat.emissiveIntensity = v; });
   regNum(() => streetLampIntensity, (v) => { streetLampIntensity = v; });
-  regNum(() => signLightIntensity, (v) => { signLightIntensity = v; });
   regNum(() => puddleUniforms.uRainAmount.value, (v) => { puddleUniforms.uRainAmount.value = v; });
   regNum(() => puddleUniforms.uIsNight.value, (v) => { puddleUniforms.uIsNight.value = v; });
   regNum(() => roadMat.envMapIntensity, (v) => { roadMat.envMapIntensity = v; });
@@ -1158,17 +957,14 @@ export function buildHighwayMap(
       skyUniforms.uStarStrength.value = isRain || isSnow ? 0.0 : 0.85;
     }
 
-    lampGlowMat.emissiveIntensity = isNight ? 5.4 : isSunset ? 2.4 : isSnow ? 1.6 : isRain ? 1.0 : 0.18;
+    lampGlowMat.emissiveIntensity = isNight ? 4.8 : isSunset ? 2.0 : isSnow ? 1.6 : isRain ? 0.9 : 0.18;
     lightPoolMat.opacity = isNight ? (isRain || isSnow ? 0.56 : 0.46) : isSunset ? 0.24 : isSnow ? 0.20 : 0.0;
-    reflectorAmberMat.emissiveIntensity = isNight ? 2.4 : isSunset ? 1.2 : 0.45;
+    reflectorAmberMat.emissiveIntensity = isNight ? 1.8 : isSunset ? 1.0 : 0.45;
     for (const sm of signMats) {
-      // Just above 1.0: crisp white lettering blooms gently while dark green stays dark & readable
-      sm.emissiveIntensity = isNight ? 1.22 : isSunset ? 0.42 : 0.06;
+      sm.emissiveIntensity = isNight ? 0.24 : isSunset ? 0.14 : 0.03;
     }
-    skylineWinMat.emissiveIntensity = isNight ? 2.1 : isSunset ? 0.95 : 0.0;
 
-    streetLampIntensity = isNight ? 76 : isSunset ? 26 : isSnow ? 14 : isRain ? 8 : 0;
-    signLightIntensity = isNight ? 26 : isSunset ? 10 : 0;
+    streetLampIntensity = isNight ? 72 : isSunset ? 24 : isSnow ? 14 : isRain ? 8 : 0;
     updateNearestHighwayLamps(lastCarZ);
 
     puddleUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
@@ -1298,7 +1094,7 @@ export function buildHighwayMap(
       primaryShadow.g.position.set(x, 0, z);
       primaryShadow.g.rotation.y = yawRad;
       primaryShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      primaryShadow.sMat.opacity = contactAoEnabled ? Math.max(0.28, 0.84 * (1 - liftRatio * 0.5)) : 0;
+      primaryShadow.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
 
       // Seamlessly recycle all 7 modular highway chunks ahead of the player forever!
       for (let i = 0; i < chunks.length; i++) {
@@ -1332,7 +1128,7 @@ export function buildHighwayMap(
       secondShadow.g.position.set(x, 0, z);
       secondShadow.g.rotation.y = yawRad;
       secondShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      secondShadow.sMat.opacity = contactAoEnabled ? Math.max(0.28, 0.84 * (1 - liftRatio * 0.5)) : 0;
+      secondShadow.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
     },
     updateExtraVehicleShadow(
       slotIdx: number,
@@ -1350,11 +1146,11 @@ export function buildHighwayMap(
       slot.g.position.set(x, 0, z);
       slot.g.rotation.y = yawRad;
       slot.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      slot.sMat.opacity = contactAoEnabled ? Math.max(0.28, 0.84 * (1 - liftRatio * 0.5)) : 0;
+      slot.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
     },
     updateMdbTrolley(_mdb: MdbTrolleyState | null) {},
     setSoftShadows(soft: boolean) {
-      keyLight.shadow.radius = soft ? 1.65 : 0;
+      keyLight.shadow.radius = soft ? 2.6 : 0;
     },
     setContactAoEnabled(enabled: boolean) {
       contactAoEnabled = enabled;
@@ -1411,14 +1207,6 @@ export function buildHighwayMap(
     getFogColor: () =>
       (scene.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
       keyLight.color,
-    getRoadReflectionObjects: () => roadMeshes,
-    getRoadReflectionPlaneY: () => 0,
-    bindRoadReflectionUniforms(uniforms) {
-      puddleUniforms.uRoadReflMap = uniforms.uRoadReflMap;
-      puddleUniforms.uRoadReflMatrix = uniforms.uRoadReflMatrix;
-      puddleUniforms.uRoadReflEnabled = uniforms.uRoadReflEnabled;
-      puddleUniforms.uRoadReflTexel = uniforms.uRoadReflTexel;
-    },
     dispose() {
       scene.remove(group);
       scene.remove(keyLight);
@@ -1426,9 +1214,6 @@ export function buildHighwayMap(
       scene.remove(hemiLight);
       scene.remove(rimLight);
       for (const pl of streetPointLights) {
-        scene.remove(pl);
-      }
-      for (const pl of signPointLights) {
         scene.remove(pl);
       }
       for (const d of disposables) d.dispose();

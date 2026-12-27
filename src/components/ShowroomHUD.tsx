@@ -70,11 +70,6 @@ import {
   type RealisticEffectId,
   type RealisticGraphicsConfig,
 } from '../scene/realisticGraphics';
-import {
-  FINAL_GRADE_SLIDERS,
-  FINAL_GRADE_TOGGLE_KEY,
-  type FinalGradeConfig,
-} from '../scene/finalGrade';
 import { CrashTelemetry, DrivingControls } from '../scene/softBodyPhysics';
 import { SpawnedVehicleInfo } from '../scene/BMWSceneController';
 import { THROWABLE_KINDS, THROWABLE_SPECS, ThrowableKind } from '../scene/throwables';
@@ -95,7 +90,6 @@ interface ShowroomHUDProps {
   graphicsQuality: GraphicsQualityId;
   resolutionScale: ResolutionScaleId;
   realisticGraphics: RealisticGraphicsConfig;
-  finalGrade: FinalGradeConfig;
   modelLoading: boolean;
   crashSpeedKmh: number;
   impactType: ImpactType;
@@ -123,8 +117,6 @@ interface ShowroomHUDProps {
   onChangeResolutionScale: (scale: ResolutionScaleId) => void;
   onToggleRealisticEffect: (id: RealisticEffectId) => void;
   onApplyRealisticPreset: (mode: 'all' | 'perf') => void;
-  onChangeFinalGrade: (patch: Partial<FinalGradeConfig>) => void;
-  onResetFinalGrade: () => void;
   onChangeCarModel: (carModel: CarModelId) => void;
   onSpawnVehicle: (carModel: CarModelId) => void;
   onSelectVehicle: (id: string) => void;
@@ -167,7 +159,6 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   graphicsQuality,
   resolutionScale,
   realisticGraphics,
-  finalGrade,
   modelLoading,
   crashSpeedKmh,
   impactType,
@@ -195,8 +186,6 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onChangeResolutionScale,
   onToggleRealisticEffect,
   onApplyRealisticPreset,
-  onChangeFinalGrade,
-  onResetFinalGrade,
   onChangeCarModel,
   onSpawnVehicle,
   onSelectVehicle,
@@ -740,98 +729,6 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                         </div>
                       );
                     })}
-                  </div>
-
-                  {/* Final Grade (single pass after bloom + ACES/AgX tone mapping) */}
-                  <div className="flex flex-col gap-2 border-t border-current/10 pt-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={`flex items-center gap-1.5 text-[11px] font-semibold ${mutedText}`}>
-                        Final Grade
-                        <kbd className={`rounded px-1 py-0.5 font-mono text-[9px] font-semibold uppercase ${subtleBg}`}>
-                          {FINAL_GRADE_TOGGLE_KEY}
-                        </kbd>
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          data-testid="final-grade-reset"
-                          onClick={onResetFinalGrade}
-                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${inactiveTabBtn}`}
-                        >
-                          Reset
-                        </button>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={finalGrade.enabled}
-                          aria-label="Toggle Final Grade"
-                          data-testid="final-grade-toggle"
-                          onClick={() => onChangeFinalGrade({ enabled: !finalGrade.enabled })}
-                          className="inline-flex items-center cursor-pointer"
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={`inline-flex h-3.5 w-6 items-center rounded-full p-0.5 transition-colors ${
-                              finalGrade.enabled ? 'bg-emerald-500' : 'bg-current/20'
-                            }`}
-                          >
-                            <span
-                              className={`h-2.5 w-2.5 rounded-full bg-white shadow transition-transform ${
-                                finalGrade.enabled ? 'translate-x-2.5' : 'translate-x-0'
-                              }`}
-                            />
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className={`grid grid-cols-2 gap-1 rounded-lg p-0.5 ${subtleBg}`}>
-                      {(['aces', 'agx'] as const).map((tm) => {
-                        const active = finalGrade.toneMapping === tm;
-                        return (
-                          <button
-                            key={tm}
-                            type="button"
-                            data-testid={`final-grade-tm-${tm}`}
-                            aria-pressed={active}
-                            onClick={() => onChangeFinalGrade({ toneMapping: tm })}
-                            className={`rounded-md px-2 py-1 text-[11px] font-medium uppercase transition-colors cursor-pointer ${
-                              active ? activeTabBtn : inactiveTabBtn
-                            }`}
-                          >
-                            {tm === 'aces' ? 'ACES' : 'AgX'}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className={`flex flex-col gap-1.5 rounded-lg p-2 transition-opacity ${subtleBg} ${finalGrade.enabled ? 'opacity-100' : 'opacity-50'}`}>
-                      {FINAL_GRADE_SLIDERS.map((s) => {
-                        const value = finalGrade[s.key];
-                        return (
-                          <label key={s.key} className="flex flex-col gap-0.5">
-                            <span className="flex items-center justify-between text-[10px] font-medium">
-                              <span className={mutedText}>{s.label}</span>
-                              <span className="font-mono tabular-nums">
-                                {s.format(value)}
-                              </span>
-                            </span>
-                            <input
-                              type="range"
-                              min={s.min}
-                              max={s.max}
-                              step={s.step}
-                              value={value}
-                              data-testid={`final-grade-slider-${s.key}`}
-                              onChange={(e) =>
-                                onChangeFinalGrade({ [s.key]: Number(e.target.value) })
-                              }
-                              className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-current/20 accent-emerald-500"
-                            />
-                          </label>
-                        );
-                      })}
-                    </div>
                   </div>
                 </div>
               )}

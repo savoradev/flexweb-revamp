@@ -567,23 +567,22 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     if (mode === 'off') {
       drlBlade.emissiveIntensity = 0.02 * alive;
       headlightOptic.emissiveIntensity = 0.02 * alive;
-      taillightBlade.emissiveIntensity = isBraking ? 3.8 : 0.06;
+      taillightBlade.emissiveIntensity = isBraking ? 3.2 : 0.06;
       taillightLens.emissiveIntensity = 0.0;
       turnSignalAmber.emissiveIntensity = turnSignalOn ? 5.5 * alive : 0.0;
       ambientAccent.emissiveIntensity = 0.1;
     } else if (mode === 'drl') {
-      // Daylight DRL + vivid red HDR tail blades (> 1.0 for subtle bloom)
-      drlBlade.emissiveIntensity = 4.2 * alive;
-      headlightOptic.emissiveIntensity = 0.18 * alive;
-      taillightBlade.emissiveIntensity = 2.6 + brakeBoost;
+      // Daylight DRL: bright signature, not a bloom torch (threshold stays 1.35)
+      drlBlade.emissiveIntensity = 4.5 * alive;
+      headlightOptic.emissiveIntensity = 0.14 * alive;
+      taillightBlade.emissiveIntensity = 1.9 + brakeBoost;
       taillightLens.emissiveIntensity = 0.0;
       turnSignalAmber.emissiveIntensity = turnSignalOn ? 5.5 * alive : 0.0;
-      ambientAccent.emissiveIntensity = 1.1;
+      ambientAccent.emissiveIntensity = 1.0;
     } else {
-      // Night full lights: HDR emitters (> 1.0) bloom cleanly & streak in wet road mirror
-      drlBlade.emissiveIntensity = 4.6 * alive;
-      headlightOptic.emissiveIntensity = 6.2 * alive;
-      taillightBlade.emissiveIntensity = 3.8 + brakeBoost;
+      drlBlade.emissiveIntensity = 6.5 * alive;
+      headlightOptic.emissiveIntensity = 9.0 * alive;
+      taillightBlade.emissiveIntensity = 2.6 + brakeBoost;
       taillightLens.emissiveIntensity = 0.0;
       turnSignalAmber.emissiveIntensity = turnSignalOn ? 5.5 * alive : 0.0;
       ambientAccent.emissiveIntensity = 1.6;

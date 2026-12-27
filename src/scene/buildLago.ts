@@ -18,18 +18,6 @@ import {
   createPlanarReflectiveWater,
   patchMaterialForRealism,
 } from './realisticGraphics';
-import { ROAD_PLANAR_REFL_DECLARATIONS } from './roadPlanarReflection';
-import {
-  type SignLightSource,
-  createNightWindowTextures,
-  createSignLightPool,
-  updateSignLightPool,
-} from './nightSignLights';
-import {
-  SURFACE_VARIATION_GLSL,
-  patchSurfaceWeathering,
-  patchWornLanePaint,
-} from './surfaceVariation';
 
 /**
  * Photorealistic "Lago di Sera — Bosco Verde" Alpine Lakefront & Forest Corniche
@@ -745,10 +733,6 @@ export function buildLagoMap(
     uIsNight: { value: 0.0 },
     uSkyHorizon: { value: new THREE.Color('#dfe4ea') },
     uSkyZenith: { value: new THREE.Color('#5a7562') }, // Warm forest canopy & sky bounce reflection
-    uRoadReflMap: { value: null as THREE.Texture | null },
-    uRoadReflMatrix: { value: new THREE.Matrix4() },
-    uRoadReflEnabled: { value: 0.0 },
-    uRoadReflTexel: { value: new THREE.Vector2(1 / 512, 1 / 288) },
   };
 
   const roadTex = atlas.asphaltMap.clone();
@@ -778,25 +762,17 @@ export function buildLagoMap(
     shader.uniforms.uIsNight = roadUniforms.uIsNight;
     shader.uniforms.uSkyHorizon = roadUniforms.uSkyHorizon;
     shader.uniforms.uSkyZenith = roadUniforms.uSkyZenith;
-    shader.uniforms.uRoadReflMap = roadUniforms.uRoadReflMap;
-    shader.uniforms.uRoadReflMatrix = roadUniforms.uRoadReflMatrix;
-    shader.uniforms.uRoadReflEnabled = roadUniforms.uRoadReflEnabled;
-    shader.uniforms.uRoadReflTexel = roadUniforms.uRoadReflTexel;
 
-    const lagoLatOffset = (LAGO_SPEC.roadHalfWidth + 0.75).toFixed(4);
-    const lagoLaneCenter = (LAGO_SPEC.roadHalfWidth * 0.5).toFixed(4);
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
-         varying vec3 vLagoWorldPos;
-         varying vec2 vLagoRoadCoord;`
+         varying vec3 vLagoWorldPos;`
       )
       .replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
-         vLagoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-         vLagoRoadCoord = vec2(uv.x * 4.6 - ${lagoLatOffset}, uv.y * 4.6);`
+         vLagoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -804,15 +780,12 @@ export function buildLagoMap(
         '#include <common>',
         `#include <common>
          varying vec3 vLagoWorldPos;
-         varying vec2 vLagoRoadCoord;
          uniform float uSnowAmount;
          uniform float uWetness;
          uniform float uRainTime;
          uniform float uIsNight;
          uniform vec3 uSkyHorizon;
          uniform vec3 uSkyZenith;
-         ${ROAD_PLANAR_REFL_DECLARATIONS}
-         ${SURFACE_VARIATION_GLSL}
          float lgHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
          float lgNoise(vec2 p) {
            vec2 i = floor(p); vec2 f = fract(p);
@@ -824,9 +797,6 @@ export function buildLagoMap(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-         float lgMacroNoise = svFbm2(vLagoWorldPos.xz * 0.048 + vec2(-1.7, 3.3));
-         float lgCrack = 0.0;
-         float lgTyre = 0.0;
          float lgSnow = 0.0;
          if (uSnowAmount > 0.01) {
            float sn1 = lgNoise(vLagoWorldPos.xz * vec2(0.05, 0.04));
@@ -836,65 +806,42 @@ export function buildLagoMap(
            lgSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
            vec3 snowAlbedo = mix(vec3(0.66, 0.71, 0.78), vec3(0.83, 0.86, 0.90), sn3);
            diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, lgSnow * 0.97);
-         }
-         {
-           float dryFade = 1.0 - lgSnow;
-           float lgMid = svNoise2(vLagoWorldPos.xz * 0.16 + vec2(5.1, -2.9));
-           vec3 lgTint = mix(vec3(0.97, 0.985, 1.015), vec3(1.02, 1.00, 0.97), lgMid);
-           diffuseColor.rgb *= mix(vec3(1.0), lgTint * (1.0 + (lgMacroNoise - 0.5) * 0.105), dryFade);
-
-           float camDist = length(cameraPosition - vLagoWorldPos);
-           lgCrack = svRoadCracks(vLagoRoadCoord, camDist) * dryFade;
-           float tL = svLaneTyrePair(vLagoRoadCoord.x, -${lagoLaneCenter}, 0.78, vLagoRoadCoord.y);
-           float tR = svLaneTyrePair(vLagoRoadCoord.x,  ${lagoLaneCenter}, 0.78, vLagoRoadCoord.y);
-           float scuff = svRoadScuffs(vLagoRoadCoord * vec2(1.0, 0.75)) * 0.5;
-           lgTyre = clamp(max(tL, tR) * 0.82 + scuff, 0.0, 1.0) * dryFade;
-
-           diffuseColor.rgb *= 1.0 - lgTyre * 0.115;
-           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.48, lgCrack * 0.46);
          }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-         roughnessFactor = clamp(
-           roughnessFactor - (lgMacroNoise - 0.5) * 0.11 - lgTyre * 0.07 + lgCrack * 0.06,
-           0.08, 0.98
-         );
          if (lgSnow > 0.01) {
            roughnessFactor = mix(roughnessFactor, 0.92, lgSnow);
          }
-         float lgWet = max(uWetness, uRoadReflEnabled * 0.92) * (1.0 - lgSnow);
          float lgPuddle = 0.0;
-         if (lgWet > 0.01) {
+         if (uWetness > 0.01) {
            float p1 = lgNoise(vLagoWorldPos.xz * vec2(0.09, 0.065));
            float p2 = lgNoise(vLagoWorldPos.xz * vec2(0.24, 0.19) + vec2(4.1, 8.7));
-           lgPuddle = smoothstep(0.46, 0.68, p1 * 0.66 + p2 * 0.34) * lgWet;
-           roughnessFactor = mix(roughnessFactor, 0.04, lgPuddle * 0.92);
-           roughnessFactor *= mix(1.0, 0.60, lgWet * (1.0 - lgPuddle));
+           lgPuddle = smoothstep(0.42, 0.72, p1 * 0.66 + p2 * 0.34) * uWetness;
+           roughnessFactor = mix(roughnessFactor, 0.09, lgPuddle * 0.86);
+           roughnessFactor *= mix(1.0, 0.72, uWetness * (1.0 - lgPuddle));
          }`
       )
-      // Pre-tonemap injection so linear HDR mirror reflections go through ACES + sRGB
+      // Pre-tonemap injection (see Grid puddles): linear sky colors must
+      // go through ACES + sRGB like the rest of the scene or the mirror
+      // renders near-black.
       .replace(
         '#include <opaque_fragment>',
         `#include <opaque_fragment>
-         if (lgWet > 0.01) {
+         if (uWetness > 0.01) {
            vec3 lgView = normalize(cameraPosition - vLagoWorldPos);
-           float fres = pow(1.0 - clamp(lgView.y, 0.0, 1.0), 2.5);
+           float fres = pow(1.0 - clamp(lgView.y, 0.0, 1.0), 2.4);
            vec3 envRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.30 + fres * 0.90, 0.0, 1.0));
-           vec3 reflCol = uRoadReflEnabled > 0.5
-             ? sampleRoadPlanarRefl(vLagoWorldPos, lgPuddle, uRainTime)
-             : envRefl * (1.30 - 0.46 * uIsNight);
-           // Rich damp tarmac darkening so sharp puddle mirrors pop cleanly
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.56 + 0.12 * uIsNight), lgWet * (0.65 - lgPuddle * 0.25));
-           // Puddles: sharp mirror reflection scaled by Fresnel
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol, lgPuddle * (0.28 + 0.72 * fres));
-           // Damp asphalt: softer vertically-streaked reflection
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol * 0.90, lgWet * (1.0 - lgPuddle) * (0.10 + 0.52 * fres));
+           // Rich damp tarmac darkening + sky mirror standing in the puddles
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.64 + 0.12 * uIsNight), uWetness * (0.55 - lgPuddle * 0.25));
+           // DRFT wet mirror: stronger puddle sky + grazing sheen.
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, envRefl * (1.30 - 0.46 * uIsNight), lgPuddle * (0.36 + 0.62 * fres));
+           gl_FragColor.rgb += envRefl * fres * uWetness * (1.0 - lgPuddle) * 0.12;
          }`
       );
   };
-  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-snow-planar-v6';
+  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-snow-v4';
   disposables.push(roadMat);
 
   // 3. Build Curved Spline Road, Crisp Markings, W-Beam Guardrails & Lakefront Stone Balustrade
@@ -940,33 +887,6 @@ export function buildLagoMap(
     color: '#b7b3a8',
     roughness: 0.84,
     metalness: 0.0,
-  });
-  patchWornLanePaint(markingsMat, {
-    key: 'lago-markings',
-    wearStrength: 0.30,
-    baseSurfaceHex: '#34383e',
-  });
-  patchSurfaceWeathering(steelRailMat, {
-    key: 'lago-guardrail',
-    macroScale: 0.09,
-    macroColorAmp: 0.07,
-    macroRoughAmp: 0.11,
-    groundDirtStrength: 0.16,
-    groundDirtHeight: 0.70,
-    useLocalGround: true,
-    ledgeDirtStrength: 0.22,
-    streakStrength: 0.06,
-  });
-  patchSurfaceWeathering(stoneBalustradeMat, {
-    key: 'lago-balustrade',
-    macroScale: 0.08,
-    macroColorAmp: 0.10,
-    macroRoughAmp: 0.12,
-    groundDirtStrength: 0.24,
-    groundDirtHeight: 0.75,
-    useLocalGround: true,
-    ledgeDirtStrength: 0.28,
-    streakStrength: 0.10,
   });
   const balustradeMesh = new THREE.Mesh(balustradeGeo, stoneBalustradeMat);
   balustradeMesh.receiveShadow = !isSoftwareGl;
@@ -1086,25 +1006,6 @@ export function buildLagoMap(
   }
 
   const totalChevrons = leftCurveSigns.length + rightCurveSigns.length;
-  const curveSignLightSources: SignLightSource[] = [];
-  for (const sg of leftCurveSigns) {
-    curveSignLightSources.push({
-      x: sg.x,
-      y: sg.y + 1.55,
-      z: sg.z,
-      color: '#ffd066',
-      range: 18,
-    });
-  }
-  for (const sg of rightCurveSigns) {
-    curveSignLightSources.push({
-      x: sg.x,
-      y: sg.y + 1.55,
-      z: sg.z,
-      color: '#ffd066',
-      range: 18,
-    });
-  }
   if (totalChevrons > 0) {
     const chevPostInst = new THREE.InstancedMesh(chevPostGeo, postMat, totalChevrons);
     let cpIdx = 0;
@@ -1271,25 +1172,6 @@ export function buildLagoMap(
     roughness: 0.82,
     metalness: 0.04,
   });
-  patchSurfaceWeathering(gazeboRoofMat, {
-    key: 'lago-gazebo-roof',
-    macroScale: 0.12,
-    macroColorAmp: 0.09,
-    macroRoughAmp: 0.12,
-    groundDirtStrength: 0.0,
-    ledgeDirtStrength: 0.30,
-  });
-  patchSurfaceWeathering(gazeboWoodMat, {
-    key: 'lago-gazebo-wood',
-    macroScale: 0.10,
-    macroColorAmp: 0.09,
-    macroRoughAmp: 0.11,
-    groundDirtStrength: 0.24,
-    groundDirtHeight: 0.9,
-    useLocalGround: true,
-    ledgeDirtStrength: 0.26,
-    streakStrength: 0.08,
-  });
 
   const lampPostGeo = new THREE.CylinderGeometry(0.06, 0.11, 4.4, 8);
   const lampGlobeGeo = new THREE.CylinderGeometry(0.22, 0.15, 0.52, 6);
@@ -1366,69 +1248,7 @@ export function buildLagoMap(
 
     group.add(gg);
   }
-
-  // Distant lakeside alpine villas with selectively glowing warm windows reflected in water at night
-  const villaWinTex = createNightWindowTextures(3, 2, 777, aniso);
-  const villaWinMat = new THREE.MeshStandardMaterial({
-    map: villaWinTex.map,
-    emissiveMap: villaWinTex.emissiveMap,
-    emissive: '#ffcf7d',
-    emissiveIntensity: 0.0,
-    roughness: 0.28,
-    metalness: 0.15,
-  });
-  const villaWallMat = new THREE.MeshStandardMaterial({
-    color: '#22262e',
-    roughness: 0.88,
-  });
-  patchSurfaceWeathering(villaWallMat, {
-    key: 'lago-villa-wall',
-    macroScale: 0.06,
-    macroColorAmp: 0.095,
-    macroRoughAmp: 0.12,
-    groundDirtStrength: 0.22,
-    groundDirtHeight: 1.8,
-    useLocalGround: true,
-    ledgeDirtStrength: 0.28,
-    streakStrength: 0.10,
-  });
-  const villaBodyGeo = new THREE.BoxGeometry(10, 7.2, 8);
-  const villaRoofGeo = new THREE.ConeGeometry(8.2, 3.6, 4);
-  const villaCoords = [
-    { x: 245, z: 240, yaw: -0.7 },
-    { x: 268, z: 185, yaw: -1.1 },
-    { x: 258, z: 120, yaw: -1.4 },
-    { x: 225, z: 300, yaw: -0.4 },
-    { x: 180, z: 335, yaw: 0.2 },
-    { x: 280, z: 55, yaw: -1.6 },
-  ];
-  for (const vc of villaCoords) {
-    const vy = Math.max(LAGO_SPEC.waterLevelY + 2.0, sampleLagoTerrainHeight(vc.x, vc.z));
-    const vg = new THREE.Group();
-    vg.position.set(vc.x, vy, vc.z);
-    vg.rotation.y = vc.yaw;
-    const vb = new THREE.Mesh(villaBodyGeo, [
-      villaWinMat,
-      villaWinMat,
-      villaWallMat,
-      villaWallMat,
-      villaWinMat,
-      villaWinMat,
-    ]);
-    vb.position.y = 3.6;
-    const vr = new THREE.Mesh(villaRoofGeo, gazeboRoofMat);
-    vr.position.y = 8.9;
-    vr.rotation.y = Math.PI / 4;
-    vg.add(vb, vr);
-    group.add(vg);
-  }
   disposables.push(
-    villaWinTex.map,
-    villaWinTex.emissiveMap,
-    villaWinMat,
-    villaWallMat,
-    villaBodyGeo,
-    villaRoofGeo,
     ironMat,
     warmLanternMat,
     gazeboRoofMat,
@@ -1917,17 +1737,17 @@ export function buildLagoMap(
   );
   keyLight.target.position.set(LAGO_SPEC.spawnX, LAGO_SPEC.spawnY + 0.5, LAGO_SPEC.spawnZ);
   keyLight.castShadow = !isSoftwareGl;
-  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.mapSize.set(1536, 1536);
   keyLight.shadow.camera.near = 6;
   keyLight.shadow.camera.far = 140;
-  // +-22 m (~2.1 cm/texel at 2048), covers the car plus near trees/guardrails.
+  // +-22 m (was +-34): ~2.9 cm/texel at 1536, ~4.3 cm at auto 1024, still covers
+  // the car plus near trees/guardrails that cast into frame at 15 deg sun.
   keyLight.shadow.camera.left = -22;
   keyLight.shadow.camera.right = 22;
   keyLight.shadow.camera.top = 22;
   keyLight.shadow.camera.bottom = -22;
-  keyLight.shadow.bias = -0.00028;
-  keyLight.shadow.normalBias = 0.016;
-  keyLight.shadow.radius = 1.65;
+  keyLight.shadow.bias = -0.0005;
+  keyLight.shadow.normalBias = 0.03;
   scene.add(keyLight);
   scene.add(keyLight.target);
 
@@ -1946,8 +1766,6 @@ export function buildLagoMap(
     scene.add(pl);
     lakePointLights.push(pl);
   }
-  // 8 real PointLights recycled onto the nearest 8 curve chevron signs each frame
-  const signPointLights = createSignLightPool(scene, 8, 18, 1.8);
 
   let blobBaseOpacity = 0.45;
   let currentNight = false;
@@ -2022,11 +1840,6 @@ export function buildLagoMap(
   regNum(() => hemiLight.intensity, (v) => { hemiLight.intensity = v; });
   regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
   regNum(() => warmLanternMat.emissiveIntensity, (v) => { warmLanternMat.emissiveIntensity = v; });
-  regNum(() => chevLeftMat.emissiveIntensity, (v) => { chevLeftMat.emissiveIntensity = v; });
-  regNum(() => chevRightMat.emissiveIntensity, (v) => { chevRightMat.emissiveIntensity = v; });
-  regNum(() => villaWinMat.emissiveIntensity, (v) => { villaWinMat.emissiveIntensity = v; });
-  regNum(() => reflRedMat.emissiveIntensity, (v) => { reflRedMat.emissiveIntensity = v; });
-  regNum(() => reflWhiteMat.emissiveIntensity, (v) => { reflWhiteMat.emissiveIntensity = v; });
   regNum(() => leafUniforms.uLeafStrength.value, (v) => { leafUniforms.uLeafStrength.value = v; });
   regNum(() => wheelPatchMat.opacity, (v) => { wheelPatchMat.opacity = v; });
   regNum(() => godRayMat.opacity, (v) => { godRayMat.opacity = v; });
@@ -2104,17 +1917,12 @@ export function buildLagoMap(
       rimLight.color.set('#7d94bd');
       rimLight.intensity = 0.16;
 
-      warmLanternMat.emissiveIntensity = 4.2;
-      chevLeftMat.emissiveIntensity = 1.28;
-      chevRightMat.emissiveIntensity = 1.28;
-      villaWinMat.emissiveIntensity = 2.3;
-      reflRedMat.emissiveIntensity = 2.4;
-      reflWhiteMat.emissiveIntensity = 2.0;
+      warmLanternMat.emissiveIntensity = 3.2;
       leafUniforms.uLeafStrength.value = 0.0;
       wheelPatchMat.opacity = 0.50;
       godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 18.0;
-      blobBaseOpacity = 0.76;
+      blobBaseOpacity = 0.55;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.72;
     } else if (isSnow) {
       // Pale snow day over the lake: white-grey deck, cold diffuse
@@ -2158,7 +1966,7 @@ export function buildLagoMap(
       wheelPatchMat.opacity = 0.52;
       godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 5.0;
-      blobBaseOpacity = 0.72;
+      blobBaseOpacity = 0.50;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.50;
     } else if (isRain) {
       skyUniforms.uZenith.value.set('#3d4a58');
@@ -2200,7 +2008,7 @@ export function buildLagoMap(
       wheelPatchMat.opacity = 0.62;
       godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = 0;
-      blobBaseOpacity = 0.74;
+      blobBaseOpacity = 0.52;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.56;
     } else {
       // Blue-hour dusk forest (Hugo's Shorts reference): overcast cyan-grey
@@ -2244,16 +2052,11 @@ export function buildLagoMap(
       rimLight.intensity = 0.24;
 
       warmLanternMat.emissiveIntensity = 2.6; // amber lanterns already on at dusk
-      chevLeftMat.emissiveIntensity = 0.16;
-      chevRightMat.emissiveIntensity = 0.16;
-      villaWinMat.emissiveIntensity = 0.0;
-      reflRedMat.emissiveIntensity = 0.9;
-      reflWhiteMat.emissiveIntensity = 0.65;
       leafUniforms.uLeafStrength.value = 0.16;
       wheelPatchMat.opacity = 0.72;
       godRayMat.opacity = 0.04;
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 7.0;
-      blobBaseOpacity = 0.80;
+      blobBaseOpacity = 0.58;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.08;
     }
   };
@@ -2394,13 +2197,6 @@ export function buildLagoMap(
         lakePointLights[0].position.set(lm1.x, lm1.y + 4.4, lm1.z);
         lakePointLights[1].position.set(lm2.x, lm2.y + 4.4, lm2.z);
       }
-      updateSignLightPool(
-        signPointLights,
-        curveSignLightSources,
-        centerX,
-        centerZ,
-        currentNight && !isSoftwareGl ? 16 : 0
-      );
     },
     updateCarWheelShadows: (wheels, scaleX = 1.0, scaleZ = 1.0) => {
       for (let i = 0; i < wheelPatchMeshes.length; i++) {
@@ -2435,7 +2231,7 @@ export function buildLagoMap(
       waterUniforms.uSunDir.value.copy(skyUniforms.uSunDir.value);
     },
     setSoftShadows: (soft: boolean) => {
-      keyLight.shadow.radius = soft ? 1.65 : 0;
+      keyLight.shadow.radius = soft ? 2.8 : 0;
     },
     setContactAoEnabled: (enabled: boolean) => {
       contactAoEnabled = enabled;
@@ -2482,24 +2278,8 @@ export function buildLagoMap(
     getFogColor: () =>
       (scene.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
       waterUniforms.uFogColor.value,
-    getRoadReflectionObjects: () => [roadMesh],
-    getRoadReflectionPlaneY: () => primaryShadow.g.position.y,
-    bindRoadReflectionUniforms: (uniforms) => {
-      roadUniforms.uRoadReflMap = uniforms.uRoadReflMap;
-      roadUniforms.uRoadReflMatrix = uniforms.uRoadReflMatrix;
-      roadUniforms.uRoadReflEnabled = uniforms.uRoadReflEnabled;
-      roadUniforms.uRoadReflTexel = uniforms.uRoadReflTexel;
-    },
     dispose: () => {
-      scene.remove(
-        group,
-        keyLight,
-        keyLight.target,
-        hemiLight,
-        rimLight,
-        ...lakePointLights,
-        ...signPointLights
-      );
+      scene.remove(group, keyLight, keyLight.target, hemiLight, rimLight, ...lakePointLights);
       for (const d of disposables) d.dispose();
     },
   };

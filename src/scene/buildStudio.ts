@@ -7,21 +7,6 @@ import {
   patchMaterialForRealism,
 } from './realisticGraphics';
 import {
-  ROAD_PLANAR_REFL_DECLARATIONS,
-  type RoadPlanarReflectionUniforms,
-} from './roadPlanarReflection';
-import {
-  type SignLightSource,
-  createNightWindowTextures,
-  createSignLightPool,
-  updateSignLightPool,
-} from './nightSignLights';
-import {
-  SURFACE_VARIATION_GLSL,
-  patchSurfaceWeathering,
-  patchWornLanePaint,
-} from './surfaceVariation';
-import {
   BMW_DIMS,
   CRASH_EXTENSION_SPEC,
   CRASH_EXTENSION_TYPES,
@@ -139,9 +124,6 @@ export interface StudioRig {
   getSunDirection?: () => THREE.Vector3;
   getSunColor?: () => THREE.Color;
   getFogColor?: () => THREE.Color;
-  getRoadReflectionObjects?: () => THREE.Object3D[];
-  getRoadReflectionPlaneY?: (carY: number) => number;
-  bindRoadReflectionUniforms?: (uniforms: RoadPlanarReflectionUniforms) => void;
   dispose: () => void;
 }
 
@@ -520,35 +502,6 @@ function buildImpactWallAt100m(
     roughness: 0.42,
     metalness: 0.15,
   });
-  patchSurfaceWeathering(concreteMat, {
-    key: 'grid-wall-concrete',
-    macroScale: 0.08,
-    macroColorAmp: 0.09,
-    macroRoughAmp: 0.12,
-    groundDirtStrength: 0.28,
-    groundDirtHeight: 1.55,
-    ledgeDirtStrength: 0.28,
-    streakStrength: 0.10,
-  });
-  patchSurfaceWeathering(frontFaceMat, {
-    key: 'grid-wall-front',
-    macroScale: 0.09,
-    macroColorAmp: 0.08,
-    macroRoughAmp: 0.10,
-    groundDirtStrength: 0.24,
-    groundDirtHeight: 1.35,
-    ledgeDirtStrength: 0.24,
-    streakStrength: 0.08,
-  });
-  patchSurfaceWeathering(hazardAccentMat, {
-    key: 'grid-wall-hazard',
-    macroScale: 0.12,
-    macroColorAmp: 0.08,
-    macroRoughAmp: 0.12,
-    groundDirtStrength: 0.20,
-    groundDirtHeight: 1.1,
-    ledgeDirtStrength: 0.24,
-  });
   const beaconMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#f59e0b'),
     emissive: new THREE.Color('#ff8c00'),
@@ -793,34 +746,6 @@ function buildSpecialCrashBarriers(
     map: hazardTex,
     roughness: 0.48,
     metalness: 0.14,
-  });
-  patchSurfaceWeathering(concreteMat, {
-    key: 'grid-barrier-concrete',
-    macroScale: 0.085,
-    macroColorAmp: 0.095,
-    macroRoughAmp: 0.12,
-    groundDirtStrength: 0.27,
-    groundDirtHeight: 1.15,
-    ledgeDirtStrength: 0.28,
-    streakStrength: 0.09,
-  });
-  patchSurfaceWeathering(orangeRailMat, {
-    key: 'grid-barrier-orange',
-    macroScale: 0.11,
-    macroColorAmp: 0.075,
-    macroRoughAmp: 0.12,
-    groundDirtStrength: 0.20,
-    groundDirtHeight: 0.95,
-    ledgeDirtStrength: 0.24,
-  });
-  patchSurfaceWeathering(hazardMat, {
-    key: 'grid-barrier-hazard',
-    macroScale: 0.10,
-    macroColorAmp: 0.08,
-    macroRoughAmp: 0.12,
-    groundDirtStrength: 0.22,
-    groundDirtHeight: 1.0,
-    ledgeDirtStrength: 0.26,
   });
   const honeycombMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#9ca3af'),
@@ -1472,25 +1397,15 @@ export function buildAutomotiveStudio(
     uRainAmount: { value: 0.0 },
     uSnowAmount: { value: 0.0 },
     uIsNight: { value: 0.0 },
-    uRainTime: { value: 0.0 },
     uSkyHorizon: { value: new THREE.Color('#939ea9') },
     uSkyZenith: { value: new THREE.Color('#3d4a58') },
-    uRoadReflMap: { value: null as THREE.Texture | null },
-    uRoadReflMatrix: { value: new THREE.Matrix4() },
-    uRoadReflEnabled: { value: 0.0 },
-    uRoadReflTexel: { value: new THREE.Vector2(1 / 512, 1 / 288) },
   };
   floorMat.onBeforeCompile = (shader) => {
     shader.uniforms.uRainAmount = puddleUniforms.uRainAmount;
     shader.uniforms.uSnowAmount = puddleUniforms.uSnowAmount;
     shader.uniforms.uIsNight = puddleUniforms.uIsNight;
-    shader.uniforms.uRainTime = puddleUniforms.uRainTime;
     shader.uniforms.uSkyHorizon = puddleUniforms.uSkyHorizon;
     shader.uniforms.uSkyZenith = puddleUniforms.uSkyZenith;
-    shader.uniforms.uRoadReflMap = puddleUniforms.uRoadReflMap;
-    shader.uniforms.uRoadReflMatrix = puddleUniforms.uRoadReflMatrix;
-    shader.uniforms.uRoadReflEnabled = puddleUniforms.uRoadReflEnabled;
-    shader.uniforms.uRoadReflTexel = puddleUniforms.uRoadReflTexel;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -1510,11 +1425,8 @@ export function buildAutomotiveStudio(
          uniform float uRainAmount;
          uniform float uSnowAmount;
          uniform float uIsNight;
-         uniform float uRainTime;
          uniform vec3 uSkyHorizon;
          uniform vec3 uSkyZenith;
-         ${ROAD_PLANAR_REFL_DECLARATIONS}
-         ${SURFACE_VARIATION_GLSL}
          float gridHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
          float gridNoise(vec2 p) {
            vec2 i = floor(p); vec2 f = fract(p);
@@ -1526,9 +1438,6 @@ export function buildAutomotiveStudio(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-         float gridMacroNoise = svFbm2(vGridWorldPos.xz * 0.042 + vec2(2.3, -4.1));
-         float gridCrack = 0.0;
-         float gridTyre = 0.0;
          float gridSnow = 0.0;
          if (uSnowAmount > 0.01) {
            float sn1 = gridNoise(vGridWorldPos.xz * 0.045);
@@ -1540,71 +1449,44 @@ export function buildAutomotiveStudio(
            gridSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
            vec3 snowAlbedo = mix(vec3(0.68, 0.73, 0.80), vec3(0.84, 0.87, 0.91), sn3);
            diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, gridSnow * 0.97);
-         }
-         {
-           float dryFade = 1.0 - gridSnow;
-           float gridMid = svNoise2(vGridWorldPos.xz * 0.15 + vec2(-3.7, 6.4));
-           float gridTone = 1.0 + (gridMacroNoise - 0.5) * 0.095;
-           vec3 gridTint = mix(vec3(0.97, 0.985, 1.015), vec3(1.02, 1.00, 0.97), gridMid);
-           diffuseColor.rgb *= mix(vec3(1.0), gridTint * gridTone, dryFade);
-
-           float camDist = length(cameraPosition - vGridWorldPos);
-           gridCrack = svRoadCracks(vGridWorldPos.xz, camDist) * dryFade;
-           // Subtle launch-corridor wheel tracks + sparse proving-ground scuffs
-           float mainTrack = svLaneTyrePair(vGridWorldPos.x, 0.0, 0.88, vGridWorldPos.z)
-             * smoothstep(-14.0, -4.0, vGridWorldPos.z)
-             * (1.0 - smoothstep(98.0, 104.0, vGridWorldPos.z));
-           float scuff = svRoadScuffs(vGridWorldPos.xz * vec2(0.85, 0.75)) * 0.55;
-           gridTyre = clamp(mainTrack * 0.78 + scuff, 0.0, 1.0) * dryFade;
-
-           diffuseColor.rgb *= 1.0 - gridTyre * 0.105;
-           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.52, gridCrack * 0.42);
          }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-         roughnessFactor = clamp(
-           roughnessFactor - (gridMacroNoise - 0.5) * 0.11 - gridTyre * 0.065 + gridCrack * 0.055,
-           0.08, 0.98
-         );
          if (gridSnow > 0.01) {
            roughnessFactor = mix(roughnessFactor, 0.92, gridSnow);
          }
-         float gridWet = max(uRainAmount, uRoadReflEnabled * 0.92) * (1.0 - gridSnow);
          float gridPuddle = 0.0;
          float gridDamp = 0.0;
-         if (gridWet > 0.01) {
-           float p1 = gridNoise(vGridWorldPos.xz * 0.065);
-           float p2 = gridNoise(vGridWorldPos.xz * 0.19 + vec2(7.2, 3.4));
-           float p3 = gridNoise(vGridWorldPos.xz * 0.52 + vec2(13.7, 9.1));
-           float mask = p1 * 0.60 + p2 * 0.28 + p3 * 0.12;
-           gridPuddle = smoothstep(0.49, 0.66, mask) * gridWet;
-           gridDamp = smoothstep(0.32, 0.56, mask) * gridWet;
-           roughnessFactor = mix(roughnessFactor, 0.04, gridPuddle * 0.94);
-           roughnessFactor *= mix(1.0, 0.58, gridWet * (1.0 - gridPuddle));
+         if (uRainAmount > 0.01) {
+           float p1 = gridNoise(vGridWorldPos.xz * 0.055);
+           float p2 = gridNoise(vGridWorldPos.xz * 0.16 + vec2(7.2, 3.4));
+           float p3 = gridNoise(vGridWorldPos.xz * 0.45 + vec2(13.7, 9.1));
+           float mask = p1 * 0.62 + p2 * 0.26 + p3 * 0.12;
+           gridPuddle = smoothstep(0.52, 0.70, mask) * uRainAmount;
+           gridDamp = smoothstep(0.44, 0.58, mask) * uRainAmount;
+           roughnessFactor = mix(roughnessFactor, 0.05, gridPuddle * 0.92);
+           roughnessFactor *= mix(1.0, 0.70, gridDamp * (1.0 - gridPuddle));
          }`
       )
-      // Inject BEFORE tone mapping (opaque_fragment): planar mirror and sky
-      // uniforms are linear HDR colors processed by ACES + sRGB.
+      // Inject BEFORE tone mapping (opaque_fragment): sky uniforms are
+      // linear HDR colors; writing them after colorspace conversion (the
+      // old dithering_fragment hook) rendered them far too dark to read
+      // as a sky reflection on light concrete.
       .replace(
         '#include <opaque_fragment>',
         `#include <opaque_fragment>
-         if (gridWet > 0.01) {
+         if (uRainAmount > 0.01) {
            vec3 gridView = normalize(cameraPosition - vGridWorldPos);
-           float fres = pow(1.0 - clamp(gridView.y, 0.0, 1.0), 2.5);
+           float fres = pow(1.0 - clamp(gridView.y, 0.0, 1.0), 2.2);
            vec3 skyRefl = mix(uSkyZenith, uSkyHorizon, clamp(0.35 + fres * 0.85, 0.0, 1.0));
-           vec3 reflCol = uRoadReflEnabled > 0.5
-             ? sampleRoadPlanarRefl(vGridWorldPos, gridPuddle, uRainTime)
-             : skyRefl * (1.36 - 0.50 * uIsNight);
-           // Wet concrete darkening around puddles so sharp mirrors pop clearly
-           gl_FragColor.rgb *= mix(1.0, 0.56, gridWet * (0.65 + 0.35 * gridDamp));
-           // Puddles: sharp mirror reflection scaled by Fresnel (strongest at low viewing angles)
-           float puddleReflW = gridPuddle * (0.28 + 0.72 * fres);
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol, puddleReflW);
-           // Damp asphalt: softer vertically-streaked reflection (long light streaks!)
-           float dampReflW = gridWet * (1.0 - gridPuddle) * (0.10 + 0.52 * fres);
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, reflCol * 0.92, dampReflW);
+           // Damp halo: wet concrete darkens around the standing water so
+           // the sky mirror inside the puddle reads clearly against it.
+           gl_FragColor.rgb *= mix(1.0, 0.66, gridDamp * (1.0 - gridPuddle));
+           // DRFT wet mirror: stronger puddle sky + grazing sheen.
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.36 - 0.50 * uIsNight), gridPuddle * (0.40 + 0.60 * fres));
+           gl_FragColor.rgb += skyRefl * fres * gridDamp * (1.0 - gridPuddle) * 0.13;
          }
          if (gridSnow > 0.01) {
            // Sparse crystal sparkle in the snow blanket (hash cells,
@@ -1617,7 +1499,7 @@ export function buildAutomotiveStudio(
          }`
       );
   };
-  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-snow-planar-v6';
+  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-snow-v4';
 
   const floorGeo = new THREE.PlaneGeometry(GRID_MAP_SPEC.floorSize, GRID_MAP_SPEC.floorSize);
   floorGeo.rotateX(-Math.PI / 2);
@@ -1646,16 +1528,6 @@ export function buildAutomotiveStudio(
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
-  });
-  patchWornLanePaint(laneLineMat, {
-    key: 'grid-lane-orange',
-    wearStrength: 0.28,
-    baseSurfaceHex: '#6c6b66',
-  });
-  patchWornLanePaint(centerDashMat, {
-    key: 'grid-lane-dash',
-    wearStrength: 0.30,
-    baseSurfaceHex: '#6c6b66',
   });
   disposables.push(laneLineMat, centerDashMat);
 
@@ -1772,20 +1644,13 @@ export function buildAutomotiveStudio(
   const signBoardGeo = new THREE.BoxGeometry(1.35, 0.68, 0.07);
   disposables.push(postMat, basePlateGeo, signPostGeo, signBoardGeo);
 
-  const gridSignMats: THREE.MeshStandardMaterial[] = [];
-  const gridSignLightSources: SignLightSource[] = [];
-
   for (const distM of [25, 50, 75, 100]) {
     const signTex = createDistanceBoardTexture(`${distM}m`, maxAnisotropy);
     const signFaceMat = new THREE.MeshStandardMaterial({
       map: signTex,
-      emissiveMap: signTex,
-      emissive: new THREE.Color('#ffecd1'),
-      emissiveIntensity: 0.08,
-      roughness: 0.42,
+      roughness: 0.45,
       metalness: 0.08,
     });
-    gridSignMats.push(signFaceMat);
     disposables.push(signTex, signFaceMat);
 
     const zPos =
@@ -1818,70 +1683,8 @@ export function buildAutomotiveStudio(
       pylon.add(board);
 
       group.add(pylon);
-      gridSignLightSources.push({
-        x: side * (pylonX - 0.55),
-        y: 1.55,
-        z: zPos - 0.55,
-        color: '#ffb266',
-        range: distM === 100 ? 22 : 17,
-        weight: distM === 100 ? 1.25 : 1.0,
-      });
     }
   }
-
-  // Observation / Control Tower Booth beside the 100m wall (outside all crash lanes)
-  // with selectively lit HDR windows that bloom warmly and reflect in the wet road.
-  const boothWinTex = createNightWindowTextures(6, 3, 2026, maxAnisotropy);
-  const boothBodyMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#181f2b'),
-    roughness: 0.72,
-    metalness: 0.35,
-  });
-  patchSurfaceWeathering(boothBodyMat, {
-    key: 'grid-booth-body',
-    macroScale: 0.08,
-    macroColorAmp: 0.09,
-    macroRoughAmp: 0.12,
-    groundDirtStrength: 0.24,
-    groundDirtHeight: 1.6,
-    ledgeDirtStrength: 0.30,
-    streakStrength: 0.11,
-  });
-  const boothWinMat = new THREE.MeshStandardMaterial({
-    map: boothWinTex.map,
-    emissiveMap: boothWinTex.emissiveMap,
-    emissive: new THREE.Color('#fff2dc'),
-    emissiveIntensity: 0.04,
-    roughness: 0.16,
-    metalness: 0.25,
-  });
-  const boothGeo = new THREE.BoxGeometry(8.5, 9.2, 6.2);
-  const boothRoofGeo = new THREE.BoxGeometry(9.2, 0.45, 6.8);
-  const boothGroup = new THREE.Group();
-  boothGroup.position.set(17.8, 0, GRID_MAP_SPEC.wallFrontZ + 1.8);
-  const boothMesh = new THREE.Mesh(boothGeo, [
-    boothWinMat,
-    boothWinMat,
-    boothBodyMat,
-    boothBodyMat,
-    boothWinMat,
-    boothWinMat,
-  ]);
-  boothMesh.position.y = 4.6;
-  boothMesh.castShadow = !isSoftwareGl;
-  boothMesh.receiveShadow = !isSoftwareGl;
-  const boothRoof = new THREE.Mesh(boothRoofGeo, boothBodyMat);
-  boothRoof.position.y = 9.42;
-  boothGroup.add(boothMesh, boothRoof);
-  group.add(boothGroup);
-  disposables.push(
-    boothWinTex.map,
-    boothWinTex.emissiveMap,
-    boothBodyMat,
-    boothWinMat,
-    boothGeo,
-    boothRoofGeo
-  );
 
   // 3. Composite Architectural 100 m Impact & Calibration Wall + Euro NCAP/IIHS Specialized Barriers!
   const impactWall = buildImpactWallAt100m(textures, disposables);
@@ -3095,16 +2898,16 @@ export function buildAutomotiveStudio(
   keyLight.position.copy(keyLightOffset);
   keyLight.target.position.set(0, 0.5, 0);
   keyLight.castShadow = !isSoftwareGl;
-  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.mapSize.set(1536, 1536);
   keyLight.shadow.camera.near = 2;
   keyLight.shadow.camera.far = 58;
   keyLight.shadow.camera.left = -7.4;
   keyLight.shadow.camera.right = 7.4;
   keyLight.shadow.camera.top = 7.4;
   keyLight.shadow.camera.bottom = -7.4;
-  keyLight.shadow.bias = -0.00018;
-  keyLight.shadow.normalBias = 0.008;
-  keyLight.shadow.radius = 1.65;
+  keyLight.shadow.bias = -0.00025;
+  keyLight.shadow.normalBias = 0.015;
+  keyLight.shadow.radius = 2.6;
   scene.add(keyLight);
   scene.add(keyLight.target);
 
@@ -3278,40 +3081,22 @@ export function buildAutomotiveStudio(
     scene.add(pl);
     lampPointLights.push(pl);
   }
-  // 8 real PointLights recycled onto the nearest 8 signs so signs light nearby road & walls!
-  const signPointLights = createSignLightPool(scene, 8, 22, 1.8);
-  let lastSignCarX = 0;
-  let lastSignCarZ = 0;
   disposables.push(
     lampPoleMat, lampHeadMat, lampHaloMat, lampPoolMat, lampGlowTex,
     lampPoleGeo, lampHeadGeo, lampHaloGeo, lampPoolGeo
   );
   // Animated lamp level 0..1 (registered with the blender below); every
-  // lamp/sign/window material & light derives from it in one place.
+  // lamp material/light derives from it in one place.
   let lampLevel = 0;
   const syncLampMaterials = () => {
-    lampHeadMat.emissiveIntensity = 0.02 + lampLevel * 4.2;
+    lampHeadMat.emissiveIntensity = 0.02 + lampLevel * 3.4;
     lampHaloMat.opacity = lampLevel * 0.16;
-    lampPoolMat.opacity = lampLevel * 0.34;
-    // Keep lettering crisp & readable: emissiveIntensity ~1.24 makes only bright
-    // text/borders softly exceed bloom threshold 1.02 while dark plate stays near 0.
-    const signEmissive = 0.08 + lampLevel * 1.16;
-    for (let i = 0; i < gridSignMats.length; i++) {
-      gridSignMats[i].emissiveIntensity = signEmissive;
-    }
-    boothWinMat.emissiveIntensity = 0.04 + lampLevel * 2.1;
+    lampPoolMat.opacity = lampLevel * 0.32;
     const glowVisible = lampLevel > 0.01;
     lampHaloInst.visible = glowVisible;
     lampPoolInst.visible = glowVisible;
-    const pointIntensity = isSoftwareGl ? 0 : lampLevel * 46;
+    const pointIntensity = isSoftwareGl ? 0 : lampLevel * 42;
     for (const pl of lampPointLights) pl.intensity = pointIntensity;
-    updateSignLightPool(
-      signPointLights,
-      gridSignLightSources,
-      lastSignCarX,
-      lastSignCarZ,
-      isSoftwareGl ? 0 : lampLevel * 18
-    );
   };
   syncLampMaterials();
 
@@ -3596,8 +3381,8 @@ export function buildAutomotiveStudio(
       }
 
       // Day: sun shadow does the work, blob is only contact AO. Night: blob anchors the car.
-      baseMainShadowOpacity = isSnow ? 0.62 : isRain ? 0.66 : theme.isLightUI ? 0.80 : theme.id === 'dark' ? 0.78 : 0.74;
-      baseWheelShadowOpacity = isSnow ? 0.70 : isRain ? 0.74 : theme.isLightUI ? 0.88 : theme.id === 'dark' ? 0.84 : 0.82;
+      baseMainShadowOpacity = isSnow ? 0.42 : isRain ? 0.46 : theme.isLightUI ? 0.68 : theme.id === 'dark' ? 0.65 : 0.55; // diffuse precip light = softer contact shadow
+      baseWheelShadowOpacity = isSnow ? 0.52 : isRain ? 0.56 : theme.isLightUI ? 0.80 : theme.id === 'dark' ? 0.74 : 0.66;
       mainShadowMat.color.set('#000000');
       wheelShadowMat.color.set('#000000');
       secondMainShadowMat.color.set('#000000');
@@ -3736,7 +3521,6 @@ export function buildAutomotiveStudio(
     },
     updateSky(dt: number) {
       skyUniforms.uTime.value = (skyUniforms.uTime.value + dt) % 6000;
-      puddleUniforms.uRainTime.value = (puddleUniforms.uRainTime.value + dt) % 6000;
       const wasActive = atmosphere.active;
       if (atmosphere.step(dt) || wasActive || lampLevel > 0) syncLampMaterials();
     },
@@ -3785,15 +3569,6 @@ export function buildAutomotiveStudio(
         }
         lampPointLights[0].position.set(lampPositions[b0].x, 5.6, lampPositions[b0].z);
         lampPointLights[1].position.set(lampPositions[b1].x, 5.6, lampPositions[b1].z);
-        lastSignCarX = x;
-        lastSignCarZ = z;
-        updateSignLightPool(
-          signPointLights,
-          gridSignLightSources,
-          x,
-          z,
-          isSoftwareGl ? 0 : lampLevel * 18
-        );
       }
     },
     updateCarWheelShadows(wheels, scaleX = 1.0, scaleZ = 1.0) {
@@ -3865,7 +3640,7 @@ export function buildAutomotiveStudio(
       }
     },
     setSoftShadows(soft: boolean) {
-      keyLight.shadow.radius = soft ? 1.65 : 0;
+      keyLight.shadow.radius = soft ? 2.6 : 0;
     },
     setContactAoEnabled(enabled: boolean) {
       contactAoEnabled = enabled;
@@ -3901,17 +3676,8 @@ export function buildAutomotiveStudio(
     getFogColor: () =>
       (lastScene?.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
       keyLight.color,
-    getRoadReflectionObjects: () => [floorMesh],
-    getRoadReflectionPlaneY: () => 0,
-    bindRoadReflectionUniforms(uniforms) {
-      puddleUniforms.uRoadReflMap = uniforms.uRoadReflMap;
-      puddleUniforms.uRoadReflMatrix = uniforms.uRoadReflMatrix;
-      puddleUniforms.uRoadReflEnabled = uniforms.uRoadReflEnabled;
-      puddleUniforms.uRoadReflTexel = uniforms.uRoadReflTexel;
-    },
     dispose() {
       for (const pl of lampPointLights) scene.remove(pl);
-      for (const pl of signPointLights) scene.remove(pl);
       for (const d of disposables) {
         d.dispose();
       }

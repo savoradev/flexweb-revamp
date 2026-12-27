@@ -61,11 +61,6 @@ import {
 } from './atmosphereTransition';
 import { StradaGradePipeline } from './stradaGrade';
 import {
-  DEFAULT_FINAL_GRADE,
-  type FinalGradeConfig,
-  getToneMappingConstant,
-} from './finalGrade';
-import {
   DEFAULT_REALISTIC_GRAPHICS,
   type RealisticEffectId,
   type RealisticGraphicsConfig,
@@ -76,8 +71,6 @@ import {
   createRealisticTextureBundle,
   syncRealisticUniforms,
 } from './realisticGraphics';
-import { RoadPlanarReflection } from './roadPlanarReflection';
-import { installPcssShadowChunk } from './pcssShadows';
 import {
   msaaSamplesForQuality,
   nextAdaptivePixelRatio,
@@ -433,9 +426,7 @@ export class BMWSceneController {
   private postEnabled = true;
   private realisticTextures: RealisticTextureBundle;
   private realisticUniforms: RealisticSharedUniforms;
-  private roadReflection: RoadPlanarReflection;
   private realisticConfig: RealisticGraphicsConfig = { ...DEFAULT_REALISTIC_GRAPHICS };
-  private finalGrade: FinalGradeConfig = { ...DEFAULT_FINAL_GRADE };
   private readonly _fallbackSunDir = new THREE.Vector3(0.45, 0.55, -0.7).normalize();
   private readonly _fallbackSunColor = new THREE.Color('#ffe0a8');
   private readonly _fallbackFogColor = new THREE.Color('#bfd0dc');
@@ -566,11 +557,6 @@ export class BMWSceneController {
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
 
-    // Install contact-hardening PCSS-style shadow filter before shaders compile
-    if (!this.isSoftwareGl) {
-      installPcssShadowChunk();
-    }
-
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       stencil: false,
@@ -682,12 +668,6 @@ export class BMWSceneController {
     this.gradePipeline.setPixelRatio(this.currentPixelRatio);
     this.gradePipeline.setBloomEnabled(!this.isSoftwareGl);
     this.gradePipeline.setStrength(initialState.studio === 'daylight' ? 1.0 : 0.55);
-    this.gradePipeline.setFinalGrade(this.finalGrade);
-    this.renderer.toneMapping = getToneMappingConstant(
-      this.finalGrade.toneMapping,
-      this.realisticConfig.acesToneMapping
-    );
-    this.renderer.toneMappingExposure = this.finalGrade.exposure;
     this.atmoPhotoAmount = photoGradeAmount(initialState.studio, 'clear');
     this.gradePipeline.setPhoto(this.atmoPhotoAmount);
 
@@ -728,8 +708,6 @@ export class BMWSceneController {
               this.maxAniso,
               this.cloudRenderTarget.texture
             );
-    this.roadReflection = new RoadPlanarReflection(512, 288);
-    this.studio.bindRoadReflectionUniforms?.(this.roadReflection.uniforms);
     this.applyRealisticGraphics();
 
     // Build Soft-Body Physics (primary vehicle + 2nd vehicle for Car-to-Car crashes!)
@@ -4571,9 +4549,9 @@ export class BMWSceneController {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
-    // Contact AO + real half-res GTAO (radius 0.5m, disabled on software GL)
+    // Contact AO + screen-space crevice AO
     this.studio.setContactAoEnabled?.(cfg.ambientOcclusion);
-    this.gradePipeline?.setScreenAoEnabled(cfg.ambientOcclusion && !this.isSoftwareGl);
+    this.gradePipeline?.setScreenAoEnabled(cfg.ambientOcclusion);
 
     // Emissive bloom & volumetric fog/sun shafts
     const bloomOn = cfg.emissiveBloom && !this.isSoftwareGl;
@@ -4582,11 +4560,10 @@ export class BMWSceneController {
     this.gradePipeline?.setBloomEnabled(bloomOn);
     this.gradePipeline?.setSunShaftsEnabled(shaftsOn);
 
-    // ACES / AgX filmic tone mapping
-    const nextTm = getToneMappingConstant(
-      this.finalGrade.toneMapping,
-      cfg.acesToneMapping
-    );
+    // ACES filmic tone mapping
+    const nextTm = cfg.acesToneMapping
+      ? THREE.ACESFilmicToneMapping
+      : THREE.NoToneMapping;
     if (this.renderer.toneMapping !== nextTm) {
       this.renderer.toneMapping = nextTm;
       if (!this.postEnabled) {
@@ -4599,28 +4576,6 @@ export class BMWSceneController {
       }
     }
 
-    this.requestRender();
-  }
-
-  public setFinalGrade(cfg: FinalGradeConfig): void {
-    this.finalGrade = { ...cfg };
-    this.gradePipeline?.setFinalGrade(this.finalGrade);
-    this.renderer.toneMappingExposure = this.finalGrade.exposure;
-    const nextTm = getToneMappingConstant(
-      this.finalGrade.toneMapping,
-      this.realisticConfig.acesToneMapping
-    );
-    if (this.renderer.toneMapping !== nextTm) {
-      this.renderer.toneMapping = nextTm;
-      if (!this.postEnabled) {
-        this.scene.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
-          if (!mesh.material) return;
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (const mat of mats) mat.needsUpdate = true;
-        });
-      }
-    }
     this.requestRender();
   }
 
@@ -4656,14 +4611,16 @@ export class BMWSceneController {
       this.studio.setShadowQuality(true, 1024);
     } else if (q === 'ultra') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      this.studio.setShadowQuality(true, 2048);
+      // 1536 over the ~15 m shadow frustum is ~1 cm/texel; 2048 cost
+      // 78% more shadow pixels for no visible gain at 150% resolution.
+      this.studio.setShadowQuality(true, 1536);
     } else if (q === 'high') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      this.studio.setShadowQuality(true, 2048);
+      this.studio.setShadowQuality(true, 1536);
     } else {
-      // 'auto': 2048 directional shadow map + PCSS contact-hardening soft edges
+      // 'auto': balanced 1024 shadow map + 4-tap PCF for smooth 60 FPS even during screen recording
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      this.studio.setShadowQuality(true, 2048);
+      this.studio.setShadowQuality(true, 1024);
     }
     if (this.studio.setEnvironmentQualityFactor) {
       this.studio.setEnvironmentQualityFactor(envQualityFactor);
@@ -4798,26 +4755,6 @@ export class BMWSceneController {
         this.renderer.shadowMap.needsUpdate = true;
         this.shadowDirty = false;
       }
-    }
-    // Wet road planar reflection pass: render scene from mirrored camera below road,
-    // hiding road meshes themselves during the reflection render.
-    const roadReflObjects = this.studio.getRoadReflectionObjects?.();
-    if (
-      this.realisticConfig.planarReflection &&
-      !this.isSoftwareGl &&
-      roadReflObjects &&
-      roadReflObjects.length > 0
-    ) {
-      const planeY = this.studio.getRoadReflectionPlaneY?.(0) ?? 0;
-      this.roadReflection.render(
-        this.renderer,
-        this.scene,
-        this.camera,
-        roadReflObjects,
-        planeY
-      );
-    } else {
-      this.roadReflection.uniforms.uRoadReflEnabled.value = 0.0;
     }
     if (this.postEnabled && this.gradePipeline) {
       // Update volumetric fog haze & screen-space sun shafts
@@ -5779,7 +5716,6 @@ export class BMWSceneController {
     this.opponentMaterials.dispose();
     this.textures.dispose();
     this.realisticTextures.dispose();
-    this.roadReflection.dispose();
     for (const rt of this.envRenderTargetCache.values()) {
       rt.dispose();
     }

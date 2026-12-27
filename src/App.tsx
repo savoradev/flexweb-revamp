@@ -23,12 +23,6 @@ import {
   getPresetRealisticGraphics,
   normalizeRealisticGraphics,
 } from './scene/realisticGraphics';
-import {
-  DEFAULT_FINAL_GRADE,
-  FINAL_GRADE_TOGGLE_KEY,
-  type FinalGradeConfig,
-  normalizeFinalGrade,
-} from './scene/finalGrade';
 import { AirportCameraMode, AirportSceneController } from './scene/AirportSceneController';
 import { A320_SPEC, FlapSetting, FlightControls, FlightTelemetry } from './scene/flightPhysics';
 import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
@@ -158,7 +152,7 @@ const INITIAL_TELEMETRY: CrashTelemetry = {
   doorJammedR: false,
 };
 
-const PREFS_STORAGE_KEY = 'flexweb-crash-prefs-v2';
+const PREFS_STORAGE_KEY = 'flexweb-crash-prefs-v1';
 
 interface SavedPrefs {
   state?: Partial<ShowroomState>;
@@ -171,7 +165,6 @@ interface SavedPrefs {
   graphicsQuality?: GraphicsQualityId;
   resolutionScale?: ResolutionScaleId;
   realisticGraphics?: Partial<RealisticGraphicsConfig>;
-  finalGrade?: Partial<FinalGradeConfig>;
   activeMap?: ActiveMapId;
   weather?: WeatherId;
   trafficEnabled?: boolean;
@@ -244,11 +237,6 @@ export default function App() {
   const [realisticGraphics, setRealisticGraphics] = useState<RealisticGraphicsConfig>(() =>
     normalizeRealisticGraphics(saved.realisticGraphics)
   );
-  const [finalGrade, setFinalGrade] = useState<FinalGradeConfig>(() =>
-    normalizeFinalGrade(saved.finalGrade)
-  );
-  const [gradeToast, setGradeToast] = useState<string | null>(null);
-  const gradeToastTimerRef = useRef<number | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [modelLoading, setModelLoading] = useState<boolean>(true);
 
@@ -284,7 +272,6 @@ export default function App() {
     graphicsQuality,
     resolutionScale,
     realisticGraphics,
-    finalGrade,
     weather,
     trafficEnabled,
   });
@@ -297,7 +284,6 @@ export default function App() {
     graphicsQuality,
     resolutionScale,
     realisticGraphics,
-    finalGrade,
     weather,
     trafficEnabled,
   };
@@ -325,7 +311,6 @@ export default function App() {
         graphicsQuality,
         resolutionScale,
         realisticGraphics,
-        finalGrade,
         activeMap,
         weather,
         trafficEnabled,
@@ -351,7 +336,6 @@ export default function App() {
     graphicsQuality,
     resolutionScale,
     realisticGraphics,
-    finalGrade,
     activeMap,
     weather,
     trafficEnabled,
@@ -451,7 +435,6 @@ export default function App() {
         controller.setResolutionScale(cfg.resolutionScale);
       }
       controller.setRealisticGraphics(cfg.realisticGraphics);
-      controller.setFinalGrade(cfg.finalGrade);
       if (cfg.weather && cfg.weather !== 'clear') {
         controller.setWeather(cfg.weather);
       }
@@ -702,56 +685,6 @@ export default function App() {
     controllerRef.current?.setRealisticGraphics(nextCfg);
   }, []);
 
-  const showGradeToast = useCallback((label: string) => {
-    setGradeToast(label);
-    if (gradeToastTimerRef.current !== null) {
-      window.clearTimeout(gradeToastTimerRef.current);
-    }
-    gradeToastTimerRef.current = window.setTimeout(() => {
-      setGradeToast(null);
-      gradeToastTimerRef.current = null;
-    }, 1400);
-  }, []);
-
-  const handleChangeFinalGrade = useCallback((patch: Partial<FinalGradeConfig>) => {
-    setFinalGrade((prev) => {
-      const next = normalizeFinalGrade({ ...prev, ...patch });
-      latestConfigRef.current.finalGrade = next;
-      controllerRef.current?.setFinalGrade(next);
-      return next;
-    });
-  }, []);
-
-  const handleResetFinalGrade = useCallback(() => {
-    const next = { ...DEFAULT_FINAL_GRADE };
-    latestConfigRef.current.finalGrade = next;
-    setFinalGrade(next);
-    controllerRef.current?.setFinalGrade(next);
-    showGradeToast('Final Grade: Reset');
-  }, [showGradeToast]);
-
-  const handleToggleFinalGrade = useCallback(() => {
-    setFinalGrade((prev) => {
-      const next = { ...prev, enabled: !prev.enabled };
-      latestConfigRef.current.finalGrade = next;
-      controllerRef.current?.setFinalGrade(next);
-      showGradeToast(
-        next.enabled
-          ? `Final Grade: ON (${next.toneMapping.toUpperCase()})`
-          : `Final Grade: OFF (Raw ${next.toneMapping.toUpperCase()} + Bloom)`
-      );
-      return next;
-    });
-  }, [showGradeToast]);
-
-  useEffect(() => {
-    return () => {
-      if (gradeToastTimerRef.current !== null) {
-        window.clearTimeout(gradeToastTimerRef.current);
-      }
-    };
-  }, []);
-
   useEffect(() => {
     controllerRef.current?.setHudVisible(!guiHidden);
   }, [guiHidden]);
@@ -951,8 +884,6 @@ export default function App() {
         setGuiHidden((prev) => !prev);
       } else if (k === 'p') {
         handleToggleReplay();
-      } else if (k === FINAL_GRADE_TOGGLE_KEY) {
-        handleToggleFinalGrade();
       } else if (k >= '1' && k <= '5') {
         const kinds: ThrowableKind[] = ['wheel', 'rock', 'barrel', 'crate', 'cone'];
         setThrowKind(kinds[Number(k) - 1]);
@@ -1013,7 +944,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [activeMap, handleResetCrash, handleToggleJBeam, handleToggleGrabber, handleThrowObject, handleClearThrowables, handleToggleAudioMuted, handleToggleReplay, handleToggleFinalGrade, syncMergedDrivingControls]);
+  }, [activeMap, handleResetCrash, handleToggleJBeam, handleToggleGrabber, handleThrowObject, handleClearThrowables, handleToggleAudioMuted, handleToggleReplay, syncMergedDrivingControls]);
 
   useEffect(() => {
     airportRef.current?.setStudio(state.studio);
@@ -1171,7 +1102,6 @@ export default function App() {
           graphicsQuality={graphicsQuality}
           resolutionScale={resolutionScale}
           realisticGraphics={realisticGraphics}
-          finalGrade={finalGrade}
           modelLoading={modelLoading}
           crashSpeedKmh={crashSpeedKmh}
           impactType={impactType}
@@ -1199,8 +1129,6 @@ export default function App() {
           onChangeResolutionScale={handleChangeResolutionScale}
           onToggleRealisticEffect={handleToggleRealisticEffect}
           onApplyRealisticPreset={handleApplyRealisticPreset}
-          onChangeFinalGrade={handleChangeFinalGrade}
-          onResetFinalGrade={handleResetFinalGrade}
           onChangeCarModel={handleCarModel}
           onSpawnVehicle={handleSpawnVehicle}
           onSelectVehicle={handleSelectVehicle}
@@ -1240,16 +1168,6 @@ export default function App() {
             });
           }}
         />
-      )}
-      {gradeToast && activeMap !== 'airport' && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="final-grade-toast"
-          className="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-black/75 px-3.5 py-1.5 font-mono text-[11px] font-medium text-white shadow-lg backdrop-blur-md"
-        >
-          {gradeToast}
-        </div>
       )}
     </main>
   );
