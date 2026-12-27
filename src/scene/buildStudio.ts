@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { buildTruckTrailer } from './buildTruckTrailer';
 import {
+  type RealisticGraphicsConfig,
+  type RealisticSharedUniforms,
+  type RealisticTextureBundle,
+  patchMaterialForRealism,
+} from './realisticGraphics';
+import {
   BMW_DIMS,
   CRASH_EXTENSION_SPEC,
   CRASH_EXTENSION_TYPES,
@@ -108,6 +114,16 @@ export interface StudioRig {
     yawRad?: number
   ) => void;
   updateMdbTrolley: (mdb: MdbTrolleyState | null) => void;
+  setSoftShadows?: (soft: boolean) => void;
+  setContactAoEnabled?: (enabled: boolean) => void;
+  setRealisticGraphics?: (
+    config: RealisticGraphicsConfig,
+    bundle: RealisticTextureBundle,
+    sharedUniforms: RealisticSharedUniforms
+  ) => void;
+  getSunDirection?: () => THREE.Vector3;
+  getSunColor?: () => THREE.Color;
+  getFogColor?: () => THREE.Color;
   dispose: () => void;
 }
 
@@ -2909,6 +2925,11 @@ export function buildAutomotiveStudio(
   scene.add(rimLight);
 
   let shadowsAllowed = true;
+  let contactAoEnabled = true;
+  let realisticRoughnessOn = true;
+  let realisticFloorPatched = false;
+  let floorOriginalBumpScale = floorMat.bumpScale;
+  const keyLightDir = keyLightOffset.clone().normalize();
   let currentThemeId: StudioId = 'daylight';
   let currentWeather: WeatherId = 'clear';
   let lastTheme: StudioTheme | null = null;
@@ -3320,7 +3341,7 @@ export function buildAutomotiveStudio(
         swapMaps();
       }
       // Keep roughnessMap permanently bound (never toggle null <-> texture) so floor shader NEVER recompiles on Day/Night!
-      if (!floorMat.roughnessMap) {
+      if (!floorMat.roughnessMap && realisticRoughnessOn) {
         floorMat.roughnessMap = textures.floorRoughnessMap;
       }
       // Wet concrete in rain: darker, smoother, sheen from the dimmed env.
@@ -3524,9 +3545,9 @@ export function buildAutomotiveStudio(
         footprintScaleZ * Math.max(0.64, Math.min(1.25, crushScaleZ * spread))
       );
       const fade = Math.max(0.12, 1 - liftRatio * 0.78);
-      mainShadowMat.opacity = baseMainShadowOpacity * fade;
+      mainShadowMat.opacity = contactAoEnabled ? baseMainShadowOpacity * fade : 0;
       const wheelFade = Math.max(0, 1 - liftRatio * 1.35);
-      wheelShadowMat.opacity = baseWheelShadowOpacity * wheelFade;
+      wheelShadowMat.opacity = contactAoEnabled ? baseWheelShadowOpacity * wheelFade : 0;
 
       // Texel-snapped shadow frustum eliminates sub-texel shadow edge shimmer/flicker while driving!
       const shadowTexelWorld = 14.8 / Math.max(512, keyLight.shadow.mapSize.width);
@@ -3561,7 +3582,7 @@ export function buildAutomotiveStudio(
       for (let i = 0; i < wheelShadowMeshes.length; i++) {
         const wm = wheelShadowMeshes[i];
         const w = wheels[i];
-        if (!w || !w.grounded) {
+        if (!w || !w.grounded || !contactAoEnabled) {
           wm.visible = false;
           continue;
         }
@@ -3587,7 +3608,7 @@ export function buildAutomotiveStudio(
       const spread = 1 + Math.min(0.45, liftRatio * 0.22);
       secondCarShadowGroup.scale.set(spread, 1, Math.max(0.64, Math.min(1.25, crushScaleZ * spread)));
       const fade = Math.max(0.12, 1 - liftRatio * 0.78);
-      secondMainShadowMat.opacity = baseMainShadowOpacity * fade;
+      secondMainShadowMat.opacity = contactAoEnabled ? baseMainShadowOpacity * fade : 0;
     },
     updateExtraVehicleShadow(
       slotIdx: number,
@@ -3608,7 +3629,7 @@ export function buildAutomotiveStudio(
       const spread = 1 + Math.min(0.45, liftRatio * 0.22);
       sg.scale.set(spread, 1, Math.max(0.64, Math.min(1.25, crushScaleZ * spread)));
       const fade = Math.max(0.12, 1 - liftRatio * 0.78);
-      smat.opacity = baseMainShadowOpacity * fade;
+      smat.opacity = contactAoEnabled ? baseMainShadowOpacity * fade : 0;
     },
     updateMdbTrolley(mdb: MdbTrolleyState | null) {
       if (!mdb || !mdb.active) {
@@ -3623,6 +3644,43 @@ export function buildAutomotiveStudio(
         mdbWheels[i].rotation.z = mdb.wheelSpinRad;
       }
     },
+    setSoftShadows(soft: boolean) {
+      keyLight.shadow.radius = soft ? 2.6 : 0;
+    },
+    setContactAoEnabled(enabled: boolean) {
+      contactAoEnabled = enabled;
+      mainShadow.visible = enabled;
+      if (!enabled) {
+        for (const wm of wheelShadowMeshes) wm.visible = false;
+      }
+    },
+    setRealisticGraphics(config, bundle, sharedUniforms) {
+      realisticRoughnessOn = config.roughnessMaps;
+      if (!realisticFloorPatched) {
+        realisticFloorPatched = true;
+        floorOriginalBumpScale = floorMat.bumpScale || 0.014;
+        patchMaterialForRealism(floorMat, sharedUniforms, {
+          key: 'grid-floor',
+          noiseScale: 0.14,
+          noiseAmp: 0.09,
+          cavityAmp: 0.24,
+          rimAmp: 0.06,
+          rimPower: 4.0,
+        });
+      }
+      floorMat.bumpScale = config.normalMapping ? floorOriginalBumpScale : 0;
+      const desiredRough = config.roughnessMaps
+        ? textures.floorRoughnessMap
+        : bundle.neutralRoughnessMap;
+      if (floorMat.roughnessMap !== desiredRough) {
+        floorMat.roughnessMap = desiredRough;
+      }
+    },
+    getSunDirection: () => keyLightDir,
+    getSunColor: () => keyLight.color,
+    getFogColor: () =>
+      (lastScene?.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
+      keyLight.color,
     dispose() {
       for (const pl of lampPointLights) scene.remove(pl);
       for (const d of disposables) {

@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { CaliperFinish, LightMode, PaintFinish } from './carConfig';
 import { ProceduralTextureSet } from './textures';
 import { computeDamagedPaintMaterialParams } from './vehicleStateRules';
+import {
+  type RealisticGraphicsConfig,
+  type RealisticSharedUniforms,
+  type RealisticTextureBundle,
+  patchMaterialForRealism,
+} from './realisticGraphics';
 
 /**
  * Adds physically-inspired automotive glass Fresnel opacity: clear straight-in view of the cabin
@@ -104,6 +110,11 @@ export interface CarMaterials {
    * restores the exact factory colours/roughness.
    */
   setSnowAmount: (amount: number, dirt: number) => void;
+  applyRealisticEffects: (
+    config: RealisticGraphicsConfig,
+    bundle: RealisticTextureBundle,
+    sharedUniforms: RealisticSharedUniforms
+  ) => void;
   dispose: () => void;
 }
 
@@ -594,6 +605,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
 
   // Snow wheel/dirt state (base colours captured for exact restore).
   let lastSnowAmount = -1;
+  let realisticPatched = false;
   let lastSnowDirt = -1;
   const TIRE_TREAD_BASE = tireTread.color.clone();
   const TIRE_SIDE_BASE = tireSidewall.color.clone();
@@ -763,6 +775,59 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       // Slush dirt low on the car (sills / arch liners / splitter).
       satinBlackTrim.color.copy(SATIN_BASE).lerp(SLUSH_TINT, d * 0.5);
       panelGapDark.color.copy(PANEL_GAP_BASE).lerp(SLUSH_TINT, d * 0.45);
+    },
+    applyRealisticEffects(config, bundle, sharedUniforms) {
+      if (!realisticPatched) {
+        realisticPatched = true;
+        patchMaterialForRealism(paint, sharedUniforms, {
+          key: 'car-paint',
+          noiseScale: 1.6,
+          noiseAmp: 0.045,
+          cavityAmp: 0.16,
+          rimAmp: 0.18,
+          rimPower: 4.2,
+        });
+        patchMaterialForRealism(carbonRoof, sharedUniforms, {
+          key: 'car-carbon',
+          noiseScale: 1.2,
+          noiseAmp: 0.04,
+          cavityAmp: 0.18,
+          rimAmp: 0.14,
+          rimPower: 4.0,
+        });
+        // Bind roughness maps once so toggling swaps 1x1 neutral with 0 shader recompile
+        satinBlackTrim.roughnessMap = bundle.roughnessMap;
+        interiorDark.roughnessMap = bundle.roughnessMap;
+      }
+      // Normal / bump relief toggles (zero recompile)
+      paint.bumpScale = config.normalMapping ? 0.00038 : 0;
+      carbon.bumpScale = config.normalMapping ? 0.010 : 0;
+      carbonRoof.bumpScale = config.normalMapping ? 0.013 : 0;
+      tireTread.bumpScale = config.normalMapping ? 0.028 : 0;
+      tireSidewall.bumpScale = config.normalMapping ? 0.015 : 0;
+      brakeRotor.bumpScale = config.normalMapping ? 0.0085 : 0;
+
+      // Roughness map breakup toggle (zero recompile)
+      const desiredRough = config.roughnessMaps
+        ? bundle.roughnessMap
+        : bundle.neutralRoughnessMap;
+      if (satinBlackTrim.roughnessMap !== desiredRough) {
+        satinBlackTrim.roughnessMap = desiredRough;
+      }
+      if (interiorDark.roughnessMap !== desiredRough) {
+        interiorDark.roughnessMap = desiredRough;
+      }
+
+      // Subtle subsurface sheen/attenuation tint on light lenses
+      if (config.subsurfaceScattering) {
+        taillightLens.sheen = 0.25;
+        taillightLens.sheenColor.set('#ff6b57');
+        headlightLens.sheen = 0.18;
+        headlightLens.sheenColor.set('#dff0ff');
+      } else {
+        taillightLens.sheen = 0;
+        headlightLens.sheen = 0;
+      }
     },
     dispose() {
       for (const m of all) m.dispose();

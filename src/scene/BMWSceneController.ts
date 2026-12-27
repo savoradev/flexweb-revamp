@@ -61,6 +61,17 @@ import {
 } from './atmosphereTransition';
 import { StradaGradePipeline } from './stradaGrade';
 import {
+  DEFAULT_REALISTIC_GRAPHICS,
+  type RealisticEffectId,
+  type RealisticGraphicsConfig,
+  type RealisticSharedUniforms,
+  type RealisticTextureBundle,
+  computeSunScreenProjection,
+  createRealisticSharedUniforms,
+  createRealisticTextureBundle,
+  syncRealisticUniforms,
+} from './realisticGraphics';
+import {
   msaaSamplesForQuality,
   nextAdaptivePixelRatio,
 } from './adaptiveResolution';
@@ -413,6 +424,12 @@ export class BMWSceneController {
   private graphicsQuality: GraphicsQualityId = 'auto';
   private gradePipeline: StradaGradePipeline | null = null;
   private postEnabled = true;
+  private realisticTextures: RealisticTextureBundle;
+  private realisticUniforms: RealisticSharedUniforms;
+  private realisticConfig: RealisticGraphicsConfig = { ...DEFAULT_REALISTIC_GRAPHICS };
+  private readonly _fallbackSunDir = new THREE.Vector3(0.45, 0.55, -0.7).normalize();
+  private readonly _fallbackSunColor = new THREE.Color('#ffe0a8');
+  private readonly _fallbackFogColor = new THREE.Color('#bfd0dc');
   private resolutionScale: ResolutionScaleId = 'auto';
   private maxPixelRatio = 1.25;
   private currentPixelRatio = 1.25;
@@ -656,6 +673,8 @@ export class BMWSceneController {
 
     // Build textures, PBR materials (primary + 2nd BMW opponent), 100m Grid Map & Euro NCAP/IIHS Barriers
     this.textures = createProceduralTextures(this.maxAniso);
+    this.realisticTextures = createRealisticTextureBundle(this.maxAniso);
+    this.realisticUniforms = createRealisticSharedUniforms(this.realisticTextures);
     this.materials = createCarMaterials(this.textures);
     this.materials.setFrontSignalSwitchback(
       initialState.carModel === 'bmw-x7-m60i'
@@ -689,6 +708,7 @@ export class BMWSceneController {
               this.maxAniso,
               this.cloudRenderTarget.texture
             );
+    this.applyRealisticGraphics();
 
     // Build Soft-Body Physics (primary vehicle + 2nd vehicle for Car-to-Car crashes!)
     this.physics = new SoftBodyCarPhysics();
@@ -1235,6 +1255,11 @@ export class BMWSceneController {
       mats.applyPaint(getPaintFinish(paintId));
       mats.applyCaliper(getCaliperFinish(caliperId));
       mats.applyLightMode(this.state.lightMode);
+      mats.applyRealisticEffects(
+        this.realisticConfig,
+        this.realisticTextures,
+        this.realisticUniforms
+      );
 
       const phys = new SoftBodyCarPhysics();
       if (this.mapMode === 'lago') {
@@ -4481,6 +4506,79 @@ export class BMWSceneController {
     this.applyQualityAndResolution();
   }
 
+  public setRealisticGraphics(config: RealisticGraphicsConfig): void {
+    this.realisticConfig = { ...config };
+    this.applyRealisticGraphics();
+  }
+
+  public setRealisticEffect(id: RealisticEffectId, enabled: boolean): void {
+    this.realisticConfig = { ...this.realisticConfig, [id]: enabled };
+    this.applyRealisticGraphics();
+  }
+
+  public getRealisticGraphics(): RealisticGraphicsConfig {
+    return { ...this.realisticConfig };
+  }
+
+  private applyRealisticGraphics(): void {
+    const cfg = this.realisticConfig;
+    syncRealisticUniforms(this.realisticUniforms, cfg);
+
+    this.materials.applyRealisticEffects(cfg, this.realisticTextures, this.realisticUniforms);
+    this.opponentMaterials.applyRealisticEffects(
+      cfg,
+      this.realisticTextures,
+      this.realisticUniforms
+    );
+    for (const fv of this.fleet) {
+      fv.materials.applyRealisticEffects(cfg, this.realisticTextures, this.realisticUniforms);
+    }
+
+    this.studio.setRealisticGraphics?.(cfg, this.realisticTextures, this.realisticUniforms);
+
+    // Soft vs hard directional shadows (r187 uses PCFShadowMap + radius, never PCFSoftShadowMap)
+    const desiredShadowType = cfg.softDirectionalShadows
+      ? THREE.PCFShadowMap
+      : THREE.BasicShadowMap;
+    if (this.renderer.shadowMap.type !== desiredShadowType) {
+      this.renderer.shadowMap.type = desiredShadowType;
+    }
+    this.studio.setSoftShadows?.(cfg.softDirectionalShadows);
+    this.shadowDirty = true;
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
+    // Contact AO + screen-space crevice AO
+    this.studio.setContactAoEnabled?.(cfg.ambientOcclusion);
+    this.gradePipeline?.setScreenAoEnabled(cfg.ambientOcclusion);
+
+    // Emissive bloom & volumetric fog/sun shafts
+    const bloomOn = cfg.emissiveBloom && !this.isSoftwareGl;
+    const shaftsOn = cfg.volumetricFogSunShafts && !this.isSoftwareGl;
+    this.postEnabled = this.graphicsQuality !== 'low' || bloomOn || shaftsOn;
+    this.gradePipeline?.setBloomEnabled(bloomOn);
+    this.gradePipeline?.setSunShaftsEnabled(shaftsOn);
+
+    // ACES filmic tone mapping
+    const nextTm = cfg.acesToneMapping
+      ? THREE.ACESFilmicToneMapping
+      : THREE.NoToneMapping;
+    if (this.renderer.toneMapping !== nextTm) {
+      this.renderer.toneMapping = nextTm;
+      if (!this.postEnabled) {
+        this.scene.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.material) return;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const mat of mats) mat.needsUpdate = true;
+        });
+      }
+    }
+
+    this.requestRender();
+  }
+
   private applyQualityAndResolution(): void {
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const q = this.graphicsQuality;
@@ -4493,7 +4591,9 @@ export class BMWSceneController {
     const theme = getStudioTheme(this.state.studio);
     const envBase =
       this.studio.environmentIntensityBase?.(theme) ?? theme.envIntensity;
-    const desiredShadowType = THREE.PCFShadowMap;
+    const desiredShadowType = this.realisticConfig.softDirectionalShadows
+      ? THREE.PCFShadowMap
+      : THREE.BasicShadowMap;
     if (this.renderer.shadowMap.type !== desiredShadowType) {
       this.renderer.shadowMap.type = desiredShadowType;
     }
@@ -4585,17 +4685,11 @@ export class BMWSceneController {
     this.snowSystem?.setPixelRatio(this.currentPixelRatio);
     this.snowSpray?.setPixelRatio(this.currentPixelRatio);
 
-    // 3. STRADA grade / bloom gating per quality tier: 'low' skips the
-    // composer entirely, medium + software GL keep the cheap grade pass
-    // only, auto/high/ultra get bloom + grade.
-    this.postEnabled = q !== 'low';
+    // 3. STRADA grade / bloom gating synced with user's realistic toggles.
     // drft_realism tire-smoke budget: off on low/software GL, halved on medium.
     this.crashEffects.driftFxQualityScale =
       q === 'low' || this.isSoftwareGl ? 0 : q === 'medium' ? 0.55 : 1;
     if (this.gradePipeline) {
-      this.gradePipeline.setBloomEnabled(
-        !this.isSoftwareGl && q !== 'low' && q !== 'medium'
-      );
       // The composer bypasses the canvas' native AA: give its render
       // targets MSAA per tier ('low' renders direct and keeps native
       // AA), capped at high pixel ratios where supersampling already
@@ -4609,8 +4703,7 @@ export class BMWSceneController {
         Math.max(1, this.container.clientHeight)
       );
     }
-    this.shadowDirty = true;
-    this.requestRender();
+    this.applyRealisticGraphics();
   }
 
   private emitTelemetry(force = false, cachedTelemetry?: CrashTelemetry): void {
@@ -4644,6 +4737,10 @@ export class BMWSceneController {
   }
 
   private renderFrame(): void {
+    const nowSec = performance.now() / 1000;
+    this.realisticUniforms.uTime.value = nowSec;
+    const sunDir = this.studio.getSunDirection?.() ?? this._fallbackSunDir;
+    this.realisticUniforms.uSunDir.value.copy(sunDir).normalize();
     if (this.renderer.shadowMap.enabled) {
       const phase = this.physics.phase;
       // Update shadow map EVERY frame while moving/crashing so shadows never lag or flicker behind the car,
@@ -4660,6 +4757,34 @@ export class BMWSceneController {
       }
     }
     if (this.postEnabled && this.gradePipeline) {
+      // Update volumetric fog haze & screen-space sun shafts
+      if (this.gradePipeline.isSunShaftsEnabled) {
+        const isDay = this.state.studio === 'daylight';
+        const weatherDim =
+          this.weather === 'rain' ? 0.35 : this.weather === 'snow' ? 0.45 : 1.0;
+        const daylightFactor = (isDay ? 1.0 : 0.08) * weatherDim;
+        const proj = computeSunScreenProjection(
+          this.realisticUniforms.uSunDir.value,
+          this.camera,
+          daylightFactor
+        );
+        const sunColor = this.studio.getSunColor?.() ?? this._fallbackSunColor;
+        const fogColor = this.studio.getFogColor?.() ?? this._fallbackFogColor;
+        const hazeStrength = isDay
+          ? this.weather === 'clear'
+            ? 0.055
+            : 0.095
+          : 0.025;
+        this.gradePipeline.setSunShaftsParams(
+          proj.x,
+          proj.y,
+          proj.visibility,
+          sunColor,
+          fogColor,
+          hazeStrength,
+          nowSec
+        );
+      }
       // drft_realism uDrift: smoothed slide amount for vignette/saturation.
       const driftTarget =
         this.physics.phase === 'driving' && !this.replayActive
@@ -4684,7 +4809,7 @@ export class BMWSceneController {
           ? speedBlurAmount(blurSpeedKmh, this.driftGradeAmount, blurQuality)
           : 0
       );
-      this.gradePipeline.render(performance.now() / 1000);
+      this.gradePipeline.render(nowSec);
     } else {
       this.renderer.render(this.scene, this.camera);
     }
@@ -5590,6 +5715,7 @@ export class BMWSceneController {
     this.studio.dispose();
     this.opponentMaterials.dispose();
     this.textures.dispose();
+    this.realisticTextures.dispose();
     for (const rt of this.envRenderTargetCache.values()) {
       rt.dispose();
     }

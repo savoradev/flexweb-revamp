@@ -64,6 +64,12 @@ import {
   getPaintFinish,
   getStudioTheme,
 } from '../scene/carConfig';
+import {
+  REALISTIC_EFFECTS,
+  REALISTIC_EFFECT_STAGES,
+  type RealisticEffectId,
+  type RealisticGraphicsConfig,
+} from '../scene/realisticGraphics';
 import { CrashTelemetry, DrivingControls } from '../scene/softBodyPhysics';
 import { SpawnedVehicleInfo } from '../scene/BMWSceneController';
 import { THROWABLE_KINDS, THROWABLE_SPECS, ThrowableKind } from '../scene/throwables';
@@ -83,6 +89,7 @@ interface ShowroomHUDProps {
   isFullscreen: boolean;
   graphicsQuality: GraphicsQualityId;
   resolutionScale: ResolutionScaleId;
+  realisticGraphics: RealisticGraphicsConfig;
   modelLoading: boolean;
   crashSpeedKmh: number;
   impactType: ImpactType;
@@ -108,6 +115,8 @@ interface ShowroomHUDProps {
   onToggleFullscreen: () => void;
   onChangeGraphicsQuality: (quality: GraphicsQualityId) => void;
   onChangeResolutionScale: (scale: ResolutionScaleId) => void;
+  onToggleRealisticEffect: (id: RealisticEffectId) => void;
+  onApplyRealisticPreset: (mode: 'all' | 'perf') => void;
   onChangeCarModel: (carModel: CarModelId) => void;
   onSpawnVehicle: (carModel: CarModelId) => void;
   onSelectVehicle: (id: string) => void;
@@ -149,6 +158,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   isFullscreen,
   graphicsQuality,
   resolutionScale,
+  realisticGraphics,
   modelLoading,
   crashSpeedKmh,
   impactType,
@@ -174,6 +184,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onToggleFullscreen,
   onChangeGraphicsQuality,
   onChangeResolutionScale,
+  onToggleRealisticEffect,
+  onApplyRealisticPreset,
   onChangeCarModel,
   onSpawnVehicle,
   onSelectVehicle,
@@ -563,7 +575,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               {settingsMenuOpen && (
                 <div
                   data-testid="settings-menu"
-                  className={`absolute right-0 top-full mt-2 z-30 flex w-[268px] flex-col gap-3 rounded-xl border p-3 shadow-xl ${dockBg}`}
+                  className={`absolute right-0 top-full mt-2 z-30 flex w-[304px] max-h-[76vh] overflow-y-auto flex-col gap-3 rounded-xl border p-3 shadow-xl ${dockBg}`}
                 >
                   <div className="flex items-center justify-between border-b border-current/10 pb-2">
                     <span className="text-xs font-semibold tracking-tight">Settings</span>
@@ -634,6 +646,89 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                         );
                       })}
                     </div>
+                  </div>
+
+                  {/* 12 Photorealistic Effects Toggles */}
+                  <div className="flex flex-col gap-2 border-t border-current/10 pt-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-[11px] font-semibold ${mutedText}`}>
+                        Graphismes Réalistes ({REALISTIC_EFFECTS.filter((fx) => realisticGraphics[fx.id]).length}/12)
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          data-testid="fx-preset-all"
+                          onClick={() => onApplyRealisticPreset('all')}
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${inactiveTabBtn}`}
+                        >
+                          Tout (Ultra)
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="fx-preset-perf"
+                          onClick={() => onApplyRealisticPreset('perf')}
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${inactiveTabBtn}`}
+                        >
+                          Perf
+                        </button>
+                      </div>
+                    </div>
+
+                    {REALISTIC_EFFECT_STAGES.map((stage) => {
+                      const items = REALISTIC_EFFECTS.filter((fx) => fx.stage === stage.id);
+                      return (
+                        <div key={stage.id} className="flex flex-col gap-1">
+                          <span className={`text-[10px] font-semibold uppercase tracking-wide opacity-75 ${mutedText}`}>
+                            {stage.label}
+                          </span>
+                          <div className={`flex flex-col gap-0.5 rounded-lg p-1 ${subtleBg}`}>
+                            {items.map((fx) => {
+                              const on = realisticGraphics[fx.id];
+                              const costLabel =
+                                fx.cost === 'high' ? 'High' : fx.cost === 'medium' ? 'Med' : 'Low';
+                              const costClass =
+                                fx.cost === 'high'
+                                  ? 'text-amber-500/90'
+                                  : fx.cost === 'medium'
+                                    ? 'text-sky-500/90'
+                                    : 'text-emerald-500/90';
+                              return (
+                                <button
+                                  key={fx.id}
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={on}
+                                  data-testid={`fx-toggle-${fx.id}`}
+                                  onClick={() => onToggleRealisticEffect(fx.id)}
+                                  className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-current/5 cursor-pointer"
+                                >
+                                  <span className="truncate text-[11px] font-medium">
+                                    {fx.label}
+                                  </span>
+                                  <span className="flex shrink-0 items-center gap-1.5">
+                                    <span className={`font-mono text-[9px] uppercase ${costClass}`}>
+                                      {costLabel}
+                                    </span>
+                                    <span
+                                      aria-hidden="true"
+                                      className={`inline-flex h-3.5 w-6 items-center rounded-full p-0.5 transition-colors ${
+                                        on ? 'bg-emerald-500' : 'bg-current/20'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`h-2.5 w-2.5 rounded-full bg-white shadow transition-transform ${
+                                          on ? 'translate-x-2.5' : 'translate-x-0'
+                                        }`}
+                                      />
+                                    </span>
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

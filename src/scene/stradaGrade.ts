@@ -4,6 +4,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { VolumetricSunShaftsShader } from './realisticGraphics';
 
 /**
  * STRADA-style final grade, reimplemented from the extracted recipe
@@ -35,8 +36,10 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 export class StradaGradePipeline {
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
+  private readonly sunShaftsPass: ShaderPass;
   private readonly gradePass: ShaderPass;
   private bloomEnabled = true;
+  private sunShaftsEnabled = true;
   private width: number;
   private height: number;
   private pixelRatio: number;
@@ -74,6 +77,10 @@ export class StradaGradePipeline {
     );
     this.composer.addPass(this.bloomPass);
 
+    // Volumetric fog haze + screen-space sun shafts (runs in linear HDR before ACES)
+    this.sunShaftsPass = new ShaderPass(VolumetricSunShaftsShader);
+    this.composer.addPass(this.sunShaftsPass);
+
     // ACES tone mapping + sRGB conversion (uses renderer settings).
     this.composer.addPass(new OutputPass());
 
@@ -90,6 +97,8 @@ export class StradaGradePipeline {
         uPhoto: { value: 0.5 },
         // Peripheral speed blur 0..1 (radial taps, same pass).
         uSpeedBlur: { value: 0 },
+        // Screen-space micro crevice AO 0..1 (reuses blur taps, zero extra cost).
+        uScreenAo: { value: 1.0 },
         uTexel: { value: new THREE.Vector2(1 / 1920, 1 / 1080) },
       },
       vertexShader: /* glsl */ `
@@ -107,6 +116,7 @@ export class StradaGradePipeline {
         uniform float uDrift;
         uniform float uPhoto;
         uniform float uSpeedBlur;
+        uniform float uScreenAo;
         uniform vec2 uTexel;
         varying vec2 vUv;
 
@@ -153,6 +163,9 @@ export class StradaGradePipeline {
           ) * 0.25;
           blur = clamp(blur, 0.0, 1.0);
           graded += (graded - blur) * 0.16;
+          // Screen-space micro crevice AO reusing the 4-tap blur (zero extra taps)
+          float localCrevice = max(dot(blur - c, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+          graded *= 1.0 - clamp(localCrevice * 1.45, 0.0, 0.22) * uScreenAo;
 
           // Teal-and-amber split tone (Hugo's dusk-forest reference,
           // 2026-12-25): teal/blue-night shadows, warm amber highlights,
@@ -241,6 +254,39 @@ export class StradaGradePipeline {
     return this.bloomEnabled;
   }
 
+  /** Volumetric fog haze + screen-space sun shafts on/off. */
+  public setSunShaftsEnabled(enabled: boolean): void {
+    this.sunShaftsEnabled = enabled;
+    this.sunShaftsPass.enabled = enabled;
+  }
+
+  public get isSunShaftsEnabled(): boolean {
+    return this.sunShaftsEnabled;
+  }
+
+  public setSunShaftsParams(
+    x: number,
+    y: number,
+    visibility: number,
+    sunColor: THREE.Color,
+    fogColor: THREE.Color,
+    hazeStrength: number,
+    timeSec: number
+  ): void {
+    const u = this.sunShaftsPass.uniforms;
+    (u.uSunScreenPos.value as THREE.Vector2).set(x, y);
+    u.uSunVisibility.value = visibility;
+    (u.uSunColor.value as THREE.Color).copy(sunColor);
+    (u.uFogColor.value as THREE.Color).copy(fogColor);
+    u.uHazeStrength.value = hazeStrength;
+    u.uTime.value = timeSec;
+  }
+
+  /** Screen-space micro crevice AO on/off. */
+  public setScreenAoEnabled(enabled: boolean): void {
+    this.gradePass.uniforms.uScreenAo.value = enabled ? 1.0 : 0.0;
+  }
+
   /** 1 = full day grade, lower at night so blacks stay black. */
   public setStrength(strength: number): void {
     this.gradePass.uniforms.uStrength.value = strength;
@@ -295,6 +341,10 @@ export class StradaGradePipeline {
     (this.gradePass.uniforms.uTexel.value as THREE.Vector2).set(
       1 / Math.max(1, this.width * this.pixelRatio),
       1 / Math.max(1, this.height * this.pixelRatio)
+    );
+    (this.sunShaftsPass.uniforms.uResolution.value as THREE.Vector2).set(
+      Math.max(1, this.width * this.pixelRatio),
+      Math.max(1, this.height * this.pixelRatio)
     );
     // Bloom at half the render resolution (its internal targets then sit
     // at quarter render size): the halo is soft (radius 0.35, threshold
@@ -354,6 +404,7 @@ export class StradaGradePipeline {
 
   public dispose(): void {
     this.bloomPass.dispose();
+    this.sunShaftsPass.dispose();
     this.gradePass.dispose();
     this.composer.dispose();
   }

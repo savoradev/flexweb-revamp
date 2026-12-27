@@ -14,6 +14,10 @@ import {
   queryLagoRoad,
   sampleLagoTerrainHeight,
 } from './lagoLayout';
+import {
+  createPlanarReflectiveWater,
+  patchMaterialForRealism,
+} from './realisticGraphics';
 
 /**
  * Photorealistic "Lago di Sera — Bosco Verde" Alpine Lakefront & Forest Corniche
@@ -575,6 +579,7 @@ export function buildLagoMap(
     uLeafSunDir: { value: new THREE.Vector3(-24, 15, 48).normalize() },
     uLeafSunColor: { value: new THREE.Color('#ffdfae') },
     uLeafStrength: { value: 0.38 },
+    uSssMultiplier: { value: 1.0 },
   };
   const applyLeafShader = (
     mat: THREE.MeshStandardMaterial,
@@ -586,6 +591,7 @@ export function buildLagoMap(
       shader.uniforms.uLeafSunDir = leafUniforms.uLeafSunDir;
       shader.uniforms.uLeafSunColor = leafUniforms.uLeafSunColor;
       shader.uniforms.uLeafStrength = leafUniforms.uLeafStrength;
+      shader.uniforms.uSssMultiplier = leafUniforms.uSssMultiplier;
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -614,7 +620,8 @@ export function buildLagoMap(
           `#include <common>
            uniform vec3 uLeafSunDir;
            uniform vec3 uLeafSunColor;
-           uniform float uLeafStrength;`
+           uniform float uLeafStrength;
+           uniform float uSssMultiplier;`
         )
         .replace(
           '#include <opaque_fragment>',
@@ -624,7 +631,7 @@ export function buildLagoMap(
              float leafBack = pow(max(-dot(leafViewDir, leafSunView), 0.0), 3.0);
              outgoingLight +=
                diffuseColor.rgb * uLeafSunColor * leafBack *
-               uLeafStrength * ${strengthScale.toFixed(2)};
+               uLeafStrength * uSssMultiplier * ${strengthScale.toFixed(2)};
            }
            #include <opaque_fragment>`
         );
@@ -1062,62 +1069,55 @@ export function buildLagoMap(
   group.add(terrainMesh);
   disposables.push(terrainGeo, terrainTex, terrainMat);
 
-  // 5. Shimmering Emerald Alpine Lake ("Lago di Sera") with Animated GLSL Waves & Reflections
-  const waterUniforms = {
-    uTime: { value: 0 },
-    uSunDir: skyUniforms.uSunDir,
-    uSunColor: { value: new THREE.Color('#ffe09e') },
-    uDeepColor: { value: new THREE.Color('#134650') },
-    uShallowColor: { value: new THREE.Color('#276a6c') },
-    uSkyColor: { value: new THREE.Color('#9ab7c8') },
-    uFogColor: { value: new THREE.Color('#c2d0da') },
-    uFogDensity: { value: 0.00175 },
+  // 5. Shimmering Emerald Alpine Lake ("Lago di Sera") with Planar Reflections + Caustics + Waves
+  const planarWater = createPlanarReflectiveWater(
+    520,
+    620,
+    {
+      sunDir: skyUniforms.uSunDir.value,
+      sunColor: new THREE.Color('#ffe09e'),
+      deepColor: new THREE.Color('#134650'),
+      shallowColor: new THREE.Color('#276a6c'),
+      skyColor: new THREE.Color('#9ab7c8'),
+      fogColor: new THREE.Color('#c2d0da'),
+      fogDensity: 0.00175,
+    },
+    isSoftwareGl
+  );
+  const waterUniforms = planarWater.uniforms as {
+    uTime: { value: number };
+    uSunDir: { value: THREE.Vector3 };
+    uSunColor: { value: THREE.Color };
+    uDeepColor: { value: THREE.Color };
+    uShallowColor: { value: THREE.Color };
+    uSkyColor: { value: THREE.Color };
+    uFogColor: { value: THREE.Color };
+    uFogDensity: { value: number };
+    uPlanarReflectionStrength: { value: number };
+    uCausticsStrength: { value: number };
   };
-  const waterGeo = new THREE.PlaneGeometry(520, 620, 1, 1);
-  waterGeo.rotateX(-Math.PI / 2);
-  const waterMat = new THREE.ShaderMaterial({
-    uniforms: waterUniforms,
-    vertexShader: `
-      varying vec3 vWorldPos;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime, uFogDensity;
-      uniform vec3 uSunDir, uSunColor, uDeepColor, uShallowColor, uSkyColor, uFogColor;
-      varying vec3 vWorldPos;
-      void main() {
-        vec2 p = vWorldPos.xz;
-        float w1 = sin(p.x * 0.24 + uTime * 1.15) * cos(p.y * 0.21 - uTime * 0.85);
-        float w2 = sin(p.x * 0.58 - p.y * 0.44 + uTime * 1.85);
-        float w3 = cos(p.x * 0.13 + p.y * 0.33 - uTime * 0.6);
-        vec3 N = normalize(vec3((w1 + w2 * 0.45) * 0.065, 1.0, (w2 * 0.5 + w3) * 0.065));
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        float fres = pow(1.0 - max(dot(N, V), 0.0), 3.6);
-        vec3 baseCol = mix(uDeepColor, uShallowColor, clamp(0.4 + w3 * 0.25, 0.0, 1.0));
-        vec3 col = mix(baseCol, uSkyColor, clamp(0.16 + fres * 0.72, 0.0, 0.88));
-        // Sun glitter path on ripples
-        vec3 H = normalize(uSunDir + V);
-        float spec = pow(max(dot(N, H), 0.0), 96.0);
-        col += uSunColor * spec * 1.15;
-        // Exponential fog match with scene
-        float dist = length(cameraPosition - vWorldPos);
-        float fogF = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
-        col = mix(col, uFogColor, clamp(fogF, 0.0, 1.0));
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
-  const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+  const waterMesh = planarWater.mesh;
   waterMesh.position.set(LAGO_SPEC.lakeCenterX, LAGO_SPEC.waterLevelY, LAGO_SPEC.lakeCenterZ);
   group.add(waterMesh);
-  disposables.push(waterGeo, waterMat);
+  disposables.push(planarWater);
 
-  // Charming distant white sailboats floating on Lago di Sera (matches hq3.jpg!)
-  const boatHullGeo = new THREE.BoxGeometry(1.1, 0.45, 3.2);
+  // Charming distant white sailboats floating on Lago di Sera (sculpted beveled hull!)
+  const hullShape = new THREE.Shape();
+  hullShape.moveTo(0, 1.75);
+  hullShape.quadraticCurveTo(0.62, 0.75, 0.56, -1.25);
+  hullShape.quadraticCurveTo(0.45, -1.62, 0, -1.65);
+  hullShape.quadraticCurveTo(-0.45, -1.62, -0.56, -1.25);
+  hullShape.quadraticCurveTo(-0.62, 0.75, 0, 1.75);
+  const boatHullGeo = new THREE.ExtrudeGeometry(hullShape, {
+    depth: 0.36,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.05,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  boatHullGeo.rotateX(Math.PI / 2);
+  boatHullGeo.translate(0, 0.24, 0);
   const boatSailGeo = new THREE.ConeGeometry(1.4, 4.6, 3);
   const boatWhiteMat = new THREE.MeshStandardMaterial({
     color: '#f3f5f8',
@@ -2063,6 +2063,8 @@ export function buildLagoMap(
 
   updateAtmosphere();
 
+  let contactAoEnabled = true;
+  let terrainRealisticPatched = false;
   const updateSingleShadow = (
     sh: ReturnType<typeof makeContactShadow>,
     visible: boolean,
@@ -2078,7 +2080,9 @@ export function buildLagoMap(
     sh.g.position.set(x, roadY, z);
     sh.g.rotation.y = yawRad;
     sh.m.scale.set(1, 1, Math.max(0.65, scaleZ));
-    sh.sMat.opacity = Math.max(0.12, blobBaseOpacity * (1 - liftRatio * 0.7));
+    sh.sMat.opacity = contactAoEnabled
+      ? Math.max(0.12, blobBaseOpacity * (1 - liftRatio * 0.7))
+      : 0;
   };
 
   return {
@@ -2198,7 +2202,7 @@ export function buildLagoMap(
       for (let i = 0; i < wheelPatchMeshes.length; i++) {
         const wm = wheelPatchMeshes[i];
         const w = wheels[i];
-        if (!w || !w.grounded) {
+        if (!w || !w.grounded || !contactAoEnabled) {
           wm.visible = false;
           continue;
         }
@@ -2224,7 +2228,56 @@ export function buildLagoMap(
       leafUniforms.uLeafTime.value = skyElapsed;
       roadUniforms.uRainTime.value = skyElapsed;
       waterUniforms.uTime.value = skyElapsed;
+      waterUniforms.uSunDir.value.copy(skyUniforms.uSunDir.value);
     },
+    setSoftShadows: (soft: boolean) => {
+      keyLight.shadow.radius = soft ? 2.8 : 0;
+    },
+    setContactAoEnabled: (enabled: boolean) => {
+      contactAoEnabled = enabled;
+      if (!enabled) {
+        for (const wm of wheelPatchMeshes) wm.visible = false;
+      }
+    },
+    setRealisticGraphics: (config, bundle, sharedUniforms) => {
+      if (!terrainRealisticPatched) {
+        terrainRealisticPatched = true;
+        terrainMat.normalMap = bundle.normalMap;
+        terrainMat.normalScale.set(0.55, 0.55);
+        terrainMat.roughnessMap = bundle.roughnessMap;
+        patchMaterialForRealism(terrainMat, sharedUniforms, {
+          key: 'lago-terrain',
+          noiseScale: 0.08,
+          noiseAmp: 0.16,
+          cavityAmp: 0.35,
+          rimAmp: 0.14,
+          rimPower: 3.6,
+          causticsBelowY: LAGO_SPEC.waterLevelY + 0.55,
+        });
+      }
+      if (config.normalMapping) {
+        terrainMat.normalScale.set(0.55, 0.55);
+      } else {
+        terrainMat.normalScale.set(0, 0);
+      }
+      const desiredRough = config.roughnessMaps
+        ? bundle.roughnessMap
+        : bundle.neutralRoughnessMap;
+      if (terrainMat.roughnessMap !== desiredRough) {
+        terrainMat.roughnessMap = desiredRough;
+      }
+      // Subsurface scattering on Bosco Verde foliage
+      leafUniforms.uSssMultiplier.value = config.subsurfaceScattering ? 1.0 : 0.0;
+      // Planar reflection & caustics on Lago di Sera water
+      waterUniforms.uPlanarReflectionStrength.value =
+        config.planarReflection && !isSoftwareGl ? 1.0 : 0.0;
+      waterUniforms.uCausticsStrength.value = config.waterCaustics ? 1.0 : 0.0;
+    },
+    getSunDirection: () => skyUniforms.uSunDir.value,
+    getSunColor: () => keyLight.color,
+    getFogColor: () =>
+      (scene.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
+      waterUniforms.uFogColor.value,
     dispose: () => {
       scene.remove(group, keyLight, keyLight.target, hemiLight, rimLight, ...lakePointLights);
       for (const d of disposables) d.dispose();

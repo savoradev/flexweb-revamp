@@ -9,6 +9,7 @@ import {
   ATMOSPHERE_TRANSITION_SEC,
   AtmosphereBlender,
 } from './atmosphereTransition';
+import { patchMaterialForRealism } from './realisticGraphics';
 
 /**
  * Endless Divided Interstate Highway Environment ("Pacific Coast Expressway")
@@ -818,6 +819,9 @@ export function buildHighwayMap(
   let currentThemeId: StudioTheme['id'] = 'daylight';
   let currentWeather: WeatherId = 'clear';
   let shadowsAllowed = true;
+  let contactAoEnabled = true;
+  let highwayRealisticPatched = false;
+  const keyLightDir = keyLightOffset.clone().normalize();
   let streetLampIntensity = 0;
   let lastCarX: number = HIGHWAY_SPEC.spawnX;
   let lastCarZ: number = HIGHWAY_SPEC.spawnZ;
@@ -1090,7 +1094,7 @@ export function buildHighwayMap(
       primaryShadow.g.position.set(x, 0, z);
       primaryShadow.g.rotation.y = yawRad;
       primaryShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      primaryShadow.sMat.opacity = Math.max(0.24, 0.72 * (1 - liftRatio * 0.5));
+      primaryShadow.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
 
       // Seamlessly recycle all 7 modular highway chunks ahead of the player forever!
       for (let i = 0; i < chunks.length; i++) {
@@ -1124,7 +1128,7 @@ export function buildHighwayMap(
       secondShadow.g.position.set(x, 0, z);
       secondShadow.g.rotation.y = yawRad;
       secondShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      secondShadow.sMat.opacity = Math.max(0.24, 0.72 * (1 - liftRatio * 0.5));
+      secondShadow.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
     },
     updateExtraVehicleShadow(
       slotIdx: number,
@@ -1142,9 +1146,67 @@ export function buildHighwayMap(
       slot.g.position.set(x, 0, z);
       slot.g.rotation.y = yawRad;
       slot.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      slot.sMat.opacity = Math.max(0.24, 0.72 * (1 - liftRatio * 0.5));
+      slot.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
     },
     updateMdbTrolley(_mdb: MdbTrolleyState | null) {},
+    setSoftShadows(soft: boolean) {
+      keyLight.shadow.radius = soft ? 2.6 : 0;
+    },
+    setContactAoEnabled(enabled: boolean) {
+      contactAoEnabled = enabled;
+      primaryShadow.m.visible = enabled;
+    },
+    setRealisticGraphics(config, bundle, sharedUniforms) {
+      if (!highwayRealisticPatched) {
+        highwayRealisticPatched = true;
+        embankmentMat.normalMap = bundle.normalMap;
+        embankmentMat.normalScale.set(0.45, 0.45);
+        embankmentMat.roughnessMap = bundle.roughnessMap;
+        patchMaterialForRealism(roadMat, sharedUniforms, {
+          key: 'highway-road',
+          noiseScale: 0.12,
+          noiseAmp: 0.08,
+          cavityAmp: 0.22,
+          rimAmp: 0.06,
+          rimPower: 4.0,
+        });
+        patchMaterialForRealism(concreteMat, sharedUniforms, {
+          key: 'highway-concrete',
+          noiseScale: 0.25,
+          noiseAmp: 0.10,
+          cavityAmp: 0.28,
+          rimAmp: 0.10,
+          rimPower: 3.8,
+        });
+        patchMaterialForRealism(embankmentMat, sharedUniforms, {
+          key: 'highway-grass',
+          noiseScale: 0.09,
+          noiseAmp: 0.14,
+          cavityAmp: 0.30,
+          rimAmp: 0.10,
+          rimPower: 3.6,
+        });
+      }
+      roadMat.bumpScale = config.normalMapping ? 0.02 : 0;
+      concreteMat.bumpScale = config.normalMapping ? 0.016 : 0;
+      embankmentMat.normalScale.set(
+        config.normalMapping ? 0.45 : 0,
+        config.normalMapping ? 0.45 : 0
+      );
+      const desiredRoadRough = config.roughnessMaps ? roadRgh : bundle.neutralRoughnessMap;
+      if (roadMat.roughnessMap !== desiredRoadRough) roadMat.roughnessMap = desiredRoadRough;
+      const desiredGrassRough = config.roughnessMaps
+        ? bundle.roughnessMap
+        : bundle.neutralRoughnessMap;
+      if (embankmentMat.roughnessMap !== desiredGrassRough) {
+        embankmentMat.roughnessMap = desiredGrassRough;
+      }
+    },
+    getSunDirection: () => keyLightDir,
+    getSunColor: () => keyLight.color,
+    getFogColor: () =>
+      (scene.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
+      keyLight.color,
     dispose() {
       scene.remove(group);
       scene.remove(keyLight);

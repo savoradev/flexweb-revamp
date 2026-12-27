@@ -16,6 +16,13 @@ import {
   ZoneId,
 } from './scene/carConfig';
 import { BMWSceneController, SpawnedVehicleInfo } from './scene/BMWSceneController';
+import {
+  DEFAULT_REALISTIC_GRAPHICS,
+  type RealisticEffectId,
+  type RealisticGraphicsConfig,
+  getPresetRealisticGraphics,
+  normalizeRealisticGraphics,
+} from './scene/realisticGraphics';
 import { AirportCameraMode, AirportSceneController } from './scene/AirportSceneController';
 import { A320_SPEC, FlapSetting, FlightControls, FlightTelemetry } from './scene/flightPhysics';
 import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
@@ -157,6 +164,7 @@ interface SavedPrefs {
   audioMuted?: boolean;
   graphicsQuality?: GraphicsQualityId;
   resolutionScale?: ResolutionScaleId;
+  realisticGraphics?: Partial<RealisticGraphicsConfig>;
   activeMap?: ActiveMapId;
   weather?: WeatherId;
   trafficEnabled?: boolean;
@@ -226,6 +234,9 @@ export default function App() {
   const [resolutionScale, setResolutionScale] = useState<ResolutionScaleId>(
     saved.resolutionScale ?? 'auto'
   );
+  const [realisticGraphics, setRealisticGraphics] = useState<RealisticGraphicsConfig>(() =>
+    normalizeRealisticGraphics(saved.realisticGraphics)
+  );
   const [webglError, setWebglError] = useState<string | null>(null);
   const [modelLoading, setModelLoading] = useState<boolean>(true);
 
@@ -260,6 +271,7 @@ export default function App() {
     audioMuted,
     graphicsQuality,
     resolutionScale,
+    realisticGraphics,
     weather,
     trafficEnabled,
   });
@@ -271,6 +283,7 @@ export default function App() {
     audioMuted,
     graphicsQuality,
     resolutionScale,
+    realisticGraphics,
     weather,
     trafficEnabled,
   };
@@ -297,6 +310,7 @@ export default function App() {
         audioMuted,
         graphicsQuality,
         resolutionScale,
+        realisticGraphics,
         activeMap,
         weather,
         trafficEnabled,
@@ -321,6 +335,7 @@ export default function App() {
     audioMuted,
     graphicsQuality,
     resolutionScale,
+    realisticGraphics,
     activeMap,
     weather,
     trafficEnabled,
@@ -419,6 +434,7 @@ export default function App() {
       if (cfg.resolutionScale && cfg.resolutionScale !== 'auto') {
         controller.setResolutionScale(cfg.resolutionScale);
       }
+      controller.setRealisticGraphics(cfg.realisticGraphics);
       if (cfg.weather && cfg.weather !== 'clear') {
         controller.setWeather(cfg.weather);
       }
@@ -650,6 +666,23 @@ export default function App() {
   const handleChangeResolutionScale = useCallback((scale: ResolutionScaleId) => {
     setResolutionScale(scale);
     controllerRef.current?.setResolutionScale(scale);
+  }, []);
+
+  const handleToggleRealisticEffect = useCallback((id: RealisticEffectId) => {
+    setRealisticGraphics((prev) => {
+      const nextVal = !prev[id];
+      controllerRef.current?.setRealisticEffect(id, nextVal);
+      return { ...prev, [id]: nextVal };
+    });
+  }, []);
+
+  const handleApplyRealisticPreset = useCallback((mode: 'all' | 'perf') => {
+    const nextCfg =
+      mode === 'all'
+        ? { ...DEFAULT_REALISTIC_GRAPHICS }
+        : getPresetRealisticGraphics('low', false);
+    setRealisticGraphics(nextCfg);
+    controllerRef.current?.setRealisticGraphics(nextCfg);
   }, []);
 
   useEffect(() => {
@@ -1068,6 +1101,7 @@ export default function App() {
           isFullscreen={isFullscreen}
           graphicsQuality={graphicsQuality}
           resolutionScale={resolutionScale}
+          realisticGraphics={realisticGraphics}
           modelLoading={modelLoading}
           crashSpeedKmh={crashSpeedKmh}
           impactType={impactType}
@@ -1093,6 +1127,8 @@ export default function App() {
           onToggleFullscreen={handleToggleFullscreen}
           onChangeGraphicsQuality={handleChangeGraphicsQuality}
           onChangeResolutionScale={handleChangeResolutionScale}
+          onToggleRealisticEffect={handleToggleRealisticEffect}
+          onApplyRealisticPreset={handleApplyRealisticPreset}
           onChangeCarModel={handleCarModel}
           onSpawnVehicle={handleSpawnVehicle}
           onSelectVehicle={handleSelectVehicle}
