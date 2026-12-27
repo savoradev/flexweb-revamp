@@ -11,6 +11,12 @@ import {
   type RoadPlanarReflectionUniforms,
 } from './roadPlanarReflection';
 import {
+  type SignLightSource,
+  createNightWindowTextures,
+  createSignLightPool,
+  updateSignLightPool,
+} from './nightSignLights';
+import {
   BMW_DIMS,
   CRASH_EXTENSION_SPEC,
   CRASH_EXTENSION_TYPES,
@@ -1667,13 +1673,20 @@ export function buildAutomotiveStudio(
   const signBoardGeo = new THREE.BoxGeometry(1.35, 0.68, 0.07);
   disposables.push(postMat, basePlateGeo, signPostGeo, signBoardGeo);
 
+  const gridSignMats: THREE.MeshStandardMaterial[] = [];
+  const gridSignLightSources: SignLightSource[] = [];
+
   for (const distM of [25, 50, 75, 100]) {
     const signTex = createDistanceBoardTexture(`${distM}m`, maxAnisotropy);
     const signFaceMat = new THREE.MeshStandardMaterial({
       map: signTex,
-      roughness: 0.45,
+      emissiveMap: signTex,
+      emissive: new THREE.Color('#ffecd1'),
+      emissiveIntensity: 0.08,
+      roughness: 0.42,
       metalness: 0.08,
     });
+    gridSignMats.push(signFaceMat);
     disposables.push(signTex, signFaceMat);
 
     const zPos =
@@ -1706,8 +1719,60 @@ export function buildAutomotiveStudio(
       pylon.add(board);
 
       group.add(pylon);
+      gridSignLightSources.push({
+        x: side * (pylonX - 0.55),
+        y: 1.55,
+        z: zPos - 0.55,
+        color: '#ffb266',
+        range: distM === 100 ? 22 : 17,
+        weight: distM === 100 ? 1.25 : 1.0,
+      });
     }
   }
+
+  // Observation / Control Tower Booth beside the 100m wall (outside all crash lanes)
+  // with selectively lit HDR windows that bloom warmly and reflect in the wet road.
+  const boothWinTex = createNightWindowTextures(6, 3, 2026, maxAnisotropy);
+  const boothBodyMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#181f2b'),
+    roughness: 0.72,
+    metalness: 0.35,
+  });
+  const boothWinMat = new THREE.MeshStandardMaterial({
+    map: boothWinTex.map,
+    emissiveMap: boothWinTex.emissiveMap,
+    emissive: new THREE.Color('#fff2dc'),
+    emissiveIntensity: 0.04,
+    roughness: 0.16,
+    metalness: 0.25,
+  });
+  const boothGeo = new THREE.BoxGeometry(8.5, 9.2, 6.2);
+  const boothRoofGeo = new THREE.BoxGeometry(9.2, 0.45, 6.8);
+  const boothGroup = new THREE.Group();
+  boothGroup.position.set(17.8, 0, GRID_MAP_SPEC.wallFrontZ + 1.8);
+  const boothMesh = new THREE.Mesh(boothGeo, [
+    boothWinMat,
+    boothWinMat,
+    boothBodyMat,
+    boothBodyMat,
+    boothWinMat,
+    boothWinMat,
+  ]);
+  boothMesh.position.y = 4.6;
+  boothMesh.castShadow = !isSoftwareGl;
+  boothMesh.receiveShadow = !isSoftwareGl;
+  const boothRoof = new THREE.Mesh(boothRoofGeo, boothBodyMat);
+  boothRoof.position.y = 9.42;
+  boothGroup.add(boothMesh, boothRoof);
+  group.add(boothGroup);
+  disposables.push(
+    boothWinTex.map,
+    boothWinTex.emissiveMap,
+    boothBodyMat,
+    boothWinMat,
+    boothGeo,
+    boothRoofGeo
+  );
 
   // 3. Composite Architectural 100 m Impact & Calibration Wall + Euro NCAP/IIHS Specialized Barriers!
   const impactWall = buildImpactWallAt100m(textures, disposables);
@@ -3104,22 +3169,40 @@ export function buildAutomotiveStudio(
     scene.add(pl);
     lampPointLights.push(pl);
   }
+  // 8 real PointLights recycled onto the nearest 8 signs so signs light nearby road & walls!
+  const signPointLights = createSignLightPool(scene, 8, 22, 1.8);
+  let lastSignCarX = 0;
+  let lastSignCarZ = 0;
   disposables.push(
     lampPoleMat, lampHeadMat, lampHaloMat, lampPoolMat, lampGlowTex,
     lampPoleGeo, lampHeadGeo, lampHaloGeo, lampPoolGeo
   );
   // Animated lamp level 0..1 (registered with the blender below); every
-  // lamp material/light derives from it in one place.
+  // lamp/sign/window material & light derives from it in one place.
   let lampLevel = 0;
   const syncLampMaterials = () => {
-    lampHeadMat.emissiveIntensity = 0.02 + lampLevel * 3.4;
+    lampHeadMat.emissiveIntensity = 0.02 + lampLevel * 4.2;
     lampHaloMat.opacity = lampLevel * 0.16;
-    lampPoolMat.opacity = lampLevel * 0.32;
+    lampPoolMat.opacity = lampLevel * 0.34;
+    // Keep lettering crisp & readable: emissiveIntensity ~1.24 makes only bright
+    // text/borders softly exceed bloom threshold 1.02 while dark plate stays near 0.
+    const signEmissive = 0.08 + lampLevel * 1.16;
+    for (let i = 0; i < gridSignMats.length; i++) {
+      gridSignMats[i].emissiveIntensity = signEmissive;
+    }
+    boothWinMat.emissiveIntensity = 0.04 + lampLevel * 2.1;
     const glowVisible = lampLevel > 0.01;
     lampHaloInst.visible = glowVisible;
     lampPoolInst.visible = glowVisible;
-    const pointIntensity = isSoftwareGl ? 0 : lampLevel * 42;
+    const pointIntensity = isSoftwareGl ? 0 : lampLevel * 46;
     for (const pl of lampPointLights) pl.intensity = pointIntensity;
+    updateSignLightPool(
+      signPointLights,
+      gridSignLightSources,
+      lastSignCarX,
+      lastSignCarZ,
+      isSoftwareGl ? 0 : lampLevel * 18
+    );
   };
   syncLampMaterials();
 
@@ -3593,6 +3676,15 @@ export function buildAutomotiveStudio(
         }
         lampPointLights[0].position.set(lampPositions[b0].x, 5.6, lampPositions[b0].z);
         lampPointLights[1].position.set(lampPositions[b1].x, 5.6, lampPositions[b1].z);
+        lastSignCarX = x;
+        lastSignCarZ = z;
+        updateSignLightPool(
+          signPointLights,
+          gridSignLightSources,
+          x,
+          z,
+          isSoftwareGl ? 0 : lampLevel * 18
+        );
       }
     },
     updateCarWheelShadows(wheels, scaleX = 1.0, scaleZ = 1.0) {
@@ -3710,6 +3802,7 @@ export function buildAutomotiveStudio(
     },
     dispose() {
       for (const pl of lampPointLights) scene.remove(pl);
+      for (const pl of signPointLights) scene.remove(pl);
       for (const d of disposables) {
         d.dispose();
       }

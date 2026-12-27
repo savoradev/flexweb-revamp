@@ -152,7 +152,7 @@ const INITIAL_TELEMETRY: CrashTelemetry = {
   doorJammedR: false,
 };
 
-const PREFS_STORAGE_KEY = 'flexweb-crash-prefs-v1';
+const PREFS_STORAGE_KEY = 'flexweb-crash-prefs-v2';
 
 interface SavedPrefs {
   state?: Partial<ShowroomState>;

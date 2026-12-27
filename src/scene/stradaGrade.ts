@@ -71,9 +71,9 @@ export class StradaGradePipeline {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.22, // strength: crisp HDR emissive glow (headlights/taillights/sun)
-      0.38, // radius: tight, no wash over bright maps
-      1.35 // threshold (linear HDR, before ACES): above white diffuse
+      0.18, // strength: restrained HDR halo so sign lettering stays crisp & readable
+      0.45, // radius: multi-mip spread for lamps, tail lights & windows
+      1.02 // threshold (linear HDR, HalfFloatType target): only pixels brighter than 1.0
     );
     this.composer.addPass(this.bloomPass);
 

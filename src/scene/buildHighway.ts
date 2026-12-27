@@ -14,6 +14,12 @@ import {
   ROAD_PLANAR_REFL_DECLARATIONS,
   type RoadPlanarReflectionUniforms,
 } from './roadPlanarReflection';
+import {
+  type SignLightSource,
+  createNightWindowTextures,
+  createSignLightPool,
+  updateSignLightPool,
+} from './nightSignLights';
 
 /**
  * Endless Divided Interstate Highway Environment ("Pacific Coast Expressway")
@@ -455,7 +461,7 @@ export function buildHighwayMap(
     const mat = new THREE.MeshStandardMaterial({
       map: tex,
       emissiveMap: tex,
-      emissive: '#ffffff',
+      emissive: '#e8fff2',
       emissiveIntensity: 0.08,
       roughness: 0.36,
       metalness: 0.08,
@@ -463,6 +469,30 @@ export function buildHighwayMap(
     disposables.push(tex, mat);
     return mat;
   });
+
+  // Distant highway skyline buildings with selectively lit HDR windows (reflected in wet asphalt)
+  const skylineWinTex = createNightWindowTextures(4, 10, 4242, aniso);
+  const skylineRoofMat = new THREE.MeshStandardMaterial({
+    color: '#141a24',
+    roughness: 0.85,
+    metalness: 0.15,
+  });
+  const skylineWinMat = new THREE.MeshStandardMaterial({
+    map: skylineWinTex.map,
+    emissiveMap: skylineWinTex.emissiveMap,
+    emissive: '#fff0d4',
+    emissiveIntensity: 0.0,
+    roughness: 0.25,
+    metalness: 0.20,
+  });
+  const skylineGeo = new THREE.BoxGeometry(1, 1, 1);
+  disposables.push(
+    skylineWinTex.map,
+    skylineWinTex.emissiveMap,
+    skylineRoofMat,
+    skylineWinMat,
+    skylineGeo
+  );
 
   // Shared chunk geometries (built ONCE, shared across all 7 recycled chunks!)
   const roadGeo = new THREE.PlaneGeometry(roadWidth, chunkLen);
@@ -711,6 +741,31 @@ export function buildHighwayMap(
       chunk.add(legL, legR, beam, signPanel);
     }
 
+    // Distant night-lit skyline buildings (selectively glowing HDR windows reflected in wet road)
+    for (let b = 0; b < 4; b++) {
+      const rightSide = b % 2 === 0;
+      const hHash = Math.sin((c * 53 + b * 29) * 12.9898) * 43758.5453;
+      const frac = hHash - Math.floor(hHash);
+      const bw = 12 + frac * 10;
+      const bh = 18 + ((b * 7 + c * 5) % 4) * 9 + frac * 12;
+      const bd = 14 + frac * 8;
+      const bx = rightSide
+        ? HIGHWAY_SPEC.rightGuardrailX - (48 + frac * 28)
+        : HIGHWAY_SPEC.leftGuardrailX + (48 + frac * 28);
+      const bz = -chunkLen * 0.4 + b * (chunkLen * 0.28);
+      const bMesh = new THREE.Mesh(skylineGeo, [
+        skylineWinMat,
+        skylineWinMat,
+        skylineRoofMat,
+        skylineRoofMat,
+        skylineWinMat,
+        skylineWinMat,
+      ]);
+      bMesh.scale.set(bw, bh, bd);
+      bMesh.position.set(bx, bh * 0.5 - 1.5, bz);
+      chunk.add(bMesh);
+    }
+
     // Scenic Roadside Pine Groves (Instanced per chunk: 28 trees with closer shoulder band for vivid parallax)
     const treeCount = 28;
     const trunkInst = new THREE.InstancedMesh(treeTrunkGeo, trunkMat, treeCount);
@@ -840,7 +895,11 @@ export function buildHighwayMap(
   let contactAoEnabled = true;
   let highwayRealisticPatched = false;
   const keyLightDir = keyLightOffset.clone().normalize();
+  // 8 real PointLights recycled onto the nearest 8 overhead gantry signs each frame
+  // so illuminated highway signs light the wet road and barriers near them.
+  const signPointLights = createSignLightPool(scene, 8, 28, 1.65);
   let streetLampIntensity = 0;
+  let signLightIntensity = 0;
   let lastCarX: number = HIGHWAY_SPEC.spawnX;
   let lastCarZ: number = HIGHWAY_SPEC.spawnZ;
   let lastSnapX = Number.NaN;
@@ -854,6 +913,23 @@ export function buildHighwayMap(
       pl.position.set(-3.2, 9.6, baseZ + (k - 1) * 40);
       pl.intensity = streetLampIntensity;
     }
+    const signSources: SignLightSource[] = [];
+    for (let c = 0; c < chunks.length; c++) {
+      if (c % 2 !== 0) continue;
+      const gz = chunks[c].position.z + 56 - 1.4;
+      // Split each wide overhead gantry sign into left & right real light emitters
+      signSources.push(
+        { x: -13.0, y: 6.2, z: gz, color: '#c4ffe2', range: 26, weight: 1.0 },
+        { x: -5.8, y: 6.2, z: gz, color: '#c4ffe2', range: 26, weight: 1.0 }
+      );
+    }
+    updateSignLightPool(
+      signPointLights,
+      signSources,
+      lastCarX,
+      carZ,
+      isSoftwareGl ? 0 : signLightIntensity
+    );
   };
 
   // Animated transitions: persistent background/fog + every value
@@ -894,7 +970,9 @@ export function buildHighwayMap(
   for (const sm of signMats) {
     regNum(() => sm.emissiveIntensity, (v) => { sm.emissiveIntensity = v; });
   }
+  regNum(() => skylineWinMat.emissiveIntensity, (v) => { skylineWinMat.emissiveIntensity = v; });
   regNum(() => streetLampIntensity, (v) => { streetLampIntensity = v; });
+  regNum(() => signLightIntensity, (v) => { signLightIntensity = v; });
   regNum(() => puddleUniforms.uRainAmount.value, (v) => { puddleUniforms.uRainAmount.value = v; });
   regNum(() => puddleUniforms.uIsNight.value, (v) => { puddleUniforms.uIsNight.value = v; });
   regNum(() => roadMat.envMapIntensity, (v) => { roadMat.envMapIntensity = v; });
@@ -975,14 +1053,17 @@ export function buildHighwayMap(
       skyUniforms.uStarStrength.value = isRain || isSnow ? 0.0 : 0.85;
     }
 
-    lampGlowMat.emissiveIntensity = isNight ? 4.8 : isSunset ? 2.0 : isSnow ? 1.6 : isRain ? 0.9 : 0.18;
+    lampGlowMat.emissiveIntensity = isNight ? 5.4 : isSunset ? 2.4 : isSnow ? 1.6 : isRain ? 1.0 : 0.18;
     lightPoolMat.opacity = isNight ? (isRain || isSnow ? 0.56 : 0.46) : isSunset ? 0.24 : isSnow ? 0.20 : 0.0;
-    reflectorAmberMat.emissiveIntensity = isNight ? 1.8 : isSunset ? 1.0 : 0.45;
+    reflectorAmberMat.emissiveIntensity = isNight ? 2.4 : isSunset ? 1.2 : 0.45;
     for (const sm of signMats) {
-      sm.emissiveIntensity = isNight ? 0.24 : isSunset ? 0.14 : 0.03;
+      // Just above 1.0: crisp white lettering blooms gently while dark green stays dark & readable
+      sm.emissiveIntensity = isNight ? 1.22 : isSunset ? 0.42 : 0.06;
     }
+    skylineWinMat.emissiveIntensity = isNight ? 2.1 : isSunset ? 0.95 : 0.0;
 
-    streetLampIntensity = isNight ? 72 : isSunset ? 24 : isSnow ? 14 : isRain ? 8 : 0;
+    streetLampIntensity = isNight ? 76 : isSunset ? 26 : isSnow ? 14 : isRain ? 8 : 0;
+    signLightIntensity = isNight ? 26 : isSunset ? 10 : 0;
     updateNearestHighwayLamps(lastCarZ);
 
     puddleUniforms.uRainAmount.value = isRain ? 1.0 : 0.0;
@@ -1240,6 +1321,9 @@ export function buildHighwayMap(
       scene.remove(hemiLight);
       scene.remove(rimLight);
       for (const pl of streetPointLights) {
+        scene.remove(pl);
+      }
+      for (const pl of signPointLights) {
         scene.remove(pl);
       }
       for (const d of disposables) d.dispose();

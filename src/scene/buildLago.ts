@@ -19,6 +19,12 @@ import {
   patchMaterialForRealism,
 } from './realisticGraphics';
 import { ROAD_PLANAR_REFL_DECLARATIONS } from './roadPlanarReflection';
+import {
+  type SignLightSource,
+  createNightWindowTextures,
+  createSignLightPool,
+  updateSignLightPool,
+} from './nightSignLights';
 
 /**
  * Photorealistic "Lago di Sera — Bosco Verde" Alpine Lakefront & Forest Corniche
@@ -1019,6 +1025,25 @@ export function buildLagoMap(
   }
 
   const totalChevrons = leftCurveSigns.length + rightCurveSigns.length;
+  const curveSignLightSources: SignLightSource[] = [];
+  for (const sg of leftCurveSigns) {
+    curveSignLightSources.push({
+      x: sg.x,
+      y: sg.y + 1.55,
+      z: sg.z,
+      color: '#ffd066',
+      range: 18,
+    });
+  }
+  for (const sg of rightCurveSigns) {
+    curveSignLightSources.push({
+      x: sg.x,
+      y: sg.y + 1.55,
+      z: sg.z,
+      color: '#ffd066',
+      range: 18,
+    });
+  }
   if (totalChevrons > 0) {
     const chevPostInst = new THREE.InstancedMesh(chevPostGeo, postMat, totalChevrons);
     let cpIdx = 0;
@@ -1261,7 +1286,58 @@ export function buildLagoMap(
 
     group.add(gg);
   }
+
+  // Distant lakeside alpine villas with selectively glowing warm windows reflected in water at night
+  const villaWinTex = createNightWindowTextures(3, 2, 777, aniso);
+  const villaWinMat = new THREE.MeshStandardMaterial({
+    map: villaWinTex.map,
+    emissiveMap: villaWinTex.emissiveMap,
+    emissive: '#ffcf7d',
+    emissiveIntensity: 0.0,
+    roughness: 0.28,
+    metalness: 0.15,
+  });
+  const villaWallMat = new THREE.MeshStandardMaterial({
+    color: '#22262e',
+    roughness: 0.88,
+  });
+  const villaBodyGeo = new THREE.BoxGeometry(10, 7.2, 8);
+  const villaRoofGeo = new THREE.ConeGeometry(8.2, 3.6, 4);
+  const villaCoords = [
+    { x: 245, z: 240, yaw: -0.7 },
+    { x: 268, z: 185, yaw: -1.1 },
+    { x: 258, z: 120, yaw: -1.4 },
+    { x: 225, z: 300, yaw: -0.4 },
+    { x: 180, z: 335, yaw: 0.2 },
+    { x: 280, z: 55, yaw: -1.6 },
+  ];
+  for (const vc of villaCoords) {
+    const vy = Math.max(LAGO_SPEC.waterLevelY + 2.0, sampleLagoTerrainHeight(vc.x, vc.z));
+    const vg = new THREE.Group();
+    vg.position.set(vc.x, vy, vc.z);
+    vg.rotation.y = vc.yaw;
+    const vb = new THREE.Mesh(villaBodyGeo, [
+      villaWinMat,
+      villaWinMat,
+      villaWallMat,
+      villaWallMat,
+      villaWinMat,
+      villaWinMat,
+    ]);
+    vb.position.y = 3.6;
+    const vr = new THREE.Mesh(villaRoofGeo, gazeboRoofMat);
+    vr.position.y = 8.9;
+    vr.rotation.y = Math.PI / 4;
+    vg.add(vb, vr);
+    group.add(vg);
+  }
   disposables.push(
+    villaWinTex.map,
+    villaWinTex.emissiveMap,
+    villaWinMat,
+    villaWallMat,
+    villaBodyGeo,
+    villaRoofGeo,
     ironMat,
     warmLanternMat,
     gazeboRoofMat,
@@ -1779,6 +1855,8 @@ export function buildLagoMap(
     scene.add(pl);
     lakePointLights.push(pl);
   }
+  // 8 real PointLights recycled onto the nearest 8 curve chevron signs each frame
+  const signPointLights = createSignLightPool(scene, 8, 18, 1.8);
 
   let blobBaseOpacity = 0.45;
   let currentNight = false;
@@ -1853,6 +1931,11 @@ export function buildLagoMap(
   regNum(() => hemiLight.intensity, (v) => { hemiLight.intensity = v; });
   regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
   regNum(() => warmLanternMat.emissiveIntensity, (v) => { warmLanternMat.emissiveIntensity = v; });
+  regNum(() => chevLeftMat.emissiveIntensity, (v) => { chevLeftMat.emissiveIntensity = v; });
+  regNum(() => chevRightMat.emissiveIntensity, (v) => { chevRightMat.emissiveIntensity = v; });
+  regNum(() => villaWinMat.emissiveIntensity, (v) => { villaWinMat.emissiveIntensity = v; });
+  regNum(() => reflRedMat.emissiveIntensity, (v) => { reflRedMat.emissiveIntensity = v; });
+  regNum(() => reflWhiteMat.emissiveIntensity, (v) => { reflWhiteMat.emissiveIntensity = v; });
   regNum(() => leafUniforms.uLeafStrength.value, (v) => { leafUniforms.uLeafStrength.value = v; });
   regNum(() => wheelPatchMat.opacity, (v) => { wheelPatchMat.opacity = v; });
   regNum(() => godRayMat.opacity, (v) => { godRayMat.opacity = v; });
@@ -1930,7 +2013,12 @@ export function buildLagoMap(
       rimLight.color.set('#7d94bd');
       rimLight.intensity = 0.16;
 
-      warmLanternMat.emissiveIntensity = 3.2;
+      warmLanternMat.emissiveIntensity = 4.2;
+      chevLeftMat.emissiveIntensity = 1.28;
+      chevRightMat.emissiveIntensity = 1.28;
+      villaWinMat.emissiveIntensity = 2.3;
+      reflRedMat.emissiveIntensity = 2.4;
+      reflWhiteMat.emissiveIntensity = 2.0;
       leafUniforms.uLeafStrength.value = 0.0;
       wheelPatchMat.opacity = 0.50;
       godRayMat.opacity = 0;
@@ -2065,6 +2153,11 @@ export function buildLagoMap(
       rimLight.intensity = 0.24;
 
       warmLanternMat.emissiveIntensity = 2.6; // amber lanterns already on at dusk
+      chevLeftMat.emissiveIntensity = 0.16;
+      chevRightMat.emissiveIntensity = 0.16;
+      villaWinMat.emissiveIntensity = 0.0;
+      reflRedMat.emissiveIntensity = 0.9;
+      reflWhiteMat.emissiveIntensity = 0.65;
       leafUniforms.uLeafStrength.value = 0.16;
       wheelPatchMat.opacity = 0.72;
       godRayMat.opacity = 0.04;
@@ -2210,6 +2303,13 @@ export function buildLagoMap(
         lakePointLights[0].position.set(lm1.x, lm1.y + 4.4, lm1.z);
         lakePointLights[1].position.set(lm2.x, lm2.y + 4.4, lm2.z);
       }
+      updateSignLightPool(
+        signPointLights,
+        curveSignLightSources,
+        centerX,
+        centerZ,
+        currentNight && !isSoftwareGl ? 16 : 0
+      );
     },
     updateCarWheelShadows: (wheels, scaleX = 1.0, scaleZ = 1.0) => {
       for (let i = 0; i < wheelPatchMeshes.length; i++) {
@@ -2300,7 +2400,15 @@ export function buildLagoMap(
       roadUniforms.uRoadReflTexel = uniforms.uRoadReflTexel;
     },
     dispose: () => {
-      scene.remove(group, keyLight, keyLight.target, hemiLight, rimLight, ...lakePointLights);
+      scene.remove(
+        group,
+        keyLight,
+        keyLight.target,
+        hemiLight,
+        rimLight,
+        ...lakePointLights,
+        ...signPointLights
+      );
       for (const d of disposables) d.dispose();
     },
   };
