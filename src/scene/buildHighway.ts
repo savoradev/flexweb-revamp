@@ -1160,38 +1160,38 @@ export function buildHighwayMap(
       if (!highwayRealisticPatched) {
         highwayRealisticPatched = true;
         embankmentMat.normalMap = bundle.normalMap;
-        embankmentMat.normalScale.set(0.45, 0.45);
+        embankmentMat.normalScale.set(0.75, 0.75);
         embankmentMat.roughnessMap = bundle.roughnessMap;
         patchMaterialForRealism(roadMat, sharedUniforms, {
           key: 'highway-road',
-          noiseScale: 0.12,
-          noiseAmp: 0.08,
-          cavityAmp: 0.22,
-          rimAmp: 0.06,
-          rimPower: 4.0,
+          noiseScale: 0.10,
+          noiseAmp: 0.16,
+          cavityAmp: 0.42,
+          rimAmp: 0.14,
+          rimPower: 3.4,
         });
         patchMaterialForRealism(concreteMat, sharedUniforms, {
           key: 'highway-concrete',
-          noiseScale: 0.25,
-          noiseAmp: 0.10,
-          cavityAmp: 0.28,
-          rimAmp: 0.10,
-          rimPower: 3.8,
+          noiseScale: 0.22,
+          noiseAmp: 0.18,
+          cavityAmp: 0.46,
+          rimAmp: 0.18,
+          rimPower: 3.4,
         });
         patchMaterialForRealism(embankmentMat, sharedUniforms, {
           key: 'highway-grass',
-          noiseScale: 0.09,
-          noiseAmp: 0.14,
-          cavityAmp: 0.30,
-          rimAmp: 0.10,
-          rimPower: 3.6,
+          noiseScale: 0.08,
+          noiseAmp: 0.22,
+          cavityAmp: 0.48,
+          rimAmp: 0.18,
+          rimPower: 3.2,
         });
       }
-      roadMat.bumpScale = config.normalMapping ? 0.02 : 0;
-      concreteMat.bumpScale = config.normalMapping ? 0.016 : 0;
+      roadMat.bumpScale = config.normalMapping ? 0.026 : 0;
+      concreteMat.bumpScale = config.normalMapping ? 0.022 : 0;
       embankmentMat.normalScale.set(
-        config.normalMapping ? 0.45 : 0,
-        config.normalMapping ? 0.45 : 0
+        config.normalMapping ? 0.75 : 0,
+        config.normalMapping ? 0.75 : 0
       );
       const desiredRoadRough = config.roughnessMaps ? roadRgh : bundle.neutralRoughnessMap;
       if (roadMat.roughnessMap !== desiredRoadRough) roadMat.roughnessMap = desiredRoadRough;

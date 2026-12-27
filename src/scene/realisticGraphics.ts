@@ -166,9 +166,11 @@ export const DEFAULT_REALISTIC_GRAPHICS: RealisticGraphicsConfig = {
   ambientOcclusion: true,
   fresnelRimLight: true,
   subsurfaceScattering: true,
-  planarReflection: true,
+  // Heaviest double-render / full-screen passes stay OFF by default to keep 60+ FPS.
+  // Users on strong GPUs can toggle them ON individually in Settings.
+  planarReflection: false,
   waterCaustics: true,
-  volumetricFogSunShafts: true,
+  volumetricFogSunShafts: false,
   emissiveBloom: true,
   acesToneMapping: true,
 };
@@ -192,7 +194,10 @@ export function getPresetRealisticGraphics(
   isSoftwareGl = false
 ): RealisticGraphicsConfig {
   const cfg: RealisticGraphicsConfig = { ...DEFAULT_REALISTIC_GRAPHICS };
-  if (quality === 'low') {
+  if (quality === 'ultra') {
+    cfg.planarReflection = true;
+    cfg.volumetricFogSunShafts = true;
+  } else if (quality === 'low') {
     for (let i = 0; i < 6; i++) {
       cfg[PERFORMANCE_DISABLE_ORDER[i]] = false;
     }
@@ -619,7 +624,7 @@ export function patchMaterialForRealism(
             float c1 = realCausticWeb( vRealWorldPos.xz * 0.85, uRealTime );
             float c2 = realCausticWeb( vRealWorldPos.xz * 1.25 + vec2( 3.1, -1.7 ), -uRealTime * 0.8 );
             float realCaustic = ( c1 * 0.6 + c2 * 0.4 ) * realDepthFade * realUp;
-            outgoingLight += vec3( 0.55, 0.88, 0.92 ) * realCaustic * 0.52 * uRealCausticsStrength;
+            outgoingLight += vec3( 0.55, 0.88, 0.92 ) * realCaustic * 0.85 * uRealCausticsStrength;
           }`
         : '';
 
@@ -768,15 +773,15 @@ export const VolumetricSunShaftsShader = {
       float hazeDrift = 0.88 + 0.12 * sin( vUv.x * 5.0 + uTime * 0.18 );
       col += uFogColor * ( hazeBand * hazeDrift * uHazeStrength );
 
-      // 12-tap radially-marched screen-space god rays toward projected sun
-      if ( uSunVisibility > 0.005 ) {
-        vec2 deltaUv = ( vUv - uSunScreenPos ) * ( 0.88 / 12.0 );
+      // 6-tap radially-marched screen-space god rays toward projected sun (2x faster)
+      if ( uSunVisibility > 0.01 ) {
+        vec2 deltaUv = ( vUv - uSunScreenPos ) * ( 0.85 / 6.0 );
         float jitter = shaftHash( vUv * uResolution + fract( uTime ) * 19.3 );
         vec2 curUv = vUv - deltaUv * jitter;
         float illumDecay = 1.0;
         vec3 shaftAccum = vec3( 0.0 );
 
-        for ( int i = 0; i < 12; i++ ) {
+        for ( int i = 0; i < 6; i++ ) {
           curUv -= deltaUv;
           vec2 clamped = clamp( curUv, vec2( 0.001 ), vec2( 0.999 ) );
           vec3 s = texture2D( tDiffuse, clamped ).rgb;
@@ -785,16 +790,16 @@ export const VolumetricSunShaftsShader = {
           if ( !( s.b >= 0.0 ) ) s.b = 0.0;
           s = min( s, vec3( 12.0 ) );
           float lum = dot( s, vec3( 0.2126, 0.7152, 0.0722 ) );
-          float bright = max( lum - 0.82, 0.0 );
-          shaftAccum += s * ( bright * 0.38 ) * illumDecay;
-          illumDecay *= 0.90;
+          float bright = max( lum - 0.80, 0.0 );
+          shaftAccum += s * ( bright * 0.52 ) * illumDecay;
+          illumDecay *= 0.84;
         }
 
         // Mie forward-scattering phase boost near sun disc
         float aspect = uResolution.x / max( 1.0, uResolution.y );
         vec2 dSun = ( vUv - uSunScreenPos ) * vec2( aspect, 1.0 );
-        float mie = exp( -dot( dSun, dSun ) * 5.5 );
-        float rayIntensity = ( 0.042 + 0.075 * mie ) * uSunVisibility;
+        float mie = exp( -dot( dSun, dSun ) * 5.0 );
+        float rayIntensity = ( 0.055 + 0.095 * mie ) * uSunVisibility;
         col += shaftAccum * uSunColor * rayIntensity;
       }
 
@@ -932,8 +937,8 @@ export function createPlanarReflectiveWater(
   };
 
   const reflector = new Reflector(geometry, {
-    textureWidth: 512,
-    textureHeight: 512,
+    textureWidth: 256,
+    textureHeight: 256,
     clipBias: 0.004,
     multisample: 0,
     color: 0xffffff,
@@ -945,8 +950,10 @@ export function createPlanarReflectiveWater(
   const mat = reflector.material as THREE.ShaderMaterial;
   const liveUniforms = mat.uniforms;
 
-  // Skip the extra mirror render pass completely when software GL or toggled OFF
+  // Skip the extra mirror render pass completely when software GL or toggled OFF,
+  // and update every 2nd frame when ON to keep frame pacing smooth.
   const origOnBeforeRender = reflector.onBeforeRender;
+  let reflFrameCount = 0;
   reflector.onBeforeRender = function (
     renderer,
     scene,
@@ -956,6 +963,10 @@ export function createPlanarReflectiveWater(
     group
   ) {
     if (isSoftwareGl || (liveUniforms.uPlanarReflectionStrength?.value ?? 0) < 0.5) {
+      return;
+    }
+    reflFrameCount++;
+    if ((reflFrameCount & 1) === 1 && reflFrameCount > 1) {
       return;
     }
     origOnBeforeRender.call(this, renderer, scene, camera, geo, material, group);

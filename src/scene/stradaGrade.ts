@@ -39,7 +39,7 @@ export class StradaGradePipeline {
   private readonly sunShaftsPass: ShaderPass;
   private readonly gradePass: ShaderPass;
   private bloomEnabled = true;
-  private sunShaftsEnabled = true;
+  private sunShaftsEnabled = false;
   private width: number;
   private height: number;
   private pixelRatio: number;
@@ -71,14 +71,15 @@ export class StradaGradePipeline {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.16, // strength: gentle halo, HDR sources only
-      0.35, // radius: tight, no wide wash over bright maps
+      0.22, // strength: crisp HDR emissive glow (headlights/taillights/sun)
+      0.38, // radius: tight, no wash over bright maps
       1.35 // threshold (linear HDR, before ACES): above white diffuse
     );
     this.composer.addPass(this.bloomPass);
 
     // Volumetric fog haze + screen-space sun shafts (runs in linear HDR before ACES)
     this.sunShaftsPass = new ShaderPass(VolumetricSunShaftsShader);
+    this.sunShaftsPass.enabled = false;
     this.composer.addPass(this.sunShaftsPass);
 
     // ACES tone mapping + sRGB conversion (uses renderer settings).
@@ -273,6 +274,10 @@ export class StradaGradePipeline {
     hazeStrength: number,
     timeSec: number
   ): void {
+    const active =
+      this.sunShaftsEnabled && (visibility > 0.01 || hazeStrength > 0.005);
+    this.sunShaftsPass.enabled = active;
+    if (!active) return;
     const u = this.sunShaftsPass.uniforms;
     (u.uSunScreenPos.value as THREE.Vector2).set(x, y);
     u.uSunVisibility.value = visibility;

@@ -3661,11 +3661,11 @@ export function buildAutomotiveStudio(
         floorOriginalBumpScale = floorMat.bumpScale || 0.014;
         patchMaterialForRealism(floorMat, sharedUniforms, {
           key: 'grid-floor',
-          noiseScale: 0.14,
-          noiseAmp: 0.09,
-          cavityAmp: 0.24,
-          rimAmp: 0.06,
-          rimPower: 4.0,
+          noiseScale: 0.12,
+          noiseAmp: 0.18,
+          cavityAmp: 0.44,
+          rimAmp: 0.14,
+          rimPower: 3.4,
         });
       }
       floorMat.bumpScale = config.normalMapping ? floorOriginalBumpScale : 0;

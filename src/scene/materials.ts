@@ -782,30 +782,30 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
         patchMaterialForRealism(paint, sharedUniforms, {
           key: 'car-paint',
           noiseScale: 1.6,
-          noiseAmp: 0.045,
-          cavityAmp: 0.16,
-          rimAmp: 0.18,
-          rimPower: 4.2,
+          noiseAmp: 0.055,
+          cavityAmp: 0.28,
+          rimAmp: 0.34,
+          rimPower: 3.6,
         });
         patchMaterialForRealism(carbonRoof, sharedUniforms, {
           key: 'car-carbon',
           noiseScale: 1.2,
-          noiseAmp: 0.04,
-          cavityAmp: 0.18,
-          rimAmp: 0.14,
-          rimPower: 4.0,
+          noiseAmp: 0.05,
+          cavityAmp: 0.30,
+          rimAmp: 0.28,
+          rimPower: 3.5,
         });
         // Bind roughness maps once so toggling swaps 1x1 neutral with 0 shader recompile
         satinBlackTrim.roughnessMap = bundle.roughnessMap;
         interiorDark.roughnessMap = bundle.roughnessMap;
       }
       // Normal / bump relief toggles (zero recompile)
-      paint.bumpScale = config.normalMapping ? 0.00038 : 0;
-      carbon.bumpScale = config.normalMapping ? 0.010 : 0;
-      carbonRoof.bumpScale = config.normalMapping ? 0.013 : 0;
-      tireTread.bumpScale = config.normalMapping ? 0.028 : 0;
-      tireSidewall.bumpScale = config.normalMapping ? 0.015 : 0;
-      brakeRotor.bumpScale = config.normalMapping ? 0.0085 : 0;
+      paint.bumpScale = config.normalMapping ? 0.00042 : 0;
+      carbon.bumpScale = config.normalMapping ? 0.012 : 0;
+      carbonRoof.bumpScale = config.normalMapping ? 0.015 : 0;
+      tireTread.bumpScale = config.normalMapping ? 0.032 : 0;
+      tireSidewall.bumpScale = config.normalMapping ? 0.018 : 0;
+      brakeRotor.bumpScale = config.normalMapping ? 0.010 : 0;
 
       // Roughness map breakup toggle (zero recompile)
       const desiredRough = config.roughnessMaps
@@ -818,15 +818,15 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
         interiorDark.roughnessMap = desiredRough;
       }
 
-      // Subtle subsurface sheen/attenuation tint on light lenses
+      // Cheap emissive tint lift for lens SSS without costly MeshPhysicalMaterial sheen BRDF
+      taillightLens.sheen = 0;
+      headlightLens.sheen = 0;
       if (config.subsurfaceScattering) {
-        taillightLens.sheen = 0.25;
-        taillightLens.sheenColor.set('#ff6b57');
-        headlightLens.sheen = 0.18;
-        headlightLens.sheenColor.set('#dff0ff');
+        taillightLens.attenuationColor.set('#d92626');
+        taillightLens.attenuationDistance = 0.25;
       } else {
-        taillightLens.sheen = 0;
-        headlightLens.sheen = 0;
+        taillightLens.attenuationColor.set('#ffffff');
+        taillightLens.attenuationDistance = Infinity;
       }
     },
     dispose() {

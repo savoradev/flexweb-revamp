@@ -2243,20 +2243,20 @@ export function buildLagoMap(
       if (!terrainRealisticPatched) {
         terrainRealisticPatched = true;
         terrainMat.normalMap = bundle.normalMap;
-        terrainMat.normalScale.set(0.55, 0.55);
+        terrainMat.normalScale.set(0.85, 0.85);
         terrainMat.roughnessMap = bundle.roughnessMap;
         patchMaterialForRealism(terrainMat, sharedUniforms, {
           key: 'lago-terrain',
-          noiseScale: 0.08,
-          noiseAmp: 0.16,
-          cavityAmp: 0.35,
-          rimAmp: 0.14,
-          rimPower: 3.6,
-          causticsBelowY: LAGO_SPEC.waterLevelY + 0.55,
+          noiseScale: 0.07,
+          noiseAmp: 0.24,
+          cavityAmp: 0.50,
+          rimAmp: 0.22,
+          rimPower: 3.2,
+          causticsBelowY: LAGO_SPEC.waterLevelY + 0.75,
         });
       }
       if (config.normalMapping) {
-        terrainMat.normalScale.set(0.55, 0.55);
+        terrainMat.normalScale.set(0.85, 0.85);
       } else {
         terrainMat.normalScale.set(0, 0);
       }
