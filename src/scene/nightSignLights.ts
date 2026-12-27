@@ -77,8 +77,13 @@ export function createNightWindowTextures(
     return s / 4294967295;
   };
 
-  const warmColors = ['#ffcf82', '#ffb864', '#ffe2b0'];
-  const coolColors = ['#8bd0ff', '#b8e0ff'];
+  const warmColors = ['#ffcf82', '#ffb864', '#ffe2b0', '#f7be72', '#ffd69a'];
+  const coolColors = ['#8bd0ff', '#b8e0ff', '#9fc8ee', '#a9d5f4'];
+
+  const hexToRgb = (hex: string): [number, number, number] => {
+    const v = parseInt(hex.slice(1), 16);
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  };
 
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
@@ -92,27 +97,53 @@ export function createNightWindowTextures(
       aCtx.fillRect(px - 1, py - 1, ww + 2, wh + 2);
 
       const litRoll = rnd();
-      if (litRoll < 0.34) {
-        // Lit window (mix of warm tungsten & occasional cool office LED)
+      if (litRoll < 0.36) {
+        // Lit window: each room gets a subtly distinct brightness, tint & vertical falloff
         const palette = rnd() < 0.78 ? warmColors : coolColors;
-        const hex = palette[Math.floor(rnd() * palette.length)];
-        const dim = 0.72 + rnd() * 0.28;
-        aCtx.fillStyle = hex;
-        aCtx.globalAlpha = dim;
-        aCtx.fillRect(px, py, ww, wh);
-        aCtx.globalAlpha = 1;
+        const [br, bg, bb] = hexToRgb(palette[Math.floor(rnd() * palette.length)]);
+        // Natural bell-like distribution: mostly 0.55–0.92, occasional dimmer 0.34 or bright 1.0
+        const u1 = rnd();
+        const u2 = rnd();
+        const dim = 0.34 + (u1 * 0.5 + u2 * 0.5) * 0.66;
+        // Slight per-window color jitter so adjacent lit windows never look cloned
+        const jR = Math.min(255, Math.max(0, Math.round(br * (0.94 + rnd() * 0.12))));
+        const jG = Math.min(255, Math.max(0, Math.round(bg * (0.94 + rnd() * 0.12))));
+        const jB = Math.min(255, Math.max(0, Math.round(bb * (0.94 + rnd() * 0.12))));
 
-        eCtx.fillStyle = hex;
-        eCtx.globalAlpha = dim;
+        // Subtle interior ceiling-to-floor brightness gradient
+        const topFactor = 0.90 + rnd() * 0.12;
+        const botFactor = 0.68 + rnd() * 0.22;
+        const aGrad = aCtx.createLinearGradient(px, py, px, py + wh);
+        aGrad.addColorStop(0, `rgba(${jR},${jG},${jB},${(dim * topFactor).toFixed(3)})`);
+        aGrad.addColorStop(1, `rgba(${jR},${jG},${jB},${(dim * botFactor).toFixed(3)})`);
+        aCtx.fillStyle = aGrad;
+        aCtx.fillRect(px, py, ww, wh);
+
+        const eGrad = eCtx.createLinearGradient(px, py, px, py + wh);
+        eGrad.addColorStop(0, `rgba(${jR},${jG},${jB},${(dim * topFactor).toFixed(3)})`);
+        eGrad.addColorStop(1, `rgba(${jR},${jG},${jB},${(dim * botFactor).toFixed(3)})`);
+        eCtx.fillStyle = eGrad;
         eCtx.fillRect(px, py, ww, wh);
-        eCtx.globalAlpha = 1;
+
+        // Occasional subtle half-drawn blind shade for natural facade variation
+        if (rnd() < 0.32) {
+          const blindH = Math.floor(wh * (0.20 + rnd() * 0.28));
+          aCtx.fillStyle = 'rgba(10,14,22,0.28)';
+          aCtx.fillRect(px, py, ww, blindH);
+          eCtx.fillStyle = 'rgba(0,0,0,0.34)';
+          eCtx.fillRect(px, py, ww, blindH);
+        }
 
         // Crisp dark window bar so glowing windows read as architectural glass
         eCtx.fillStyle = '#000000';
         eCtx.fillRect(px, py + Math.floor(wh * 0.56), ww, 2);
       } else {
-        // Dark reflective glass pane
-        aCtx.fillStyle = '#1e2736';
+        // Dark reflective glass pane with subtle per-pane brightness/tint variation
+        const shade = 0.72 + rnd() * 0.52;
+        const gr = Math.round(28 * shade);
+        const gg = Math.round(37 * shade);
+        const gb = Math.round(52 * shade);
+        aCtx.fillStyle = `rgb(${gr},${gg},${gb})`;
         aCtx.fillRect(px, py, ww, wh);
       }
     }

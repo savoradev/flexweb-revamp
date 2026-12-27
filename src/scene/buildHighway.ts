@@ -20,6 +20,11 @@ import {
   createSignLightPool,
   updateSignLightPool,
 } from './nightSignLights';
+import {
+  SURFACE_VARIATION_GLSL,
+  patchSurfaceWeathering,
+  patchWornLanePaint,
+} from './surfaceVariation';
 
 /**
  * Endless Divided Interstate Highway Environment ("Pacific Coast Expressway")
@@ -245,6 +250,7 @@ export function buildHighwayMap(
            uniform float uRainTime;
            uniform float uIsNight;
            ${ROAD_PLANAR_REFL_DECLARATIONS}
+           ${SURFACE_VARIATION_GLSL}
            uniform vec3 uSkyHorizon;
            uniform vec3 uSkyZenith;
            float hwHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -258,6 +264,9 @@ export function buildHighwayMap(
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+           float hwMacroNoise = svFbm2(vHwWorldPos.xz * vec2(0.06, 0.025) + vec2(1.4, -3.7));
+           float hwCrack = 0.0;
+           float hwTyre = 0.0;
            float hwSnow = 0.0;
            if (uSnowAmount > 0.01) {
              float sn1 = hwNoise(vHwWorldPos.xz * vec2(0.09, 0.04));
@@ -267,11 +276,39 @@ export function buildHighwayMap(
              hwSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
              vec3 snowAlbedo = mix(vec3(0.67, 0.72, 0.79), vec3(0.83, 0.86, 0.90), sn3);
              diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, hwSnow * 0.97);
+           }
+           {
+             float dryFade = 1.0 - hwSnow;
+             float hwMid = svNoise2(vHwWorldPos.xz * vec2(0.18, 0.06) + vec2(4.9, 2.2));
+             vec3 hwTint = mix(vec3(0.97, 0.985, 1.015), vec3(1.02, 1.00, 0.97), hwMid);
+             diffuseColor.rgb *= mix(vec3(1.0), hwTint * (1.0 + (hwMacroNoise - 0.5) * 0.10), dryFade);
+
+             float camDist = length(cameraPosition - vHwWorldPos);
+             hwCrack = svRoadCracks(vHwWorldPos.xz * vec2(1.0, 0.82), camDist) * dryFade;
+             // Lane-aligned tyre wear across all 4 northbound + 2 southbound lanes
+             float lx = vHwWorldPos.x;
+             float lz = vHwWorldPos.z;
+             float tWear = 0.0;
+             tWear = max(tWear, svLaneTyrePair(lx, -3.44, 0.82, lz));
+             tWear = max(tWear, svLaneTyrePair(lx, -7.25, 0.82, lz));
+             tWear = max(tWear, svLaneTyrePair(lx, -11.05, 0.82, lz) * 0.9);
+             tWear = max(tWear, svLaneTyrePair(lx, -14.89, 0.82, lz) * 0.78);
+             tWear = max(tWear, svLaneTyrePair(lx,  3.44, 0.82, lz) * 0.88);
+             tWear = max(tWear, svLaneTyrePair(lx,  7.28, 0.82, lz) * 0.78);
+             float scuff = svRoadScuffs(vHwWorldPos.xz * vec2(0.9, 0.6)) * 0.5;
+             hwTyre = clamp(tWear * 0.85 + scuff, 0.0, 1.0) * dryFade;
+
+             diffuseColor.rgb *= 1.0 - hwTyre * 0.125;
+             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.48, hwCrack * 0.48);
            }`
         )
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
+           roughnessFactor = clamp(
+             roughnessFactor - (hwMacroNoise - 0.5) * 0.11 - hwTyre * 0.075 + hwCrack * 0.06,
+             0.08, 0.98
+           );
            if (hwSnow > 0.01) {
              roughnessFactor = mix(roughnessFactor, 0.92, hwSnow);
            }
@@ -304,7 +341,7 @@ export function buildHighwayMap(
            }`
         );
     };
-    mat.customProgramCacheKey = () => 'highway-rain-puddles-snow-planar-v5';
+    mat.customProgramCacheKey = () => 'highway-rain-puddles-snow-planar-v6';
   };
 
   // 3. Shared Highway Materials & Reusable Geometries
@@ -432,6 +469,64 @@ export function buildHighwayMap(
     metalness: 0.0,
   });
 
+  patchSurfaceWeathering(embankmentMat, {
+    key: 'hw-embankment',
+    macroScale: 0.04,
+    macroColorAmp: 0.11,
+    macroRoughAmp: 0.10,
+    groundDirtStrength: 0.0,
+    ledgeDirtStrength: 0.14,
+    streakStrength: 0.0,
+  });
+  patchSurfaceWeathering(concreteMat, {
+    key: 'hw-median-concrete',
+    macroScale: 0.075,
+    macroColorAmp: 0.095,
+    macroRoughAmp: 0.12,
+    groundDirtStrength: 0.28,
+    groundDirtHeight: 0.95,
+    ledgeDirtStrength: 0.28,
+    streakStrength: 0.09,
+  });
+  patchSurfaceWeathering(steelRailMat, {
+    key: 'hw-guardrail',
+    macroScale: 0.09,
+    macroColorAmp: 0.07,
+    macroRoughAmp: 0.11,
+    groundDirtStrength: 0.18,
+    groundDirtHeight: 0.85,
+    ledgeDirtStrength: 0.24,
+    streakStrength: 0.06,
+  });
+  patchSurfaceWeathering(postDarkMat, {
+    key: 'hw-rail-post',
+    macroScale: 0.12,
+    macroColorAmp: 0.07,
+    macroRoughAmp: 0.10,
+    groundDirtStrength: 0.22,
+    groundDirtHeight: 0.75,
+    ledgeDirtStrength: 0.24,
+  });
+  patchSurfaceWeathering(hillMat, {
+    key: 'hw-hills',
+    macroScale: 0.015,
+    macroColorAmp: 0.12,
+    macroRoughAmp: 0.08,
+    groundDirtStrength: 0.0,
+    ledgeDirtStrength: 0.0,
+    streakStrength: 0.0,
+  });
+  patchWornLanePaint(whiteStripeMat, {
+    key: 'hw-white-stripe',
+    wearStrength: 0.30,
+    baseSurfaceHex: '#2f3339',
+  });
+  patchWornLanePaint(yellowStripeMat, {
+    key: 'hw-yellow-stripe',
+    wearStrength: 0.28,
+    baseSurfaceHex: '#333432',
+  });
+
   disposables.push(
     roadMat,
     embankmentMat,
@@ -476,6 +571,15 @@ export function buildHighwayMap(
     color: '#141a24',
     roughness: 0.85,
     metalness: 0.15,
+  });
+  patchSurfaceWeathering(skylineRoofMat, {
+    key: 'hw-skyline-roof',
+    macroScale: 0.03,
+    macroColorAmp: 0.10,
+    macroRoughAmp: 0.11,
+    groundDirtStrength: 0.18,
+    groundDirtHeight: 5.0,
+    ledgeDirtStrength: 0.28,
   });
   const skylineWinMat = new THREE.MeshStandardMaterial({
     map: skylineWinTex.map,

@@ -25,6 +25,11 @@ import {
   createSignLightPool,
   updateSignLightPool,
 } from './nightSignLights';
+import {
+  SURFACE_VARIATION_GLSL,
+  patchSurfaceWeathering,
+  patchWornLanePaint,
+} from './surfaceVariation';
 
 /**
  * Photorealistic "Lago di Sera — Bosco Verde" Alpine Lakefront & Forest Corniche
@@ -778,16 +783,20 @@ export function buildLagoMap(
     shader.uniforms.uRoadReflEnabled = roadUniforms.uRoadReflEnabled;
     shader.uniforms.uRoadReflTexel = roadUniforms.uRoadReflTexel;
 
+    const lagoLatOffset = (LAGO_SPEC.roadHalfWidth + 0.75).toFixed(4);
+    const lagoLaneCenter = (LAGO_SPEC.roadHalfWidth * 0.5).toFixed(4);
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
-         varying vec3 vLagoWorldPos;`
+         varying vec3 vLagoWorldPos;
+         varying vec2 vLagoRoadCoord;`
       )
       .replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
-         vLagoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+         vLagoWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+         vLagoRoadCoord = vec2(uv.x * 4.6 - ${lagoLatOffset}, uv.y * 4.6);`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -795,6 +804,7 @@ export function buildLagoMap(
         '#include <common>',
         `#include <common>
          varying vec3 vLagoWorldPos;
+         varying vec2 vLagoRoadCoord;
          uniform float uSnowAmount;
          uniform float uWetness;
          uniform float uRainTime;
@@ -802,6 +812,7 @@ export function buildLagoMap(
          uniform vec3 uSkyHorizon;
          uniform vec3 uSkyZenith;
          ${ROAD_PLANAR_REFL_DECLARATIONS}
+         ${SURFACE_VARIATION_GLSL}
          float lgHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
          float lgNoise(vec2 p) {
            vec2 i = floor(p); vec2 f = fract(p);
@@ -813,6 +824,9 @@ export function buildLagoMap(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+         float lgMacroNoise = svFbm2(vLagoWorldPos.xz * 0.048 + vec2(-1.7, 3.3));
+         float lgCrack = 0.0;
+         float lgTyre = 0.0;
          float lgSnow = 0.0;
          if (uSnowAmount > 0.01) {
            float sn1 = lgNoise(vLagoWorldPos.xz * vec2(0.05, 0.04));
@@ -822,11 +836,31 @@ export function buildLagoMap(
            lgSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
            vec3 snowAlbedo = mix(vec3(0.66, 0.71, 0.78), vec3(0.83, 0.86, 0.90), sn3);
            diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, lgSnow * 0.97);
+         }
+         {
+           float dryFade = 1.0 - lgSnow;
+           float lgMid = svNoise2(vLagoWorldPos.xz * 0.16 + vec2(5.1, -2.9));
+           vec3 lgTint = mix(vec3(0.97, 0.985, 1.015), vec3(1.02, 1.00, 0.97), lgMid);
+           diffuseColor.rgb *= mix(vec3(1.0), lgTint * (1.0 + (lgMacroNoise - 0.5) * 0.105), dryFade);
+
+           float camDist = length(cameraPosition - vLagoWorldPos);
+           lgCrack = svRoadCracks(vLagoRoadCoord, camDist) * dryFade;
+           float tL = svLaneTyrePair(vLagoRoadCoord.x, -${lagoLaneCenter}, 0.78, vLagoRoadCoord.y);
+           float tR = svLaneTyrePair(vLagoRoadCoord.x,  ${lagoLaneCenter}, 0.78, vLagoRoadCoord.y);
+           float scuff = svRoadScuffs(vLagoRoadCoord * vec2(1.0, 0.75)) * 0.5;
+           lgTyre = clamp(max(tL, tR) * 0.82 + scuff, 0.0, 1.0) * dryFade;
+
+           diffuseColor.rgb *= 1.0 - lgTyre * 0.115;
+           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.48, lgCrack * 0.46);
          }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
+         roughnessFactor = clamp(
+           roughnessFactor - (lgMacroNoise - 0.5) * 0.11 - lgTyre * 0.07 + lgCrack * 0.06,
+           0.08, 0.98
+         );
          if (lgSnow > 0.01) {
            roughnessFactor = mix(roughnessFactor, 0.92, lgSnow);
          }
@@ -860,7 +894,7 @@ export function buildLagoMap(
          }`
       );
   };
-  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-snow-planar-v5';
+  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-snow-planar-v6';
   disposables.push(roadMat);
 
   // 3. Build Curved Spline Road, Crisp Markings, W-Beam Guardrails & Lakefront Stone Balustrade
@@ -906,6 +940,33 @@ export function buildLagoMap(
     color: '#b7b3a8',
     roughness: 0.84,
     metalness: 0.0,
+  });
+  patchWornLanePaint(markingsMat, {
+    key: 'lago-markings',
+    wearStrength: 0.30,
+    baseSurfaceHex: '#34383e',
+  });
+  patchSurfaceWeathering(steelRailMat, {
+    key: 'lago-guardrail',
+    macroScale: 0.09,
+    macroColorAmp: 0.07,
+    macroRoughAmp: 0.11,
+    groundDirtStrength: 0.16,
+    groundDirtHeight: 0.70,
+    useLocalGround: true,
+    ledgeDirtStrength: 0.22,
+    streakStrength: 0.06,
+  });
+  patchSurfaceWeathering(stoneBalustradeMat, {
+    key: 'lago-balustrade',
+    macroScale: 0.08,
+    macroColorAmp: 0.10,
+    macroRoughAmp: 0.12,
+    groundDirtStrength: 0.24,
+    groundDirtHeight: 0.75,
+    useLocalGround: true,
+    ledgeDirtStrength: 0.28,
+    streakStrength: 0.10,
   });
   const balustradeMesh = new THREE.Mesh(balustradeGeo, stoneBalustradeMat);
   balustradeMesh.receiveShadow = !isSoftwareGl;
@@ -1210,6 +1271,25 @@ export function buildLagoMap(
     roughness: 0.82,
     metalness: 0.04,
   });
+  patchSurfaceWeathering(gazeboRoofMat, {
+    key: 'lago-gazebo-roof',
+    macroScale: 0.12,
+    macroColorAmp: 0.09,
+    macroRoughAmp: 0.12,
+    groundDirtStrength: 0.0,
+    ledgeDirtStrength: 0.30,
+  });
+  patchSurfaceWeathering(gazeboWoodMat, {
+    key: 'lago-gazebo-wood',
+    macroScale: 0.10,
+    macroColorAmp: 0.09,
+    macroRoughAmp: 0.11,
+    groundDirtStrength: 0.24,
+    groundDirtHeight: 0.9,
+    useLocalGround: true,
+    ledgeDirtStrength: 0.26,
+    streakStrength: 0.08,
+  });
 
   const lampPostGeo = new THREE.CylinderGeometry(0.06, 0.11, 4.4, 8);
   const lampGlobeGeo = new THREE.CylinderGeometry(0.22, 0.15, 0.52, 6);
@@ -1300,6 +1380,17 @@ export function buildLagoMap(
   const villaWallMat = new THREE.MeshStandardMaterial({
     color: '#22262e',
     roughness: 0.88,
+  });
+  patchSurfaceWeathering(villaWallMat, {
+    key: 'lago-villa-wall',
+    macroScale: 0.06,
+    macroColorAmp: 0.095,
+    macroRoughAmp: 0.12,
+    groundDirtStrength: 0.22,
+    groundDirtHeight: 1.8,
+    useLocalGround: true,
+    ledgeDirtStrength: 0.28,
+    streakStrength: 0.10,
   });
   const villaBodyGeo = new THREE.BoxGeometry(10, 7.2, 8);
   const villaRoofGeo = new THREE.ConeGeometry(8.2, 3.6, 4);

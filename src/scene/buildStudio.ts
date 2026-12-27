@@ -17,6 +17,11 @@ import {
   updateSignLightPool,
 } from './nightSignLights';
 import {
+  SURFACE_VARIATION_GLSL,
+  patchSurfaceWeathering,
+  patchWornLanePaint,
+} from './surfaceVariation';
+import {
   BMW_DIMS,
   CRASH_EXTENSION_SPEC,
   CRASH_EXTENSION_TYPES,
@@ -515,6 +520,35 @@ function buildImpactWallAt100m(
     roughness: 0.42,
     metalness: 0.15,
   });
+  patchSurfaceWeathering(concreteMat, {
+    key: 'grid-wall-concrete',
+    macroScale: 0.08,
+    macroColorAmp: 0.09,
+    macroRoughAmp: 0.12,
+    groundDirtStrength: 0.28,
+    groundDirtHeight: 1.55,
+    ledgeDirtStrength: 0.28,
+    streakStrength: 0.10,
+  });
+  patchSurfaceWeathering(frontFaceMat, {
+    key: 'grid-wall-front',
+    macroScale: 0.09,
+    macroColorAmp: 0.08,
+    macroRoughAmp: 0.10,
+    groundDirtStrength: 0.24,
+    groundDirtHeight: 1.35,
+    ledgeDirtStrength: 0.24,
+    streakStrength: 0.08,
+  });
+  patchSurfaceWeathering(hazardAccentMat, {
+    key: 'grid-wall-hazard',
+    macroScale: 0.12,
+    macroColorAmp: 0.08,
+    macroRoughAmp: 0.12,
+    groundDirtStrength: 0.20,
+    groundDirtHeight: 1.1,
+    ledgeDirtStrength: 0.24,
+  });
   const beaconMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#f59e0b'),
     emissive: new THREE.Color('#ff8c00'),
@@ -759,6 +793,34 @@ function buildSpecialCrashBarriers(
     map: hazardTex,
     roughness: 0.48,
     metalness: 0.14,
+  });
+  patchSurfaceWeathering(concreteMat, {
+    key: 'grid-barrier-concrete',
+    macroScale: 0.085,
+    macroColorAmp: 0.095,
+    macroRoughAmp: 0.12,
+    groundDirtStrength: 0.27,
+    groundDirtHeight: 1.15,
+    ledgeDirtStrength: 0.28,
+    streakStrength: 0.09,
+  });
+  patchSurfaceWeathering(orangeRailMat, {
+    key: 'grid-barrier-orange',
+    macroScale: 0.11,
+    macroColorAmp: 0.075,
+    macroRoughAmp: 0.12,
+    groundDirtStrength: 0.20,
+    groundDirtHeight: 0.95,
+    ledgeDirtStrength: 0.24,
+  });
+  patchSurfaceWeathering(hazardMat, {
+    key: 'grid-barrier-hazard',
+    macroScale: 0.10,
+    macroColorAmp: 0.08,
+    macroRoughAmp: 0.12,
+    groundDirtStrength: 0.22,
+    groundDirtHeight: 1.0,
+    ledgeDirtStrength: 0.26,
   });
   const honeycombMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#9ca3af'),
@@ -1452,6 +1514,7 @@ export function buildAutomotiveStudio(
          uniform vec3 uSkyHorizon;
          uniform vec3 uSkyZenith;
          ${ROAD_PLANAR_REFL_DECLARATIONS}
+         ${SURFACE_VARIATION_GLSL}
          float gridHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
          float gridNoise(vec2 p) {
            vec2 i = floor(p); vec2 f = fract(p);
@@ -1463,6 +1526,9 @@ export function buildAutomotiveStudio(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+         float gridMacroNoise = svFbm2(vGridWorldPos.xz * 0.042 + vec2(2.3, -4.1));
+         float gridCrack = 0.0;
+         float gridTyre = 0.0;
          float gridSnow = 0.0;
          if (uSnowAmount > 0.01) {
            float sn1 = gridNoise(vGridWorldPos.xz * 0.045);
@@ -1474,11 +1540,34 @@ export function buildAutomotiveStudio(
            gridSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
            vec3 snowAlbedo = mix(vec3(0.68, 0.73, 0.80), vec3(0.84, 0.87, 0.91), sn3);
            diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, gridSnow * 0.97);
+         }
+         {
+           float dryFade = 1.0 - gridSnow;
+           float gridMid = svNoise2(vGridWorldPos.xz * 0.15 + vec2(-3.7, 6.4));
+           float gridTone = 1.0 + (gridMacroNoise - 0.5) * 0.095;
+           vec3 gridTint = mix(vec3(0.97, 0.985, 1.015), vec3(1.02, 1.00, 0.97), gridMid);
+           diffuseColor.rgb *= mix(vec3(1.0), gridTint * gridTone, dryFade);
+
+           float camDist = length(cameraPosition - vGridWorldPos);
+           gridCrack = svRoadCracks(vGridWorldPos.xz, camDist) * dryFade;
+           // Subtle launch-corridor wheel tracks + sparse proving-ground scuffs
+           float mainTrack = svLaneTyrePair(vGridWorldPos.x, 0.0, 0.88, vGridWorldPos.z)
+             * smoothstep(-14.0, -4.0, vGridWorldPos.z)
+             * (1.0 - smoothstep(98.0, 104.0, vGridWorldPos.z));
+           float scuff = svRoadScuffs(vGridWorldPos.xz * vec2(0.85, 0.75)) * 0.55;
+           gridTyre = clamp(mainTrack * 0.78 + scuff, 0.0, 1.0) * dryFade;
+
+           diffuseColor.rgb *= 1.0 - gridTyre * 0.105;
+           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.52, gridCrack * 0.42);
          }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
+         roughnessFactor = clamp(
+           roughnessFactor - (gridMacroNoise - 0.5) * 0.11 - gridTyre * 0.065 + gridCrack * 0.055,
+           0.08, 0.98
+         );
          if (gridSnow > 0.01) {
            roughnessFactor = mix(roughnessFactor, 0.92, gridSnow);
          }
@@ -1528,7 +1617,7 @@ export function buildAutomotiveStudio(
          }`
       );
   };
-  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-snow-planar-v5';
+  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-snow-planar-v6';
 
   const floorGeo = new THREE.PlaneGeometry(GRID_MAP_SPEC.floorSize, GRID_MAP_SPEC.floorSize);
   floorGeo.rotateX(-Math.PI / 2);
@@ -1557,6 +1646,16 @@ export function buildAutomotiveStudio(
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
+  });
+  patchWornLanePaint(laneLineMat, {
+    key: 'grid-lane-orange',
+    wearStrength: 0.28,
+    baseSurfaceHex: '#6c6b66',
+  });
+  patchWornLanePaint(centerDashMat, {
+    key: 'grid-lane-dash',
+    wearStrength: 0.30,
+    baseSurfaceHex: '#6c6b66',
   });
   disposables.push(laneLineMat, centerDashMat);
 
@@ -1737,6 +1836,16 @@ export function buildAutomotiveStudio(
     color: new THREE.Color('#181f2b'),
     roughness: 0.72,
     metalness: 0.35,
+  });
+  patchSurfaceWeathering(boothBodyMat, {
+    key: 'grid-booth-body',
+    macroScale: 0.08,
+    macroColorAmp: 0.09,
+    macroRoughAmp: 0.12,
+    groundDirtStrength: 0.24,
+    groundDirtHeight: 1.6,
+    ledgeDirtStrength: 0.30,
+    streakStrength: 0.11,
   });
   const boothWinMat = new THREE.MeshStandardMaterial({
     map: boothWinTex.map,
