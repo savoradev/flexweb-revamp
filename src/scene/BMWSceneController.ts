@@ -72,6 +72,11 @@ import {
   syncRealisticUniforms,
 } from './realisticGraphics';
 import {
+  CarMirrorReflection,
+  computeMirrorReflectivity,
+  patchCarPaintWithMirror,
+} from './carMirrorReflection';
+import {
   msaaSamplesForQuality,
   nextAdaptivePixelRatio,
 } from './adaptiveResolution';
@@ -293,6 +298,7 @@ export class BMWSceneController {
   private cloudRenderTarget: THREE.WebGLRenderTarget;
   private envRenderTarget: THREE.WebGLRenderTarget;
   private envRenderTargetCache = new Map<string, THREE.WebGLRenderTarget>();
+  private carMirror: CarMirrorReflection;
   private appliedAnisotropy = 0;
 
   private textures: ReturnType<typeof createProceduralTextures>;
@@ -683,7 +689,15 @@ export class BMWSceneController {
           ? null
           : 'optic'
     );
+    this.carMirror = new CarMirrorReflection(this.isSoftwareGl ? 64 : 256);
+    const initMirrorSpec = computeMirrorReflectivity(
+      getPaintFinish(initialState.paint).clearcoat
+    );
+    this.carMirror.uniforms.uMirrorStrength.value = initMirrorSpec.strength;
+    this.carMirror.uniforms.uMirrorTintMix.value = initMirrorSpec.tintMix;
+    patchCarPaintWithMirror(this.materials.paint, this.carMirror.uniforms);
     this.opponentMaterials = createCarMaterials(this.textures);
+    patchCarPaintWithMirror(this.opponentMaterials.paint, this.carMirror.uniforms);
     this.studio =
       this.mapMode === 'lago'
         ? buildLagoMap(
@@ -1251,6 +1265,7 @@ export class BMWSceneController {
       const caliperId = this.state.caliper;
 
       const mats = createCarMaterials(this.textures);
+      patchCarPaintWithMirror(mats.paint, this.carMirror.uniforms);
       mats.setFrontSignalSwitchback(this.frontSignalSwitchbackFor(modelId));
       mats.applyPaint(getPaintFinish(paintId));
       mats.applyCaliper(getCaliperFinish(caliperId));
@@ -3284,6 +3299,9 @@ export class BMWSceneController {
     if (prev.paint !== next.paint) {
       const finish = getPaintFinish(next.paint);
       this.materials.applyPaint(finish);
+      const mirrorSpec = computeMirrorReflectivity(finish.clearcoat);
+      this.carMirror.uniforms.uMirrorStrength.value = mirrorSpec.strength;
+      this.carMirror.uniforms.uMirrorTintMix.value = mirrorSpec.tintMix;
       this.crashEffects.setPaintTint(finish.hex);
       this.syncOpponentAppearance();
       const active = this.getActiveFleetVehicle();
@@ -3343,6 +3361,7 @@ export class BMWSceneController {
         this.studio.setWeather?.(this.weather);
         this.updateVehicleLighting();
         this.shadowDirty = true;
+        this.carMirror.markDirty();
       });
     }
 
@@ -4756,6 +4775,27 @@ export class BMWSceneController {
         this.shadowDirty = false;
       }
     }
+    if (!this.isSoftwareGl && this.graphicsQuality !== 'low' && this.activeEntry) {
+      const phase = this.physics.phase;
+      const isMoving =
+        phase === 'impact' ||
+        phase === 'driving' ||
+        phase === 'accelerating' ||
+        phase === 'cruising';
+      const stride = this.graphicsQuality === 'medium' ? 4 : 2;
+      this.carMirror.update(
+        this.renderer,
+        this.scene,
+        this.physics.cabinCenterX,
+        this.physics.cabinCenterY + 0.12,
+        this.physics.cabinCenterZ,
+        [this.activeEntry.rig.root, this.vehicleLightGroup],
+        isMoving,
+        stride
+      );
+    } else {
+      this.carMirror.uniforms.uMirrorEnabled.value = 0.0;
+    }
     if (this.postEnabled && this.gradePipeline) {
       // Update volumetric fog haze & screen-space sun shafts
       if (this.gradePipeline.isSunShaftsEnabled) {
@@ -4862,6 +4902,7 @@ export class BMWSceneController {
     this.atmoWetAmount = isRain ? 1 : 0;
     this.atmoPhotoAmount = photoGradeAmount(studio, weather);
     this.gradePipeline?.setPhoto(this.atmoPhotoAmount);
+    this.carMirror.markDirty();
     // Snow day: headlights/tail lights on for visibility in the white.
     this.atmoHeadlightBoost =
       studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : isSnow ? 0.75 : 0.45;
@@ -5720,6 +5761,7 @@ export class BMWSceneController {
       rt.dispose();
     }
     this.envRenderTargetCache.clear();
+    this.carMirror.dispose();
     this.cloudRenderTarget.dispose();
     this.gradePipeline?.dispose();
     this.gradePipeline = null;

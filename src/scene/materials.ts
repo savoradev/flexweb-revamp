@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CaliperFinish, LightMode, PaintFinish } from './carConfig';
 import { ProceduralTextureSet } from './textures';
 import { computeDamagedPaintMaterialParams } from './vehicleStateRules';
+import { computeMirrorReflectivity } from './carMirrorReflection';
 import {
   type RealisticGraphicsConfig,
   type RealisticSharedUniforms,
@@ -119,19 +120,19 @@ export interface CarMaterials {
 }
 
 export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials {
-  // Two-stage metallic clearcoat automotive paint (deep metallic flop + mirror-crisp dielectric clearcoat)
+  // Liquid-mirror metallic clearcoat automotive paint (reflects live CubeCamera cleanly with zero bump ripple)
   const paint = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#095a3f'),
     bumpMap: textures.paintFlakeBump,
-    bumpScale: 0.00032,
-    metalness: 0.26,
-    roughness: 0.21,
+    bumpScale: 0,
+    metalness: 0.94,
+    roughness: 0.020,
     ior: 1.52,
     reflectivity: 1.0,
     specularIntensity: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.030,
-    envMapIntensity: 1.52,
+    clearcoatRoughness: 0.006,
+    envMapIntensity: 2.15,
   });
 
   // Rich dark 2x2 twill carbon fiber for mirrors, splitter, skirts & bladed diffuser (readable weave & sculpting!)
@@ -666,6 +667,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       baseClearcoatRoughness = finish.clearcoatRoughness;
       lastBodyCrushRatio = -1;
       const cleanParams = computeDamagedPaintMaterialParams(finish, 0);
+      const mirrorSpec = computeMirrorReflectivity(finish.clearcoat);
       paint.color.set(finish.hex);
       paint.metalness = finish.metalness;
       paint.roughness = cleanParams.roughness;
@@ -673,6 +675,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       paint.clearcoatRoughness = cleanParams.clearcoatRoughness;
       paint.specularIntensity = cleanParams.specularIntensity;
       paint.envMapIntensity = cleanParams.envMapIntensity;
+      paint.bumpScale = mirrorSpec.bumpScale;
       paint.needsUpdate = true;
     },
     applyCaliper(finish: CaliperFinish) {
@@ -782,8 +785,8 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
         patchMaterialForRealism(paint, sharedUniforms, {
           key: 'car-paint',
           noiseScale: 1.6,
-          noiseAmp: 0.055,
-          cavityAmp: 0.28,
+          noiseAmp: 0.02,
+          cavityAmp: 0.08,
           rimAmp: 0.34,
           rimPower: 3.6,
         });
@@ -799,8 +802,10 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
         satinBlackTrim.roughnessMap = bundle.roughnessMap;
         interiorDark.roughnessMap = bundle.roughnessMap;
       }
-      // Normal / bump relief toggles (zero recompile)
-      paint.bumpScale = config.normalMapping ? 0.00042 : 0;
+      // Normal / bump relief toggles (zero recompile) — keep glossy mirror finishes glass-flat!
+      paint.bumpScale = config.normalMapping
+        ? computeMirrorReflectivity(baseClearcoat).bumpScale
+        : 0;
       carbon.bumpScale = config.normalMapping ? 0.012 : 0;
       carbonRoof.bumpScale = config.normalMapping ? 0.015 : 0;
       tireTread.bumpScale = config.normalMapping ? 0.032 : 0;
