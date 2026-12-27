@@ -2110,13 +2110,13 @@ export function buildLagoMap(
     environmentIntensityBase: (theme: StudioTheme) =>
       theme.id === 'daylight'
         ? currentWeather === 'rain'
-          ? 0.55
+          ? 0.85
           : currentWeather === 'snow'
-            ? 0.8
-            : 1.05
+            ? 1.15
+            : 1.45
         : currentWeather === 'snow'
-          ? 0.34
-          : 0.26,
+          ? 0.50
+          : 0.45,
     setSnowAmount: (amount: number) => {
       roadUniforms.uSnowAmount.value = Math.max(0, Math.min(1, amount));
     },
