@@ -1225,9 +1225,11 @@ export function buildDownhillMap(
 
   const hemiLight = new THREE.HemisphereLight('#a6cdf8', '#4a4c40', 0.62);
   scene.add(hemiLight);
-  const rimLight = new THREE.DirectionalLight('#b9d6f8', 0.14);
-  rimLight.position.set(-40, 60, 80);
-  scene.add(rimLight);
+  // Iteration 5: no rim DirectionalLight (see buildLago.ts): maps are
+  // built once, weather/theme only blend intensities, so the faint
+  // rim is folded permanently into the hemisphere fill (+55% of the
+  // old rim intensity per theme); env map keeps the specular edge.
+  // One fewer directional BRDF on every lit fragment, all modes.
 
   // Always visible=true (intensity 0 by day) so NUM_POINT_LIGHTS
   // never changes -> zero shader-recompile freeze, like Highway.
@@ -1297,7 +1299,7 @@ export function buildDownhillMap(
     skyUniforms.uZenith.value, skyUniforms.uMidSky.value, skyUniforms.uHorizon.value,
     skyUniforms.uGround.value, skyUniforms.uCloudLit.value, skyUniforms.uCloudShade.value,
     skyUniforms.uSunColor.value, keyLight.color, hemiLight.color,
-    hemiLight.groundColor, rimLight.color, valleyMat.color, mountainMat.color,
+    hemiLight.groundColor, valleyMat.color, mountainMat.color,
   ]) atmosphere.registerColor(c);
   const regNum = (get: () => number, set: (v: number) => void) =>
     atmosphere.registerNumber(get, set);
@@ -1309,7 +1311,6 @@ export function buildDownhillMap(
   regNum(() => weatherUniforms.uRainAmount.value, (v) => { weatherUniforms.uRainAmount.value = v; });
   regNum(() => keyLight.intensity, (v) => { keyLight.intensity = v; });
   regNum(() => hemiLight.intensity, (v) => { hemiLight.intensity = v; });
-  regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
   regNum(() => displayedExposure, setDisplayedExposure);
   regNum(() => displayedEnvBase, setDisplayedEnvBase);
   for (const m of bannerMats) {
@@ -1398,8 +1399,9 @@ export function buildDownhillMap(
         isSnow ? (isNight ? '#333e49' : '#e2e8ec') : isNight ? '#262422' : '#4a4c40'
       );
       hemiLight.intensity = isSnow ? (isNight ? 0.66 : 0.88) : isNight ? 0.58 : isSunset ? 0.54 : isRain ? 0.52 : 0.6;
-      rimLight.color.set(isNight ? '#ffdfa8' : currentTheme.rimColor);
-      rimLight.intensity = isNight ? 0.3 : currentTheme.rimIntensity * (isRain ? 0.5 : isSnow ? 0.55 : 0.68);
+      // Folded rim (iteration 5): +55% of old rim into hemi fill.
+      hemiLight.intensity +=
+        (isNight ? 0.3 : currentTheme.rimIntensity * (isRain ? 0.5 : isSnow ? 0.55 : 0.68)) * 0.55;
       if (renderer) {
         lastRenderer = renderer;
         setDisplayedExposure(
@@ -1549,7 +1551,7 @@ export function buildDownhillMap(
     updateMdbTrolley(_mdb: MdbTrolleyState | null) {},
     dispose() {
       scene.remove(group);
-      scene.remove(keyLight, keyLight.target, hemiLight, rimLight, ...lampPointLights);
+      scene.remove(keyLight, keyLight.target, hemiLight, ...lampPointLights);
       for (const d of disposables) d.dispose();
     },
   };

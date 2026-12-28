@@ -29,7 +29,7 @@ import {
  *  - 4 Northbound (+Z) lanes + beveled concrete Jersey median + 2 Oncoming Southbound (-Z) lanes
  *  - Wide paved emergency shoulders + galvanized steel W-beam guardrails with instanced posts
  *  - Overhead green interstate gantry signs ("BELASCO NORTH", "DOWNTOWN EXIT", "AIRPORT EXPRESS")
- *  - Dual-arm median cobra-head highway streetlights with night ground light pools & 3 moving PointLights
+ *  - Dual-arm median cobra-head highway streetlights with night ground light pools & 2 moving PointLights
  *  - Rolling grassy highway embankments, roadside pine groves, and distant horizon hills
  *  - World-space rain puddles with dynamic sky Fresnel reflection & zero-freeze Day/Night/Rain switching
  *  - Implements exact `StudioBuildResult` contract for plug-and-play use in `BMWSceneController`.
@@ -422,6 +422,10 @@ export function buildHighwayMap(
     roughness: 0.18,
   });
 
+  // Iteration 5: pool meshes tracked so they can be hidden outright
+  // when opacity is 0 (day): additive transparent ellipses otherwise
+  // still rasterise over the road every frame.
+  const lightPoolMeshes: THREE.Mesh[] = [];
   const lightPoolMat = new THREE.MeshBasicMaterial({
     map: atlas.lightPoolMap,
     color: '#ffd288',
@@ -851,6 +855,8 @@ export function buildHighwayMap(
 
         const pool = new THREE.Mesh(lightPoolGeo, lightPoolMat);
         pool.position.set(hx * 2.1, 0.032, lz);
+        pool.visible = false; // updateSky shows them when opacity > 0
+        lightPoolMeshes.push(pool);
         chunk.add(pool);
       }
     }
@@ -1074,7 +1080,7 @@ export function buildHighwayMap(
   const extraShadows = [makeContactShadow(), makeContactShadow(), makeContactShadow(), makeContactShadow()];
   for (const s of extraShadows) s.g.visible = false;
 
-  // 6. 3-Light Outdoor Freeway Lighting Rig + 3 Recycled Night Streetlamp PointLights
+  // 6. Outdoor Freeway Lighting Rig (sun + hemi, rim folded in) + 2 Recycled Night Streetlamp PointLights
   // Aligned 1:1 with sky uSunDir (0.46, 0.42, -0.78), ~25 deg elevation.
   // Was (38, 48, -36) ~42.5 deg: shadows/glints disagreed with the sky sun.
   const keyLightOffset = new THREE.Vector3(32.2, 29.4, -54.6);
@@ -1097,14 +1103,22 @@ export function buildHighwayMap(
   const hemiLight = new THREE.HemisphereLight('#a6cdf8', '#485046', 0.65);
   scene.add(hemiLight);
 
-  const rimLight = new THREE.DirectionalLight('#b9d6f8', 0.14);
-  rimLight.position.set(-28, 18, 34);
-  scene.add(rimLight);
+  // Iteration 5: no rim DirectionalLight. Maps are built once per
+  // controller (weather/theme only blend intensities, no rebuild), so
+  // a day-only light removal would either break night or force a
+  // shader recompile on switch. Instead the faint rim (0.12-0.30,
+  // "sky bounce, not a second sun") is folded permanently into the
+  // hemisphere fill below (+55% of the old rim intensity at each
+  // theme) and the env map keeps the specular edge. One fewer
+  // directional BRDF on every lit fragment, all modes.
 
-  // 3 moving warm sodium-LED streetlamp PointLights positioned at nearest highway lamp posts
+  // 2 moving warm sodium-LED streetlamp PointLights on the two nearest
+  // lamp posts (was 3, iteration 5: the third sat 40-60 m away, its
+  // contribution at the car was negligible next to the fake pools, but
+  // its BRDF was paid by every lit fragment in every mode).
   // (ALWAYS visible=true so NUM_POINT_LIGHTS never changes -> ZERO shader recompile freeze!)
   const streetPointLights: THREE.PointLight[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 2; i++) {
     const pl = new THREE.PointLight('#ffcf86', 0, 44, 1.5);
     pl.position.set(-2.5, 9.8, i * 40);
     scene.add(pl);
@@ -1123,13 +1137,16 @@ export function buildHighwayMap(
   let lastSnapZ = Number.NaN;
 
   const updateNearestHighwayLamps = (carZ: number) => {
-    // Lamp posts sit every 40m along Z (z = 40 * k)
+    // Lamp posts sit every 40m along Z (z = 40 * k). Two lights: the
+    // nearest post and the next one in the direction the car is
+    // offset toward, so illumination blends across the midpoint
+    // instead of flipping (same trick as the 2-light maps).
     const baseZ = Math.round(carZ / 40) * 40;
-    for (let k = 0; k < streetPointLights.length; k++) {
-      const pl = streetPointLights[k];
-      pl.position.set(-3.2, 9.6, baseZ + (k - 1) * 40);
-      pl.intensity = streetLampIntensity;
-    }
+    const ahead = carZ >= baseZ ? 40 : -40;
+    streetPointLights[0].position.set(-3.2, 9.6, baseZ);
+    streetPointLights[0].intensity = streetLampIntensity;
+    streetPointLights[1].position.set(-3.2, 9.6, baseZ + ahead);
+    streetPointLights[1].intensity = streetLampIntensity;
   };
 
   // Animated transitions: persistent background/fog + every value
@@ -1157,7 +1174,7 @@ export function buildHighwayMap(
     skyUniforms.uGround.value, skyUniforms.uCloudLit.value, skyUniforms.uCloudShade.value,
     skyUniforms.uSunColor.value, puddleUniforms.uSkyHorizon.value,
     puddleUniforms.uSkyZenith.value, roadMat.color,
-    keyLight.color, hemiLight.color, hemiLight.groundColor, rimLight.color,
+    keyLight.color, hemiLight.color, hemiLight.groundColor,
   ]) atmosphere.registerColor(c);
   const regNum = (get: () => number, set: (v: number) => void) =>
     atmosphere.registerNumber(get, set);
@@ -1178,7 +1195,6 @@ export function buildHighwayMap(
   regNum(() => roadMat.roughness, (v) => { roadMat.roughness = v; });
   regNum(() => keyLight.intensity, (v) => { keyLight.intensity = v; });
   regNum(() => hemiLight.intensity, (v) => { hemiLight.intensity = v; });
-  regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
   regNum(() => displayedExposure, setDisplayedExposure);
   regNum(() => displayedEnvBase, setDisplayedEnvBase);
   atmosphere.registerTwilightWarm(skyUniforms.uSunColor.value, { r: 1, g: 0.3, b: 0.06 }, 0.45);
@@ -1281,8 +1297,9 @@ export function buildHighwayMap(
       );
       hemiLight.groundColor.set(isSnow ? (isNight ? '#333e49' : '#e2e8ec') : isNight ? '#262422' : '#40483c');
       hemiLight.intensity = isSnow ? (isNight ? 0.66 : 0.88) : isNight ? 0.58 : isSunset ? 0.54 : isRain ? 0.52 : 0.58;
-      rimLight.color.set(isNight ? '#ffdfa8' : currentTheme.rimColor);
-      rimLight.intensity = isNight ? 0.30 : currentTheme.rimIntensity * (isRain ? 0.5 : isSnow ? 0.55 : 0.68);
+      // Folded rim (iteration 5): +55% of old rim into hemi fill.
+      hemiLight.intensity +=
+        (isNight ? 0.30 : currentTheme.rimIntensity * (isRain ? 0.5 : isSnow ? 0.55 : 0.68)) * 0.55;
       if (renderer) {
         lastRenderer = renderer;
         setDisplayedExposure(
@@ -1376,6 +1393,10 @@ export function buildHighwayMap(
     setImpactType(_type: ImpactType) {},
     updateFloorRotation(_deltaAngle: number) {},
     updateSky(dt: number) {
+      const poolsVisible = lightPoolMat.opacity > 0.001;
+      for (const pool of lightPoolMeshes) {
+        if (pool.visible !== poolsVisible) pool.visible = poolsVisible;
+      }
       const wasActive = atmosphere.active;
       if (atmosphere.step(dt) || wasActive) updateNearestHighwayLamps(lastCarZ);
       skyUniforms.uTime.value += dt;
@@ -1470,7 +1491,6 @@ export function buildHighwayMap(
       scene.remove(keyLight);
       scene.remove(keyLight.target);
       scene.remove(hemiLight);
-      scene.remove(rimLight);
       for (const pl of streetPointLights) {
         scene.remove(pl);
       }

@@ -526,18 +526,22 @@ export function buildLagoMap(
   const atlas = createCityTextureAtlas(aniso);
   disposables.push(atlas);
 
-  // Frank-daylight sun (iter4 diagnosis): the old golden-hour offset
-  // (-24, 15, 48) put the sun at ~15.6 deg elevation. Raising exposure
-  // (1.22) / key (3.6) / hemi (1.45) could not fix that geometry:
-  // horizontal ground/road/canopy tops only received sin(15.6 deg) =
-  // 27% of the key, and 11 m trees threw ~41 m shadows, so the forest
-  // corridor stayed in shade and the scene read as dusk with headlight
-  // halos on top. (-20, 46, 34) is ~49 deg elevation: ~76% of the key
-  // lands on horizontal surfaces (~2.8x) and tree shadows shrink to
-  // ~9 m, at the SAME exposure/key/hemi and bloom threshold 1.35.
+  // Frank-daylight sun. Iter4 raised the old golden-hour offset
+  // (-24, 15, 48, ~15.6 deg) to (-20, 46, 34, ~49 deg), yet Lago Day
+  // still read as shaded forest under a pale sky. Iter5 diagnosis:
+  // the spawn sits in the Bosco Verde corridor where solid canopies
+  // (oak crown radius up to ~9 m at distOut 6.9 m + inward lean)
+  // overhang the asphalt itself, so the road ahead was in canopy
+  // shadow at ANY sun elevation and only pale horizon showed through
+  // the tunnel. Two fixes together: (1) this sun at (-8, 68, 30),
+  // ~65 deg elevation, near-axial to the Bosco corridor — 91% of
+  // the key lands on horizontal surfaces and a 12 m canopy shadow
+  // offset shrinks to ~(1.4, -5.3) m, mostly along the road; (2) the scatter below pushes every roadside tree
+  // out until its canopy edge clears the road corridor. Same
+  // exposure 1.22 / key 3.6 / hemi 1.45, bloom threshold 1.35 kept.
   // One shared direction for key light, sky disc, leaf backlight and
   // water glint so they can never drift apart again.
-  const sunOffset = new THREE.Vector3(-20, 46, 34);
+  const sunOffset = new THREE.Vector3(-8, 68, 30);
   const sunDir = sunOffset.clone().normalize();
 
   // Cheap real-foliage cues: backlit translucency (leaves glow toward the sun,
@@ -643,7 +647,7 @@ export function buildLagoMap(
     uCloudShade: { value: new THREE.Color('#86939e') },
     uSunColor: { value: new THREE.Color('#ffda92') },
     // Frank-daylight sun, aligned 1:1 with the key light (sunOffset
-    // above, ~49 deg elevation): the disc sits high like real midday.
+    // above, ~65 deg elevation): the disc sits high like real midday.
     uSunDir: { value: sunDir },
     uSunStrength: { value: 1.05 },
     uCloudCoverage: { value: 0.46 },
@@ -697,7 +701,7 @@ export function buildLagoMap(
           sky = mix(sky, cloudCol, cloudAlpha);
         }
         // The sun itself in the sky, on the key-light direction
-        // (-20,46,34) ~49 deg, added after clouds and veiled by them. Drawn before
+        // (-8,68,30) ~65 deg, added after clouds and veiled by them. Drawn before
         // the clouds it was painted over; rain uSunStrength 0.05 hides it.
         float sunDisc = smoothstep(0.99930, 0.99972, sunDot);
         sky += uSunColor * (sunDisc * 2.6 + pow(sunDot, 42.0) * 0.42 + pow(sunDot, 6.0) * 0.34)
@@ -1285,15 +1289,19 @@ export function buildLagoMap(
 
   // 7. Lush Multi-Species Instanced Forest (Birch + Arching Oak/Beech + Alpine Pine + Boulders + Ferns!)
   const birchBarkTex = createBirchBarkTexture(aniso);
+  // Iter5: palettes lifted one step — the old near-black greens
+  // (#14251e base) made the whole canopy read as shaded underwood
+  // even where the sun hit it. Night/rain still darken via leaf
+  // tint/desat in updateAtmosphere.
   const oakFoliageTex = createFoliageClusterTexture(
-    ['#14251e', '#1d3629', '#2a4a36', '#3a5740', '#55663c', '#7d7440'],
+    ['#1e362a', '#2a4a36', '#38604a', '#4a7052', '#6b7f4c', '#94884e'],
     aniso,
-    '#1d3629'
+    '#2a4a36'
   );
   const birchFoliageTex = createFoliageClusterTexture(
-    ['#1c3529', '#2c4d34', '#3d5c40', '#576f46', '#776f42', '#96854a'],
+    ['#274a36', '#38604a', '#4d7052', '#6b8556', '#8f8552', '#ad9a5c'],
     aniso,
-    '#24402e'
+    '#38604a'
   );
   oakFoliageTex.repeat.set(2.5, 2.5);
   birchFoliageTex.repeat.set(2.5, 2.5);
@@ -1448,27 +1456,52 @@ export function buildLagoMap(
       if (sp.lakeOnLeft && side === 1) continue;
 
       if (i % 2 === 0 || (isBosco && frnd() < 0.72)) {
-        const distOut = 6.9 + frnd() * (isBosco ? 18 : 22);
-        const tx = sp.x + sp.lx * side * distOut;
-        const tz = sp.z + sp.lz * side * distOut;
-        const ty = sampleLagoTerrainHeight(tx, tz);
+        let distOut = 6.9 + frnd() * (isBosco ? 18 : 22);
+        let tx = sp.x + sp.lx * side * distOut;
+        let tz = sp.z + sp.lz * side * distOut;
+        let ty = sampleLagoTerrainHeight(tx, tz);
         if (ty < LAGO_SPEC.waterLevelY + 0.4) continue;
 
         const isBirch = frnd() < (isBosco ? 0.36 : 0.24);
-        // Subtle inward canopy lean toward road on near trees -> lush overarching forest tunnel!
+        // Gentle inward lean on near trees, accounted in the canopy
+        // clearance below so crowns frame the road without roofing it.
         const leanAmt = distOut < 11.5 ? 0.08 + frnd() * 0.06 : (frnd() - 0.5) * 0.06;
         const leanX = -sp.lx * side * leanAmt;
         const leanZ = -sp.lz * side * leanAmt;
+        const sc = 0.85 + frnd() * 0.58;
+        const yaw = frnd() * Math.PI * 2;
+        const tint = frnd();
+
+        // Iter5 canopy clearance: oak crowns reach ~6.9*sc m from the
+        // trunk axis (birch ~4.7*sc) and the lean shifts the crown
+        // centre toward the road by leanAmt*9.5*sc. At distOut 6.9 m
+        // the solid, shadow-casting canopy overhung the asphalt, so
+        // the Bosco Verde spawn corridor sat in permanent shade and
+        // Lago Day read as dusk under a pale sky slot. Push the trunk
+        // out until the canopy edge stays >= 8.6 m from the road
+        // centreline (3.8 m beyond the asphalt edge): the forest
+        // still walls the corridor, but sun reaches the road and a
+        // real sky band opens overhead. RNG order unchanged.
+        const canopyRadius = (isBirch ? 4.7 : 6.9) * sc;
+        const leanShift = Math.max(0, leanAmt) * 9.5 * sc;
+        const minDistOut = 8.6 + canopyRadius + leanShift;
+        if (distOut < minDistOut) {
+          distOut = minDistOut;
+          tx = sp.x + sp.lx * side * distOut;
+          tz = sp.z + sp.lz * side * distOut;
+          ty = sampleLagoTerrainHeight(tx, tz);
+          if (ty < LAGO_SPEC.waterLevelY + 0.4) continue;
+        }
 
         const spot: TreeSpot = {
           x: tx,
           y: ty - 0.35,
           z: tz,
-          sc: 0.85 + frnd() * 0.58,
-          yaw: frnd() * Math.PI * 2,
+          sc,
+          yaw,
           leanX,
           leanZ,
-          tint: frnd(),
+          tint,
         };
         if (isBirch) birchSpots.push(spot);
         else oakSpots.push(spot);
@@ -1899,9 +1932,14 @@ export function buildLagoMap(
   const hemiLight = new THREE.HemisphereLight('#8494a8', '#3b4931', 0.70);
   scene.add(hemiLight);
 
-  const rimLight = new THREE.DirectionalLight('#c8def6', 0.20);
-  rimLight.position.set(34, 22, -32);
-  scene.add(rimLight);
+  // Iteration 5: no rim DirectionalLight. Maps are built once per
+  // controller (weather/theme only blend intensities, no rebuild), so
+  // a day-only light removal would either break night or force a
+  // shader recompile on switch. Instead the faint rim (0.12-0.30,
+  // "sky bounce, not a second sun") is folded permanently into the
+  // hemisphere fill below (+55% of the old rim intensity at each
+  // theme) and the env map keeps the specular edge. One fewer
+  // directional BRDF on every lit fragment, all modes.
 
   // 2 moving warm vintage lakeside PointLights (ALWAYS visible=true -> ZERO shader recompile freeze!)
   const lakePointLights: THREE.PointLight[] = [];
@@ -1969,7 +2007,7 @@ export function buildLagoMap(
     waterUniforms.uShallowColor.value, waterUniforms.uSkyColor.value,
     waterUniforms.uSunColor.value, waterUniforms.uFogColor.value,
     leafUniforms.uLeafSunColor.value, leafUniforms.uLeafTint.value, roadMat.color,
-    keyLight.color, hemiLight.color, hemiLight.groundColor, rimLight.color,
+    keyLight.color, hemiLight.color, hemiLight.groundColor,
   ]) atmosphere.registerColor(c);
   const regNum = (get: () => number, set: (v: number) => void) =>
     atmosphere.registerNumber(get, set);
@@ -1983,7 +2021,6 @@ export function buildLagoMap(
   regNum(() => waterUniforms.uFogDensity.value, (v) => { waterUniforms.uFogDensity.value = v; });
   regNum(() => keyLight.intensity, (v) => { keyLight.intensity = v; });
   regNum(() => hemiLight.intensity, (v) => { hemiLight.intensity = v; });
-  regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
   regNum(() => warmLanternMat.emissiveIntensity, (v) => { warmLanternMat.emissiveIntensity = v; });
   regNum(() => leafUniforms.uLeafStrength.value, (v) => { leafUniforms.uLeafStrength.value = v; });
   regNum(() => leafUniforms.uLeafDesat.value, (v) => { leafUniforms.uLeafDesat.value = v; });
@@ -2061,8 +2098,7 @@ export function buildLagoMap(
       hemiLight.color.set(isSnow ? '#33496e' : '#1c2c4a');
       hemiLight.groundColor.set(isSnow ? '#333e49' : '#080b10');
       hemiLight.intensity = isSnow ? 0.44 : isRain ? 0.24 : 0.32;
-      rimLight.color.set('#7d94bd');
-      rimLight.intensity = 0.30;
+      hemiLight.intensity += 0.17; // folded rim 0.30 (iteration 5)
 
       warmLanternMat.emissiveIntensity = 3.2;
       leafUniforms.uLeafStrength.value = 0.0;
@@ -2108,8 +2144,7 @@ export function buildLagoMap(
       hemiLight.color.set('#b4c6d4');
       hemiLight.groundColor.set('#e2e8ec');
       hemiLight.intensity = 0.90;
-      rimLight.color.set('#c2d4e2');
-      rimLight.intensity = 0.14;
+      hemiLight.intensity += 0.08; // folded rim 0.14
 
       warmLanternMat.emissiveIntensity = 2.6;
       leafUniforms.uLeafStrength.value = 0.04;
@@ -2153,8 +2188,7 @@ export function buildLagoMap(
       hemiLight.color.set('#788a9e');
       hemiLight.groundColor.set('#394338');
       hemiLight.intensity = 0.62;
-      rimLight.color.set('#aebfd2');
-      rimLight.intensity = 0.15;
+      hemiLight.intensity += 0.08; // folded rim 0.15
 
       warmLanternMat.emissiveIntensity = 2.0;
       leafUniforms.uLeafStrength.value = 0.06;
@@ -2172,44 +2206,45 @@ export function buildLagoMap(
       // lanterns/point lights OFF in daytime, lighter aerial fog.
       // Exposure stays at the iter3 value (1.22, exposureFor) and the bloom
       // threshold (1.35) is untouched, so highlights do not blow out.
-      skyUniforms.uZenith.value.set('#2e6db4');
-      skyUniforms.uMidSky.value.set('#7db3dd');
-      skyUniforms.uHorizon.value.set('#dcecf2');
+      // Iter5: deeper blue, less pale horizon band (the visible sky
+      // through the forest corridor was near-white #dcecf2 + fog).
+      skyUniforms.uZenith.value.set('#1f62ad');
+      skyUniforms.uMidSky.value.set('#63a8dc');
+      skyUniforms.uHorizon.value.set('#c4e0ee');
       skyUniforms.uGround.value.set('#3d5548');
       skyUniforms.uCloudLit.value.set('#ffffff');
-      skyUniforms.uCloudShade.value.set('#9db4c4');
+      skyUniforms.uCloudShade.value.set('#8fb0c6');
       skyUniforms.uSunColor.value.set('#fff3d9');
       skyUniforms.uSunStrength.value = 0.85;
       skyUniforms.uStarStrength.value = 0.0;
-      skyUniforms.uCloudCoverage.value = 0.38;
+      skyUniforms.uCloudCoverage.value = 0.32;
 
-      roadUniforms.uSkyHorizon.value.set('#dcecf2');
-      roadUniforms.uSkyZenith.value.set('#4a7ca8');
+      roadUniforms.uSkyHorizon.value.set('#c4e0ee');
+      roadUniforms.uSkyZenith.value.set('#3a74ac');
       waterUniforms.uDeepColor.value.set('#14424e');
       waterUniforms.uShallowColor.value.set('#2e6b6e');
       waterUniforms.uSkyColor.value.set('#a8c8dc');
       waterUniforms.uSunColor.value.set('#fff0d0');
-      waterUniforms.uFogColor.value.set('#bcd2de');
-      waterUniforms.uFogDensity.value = 0.0016;
+      waterUniforms.uFogColor.value.set('#a9c8dc');
+      waterUniforms.uFogDensity.value = 0.0013;
 
-      bgColor.set('#bcd2de');
-      fogObj.color.set('#bcd2de');
-      fogObj.density = 0.0016; // light daytime aerial perspective
+      bgColor.set('#a9c8dc');
+      fogObj.color.set('#a9c8dc');
+      fogObj.density = 0.0013; // light daytime aerial perspective
       scene.background = bgColor;
       scene.fog = fogObj;
 
       // Daylight sun key + bright sky/ground hemisphere fill.
       keyLight.color.set('#fff1dc');
       keyLight.intensity = 3.6;
-      hemiLight.color.set('#bcd6ea');
-      hemiLight.groundColor.set('#5a6b52');
+      hemiLight.color.set('#c8e0f2');
+      hemiLight.groundColor.set('#71835f');
       hemiLight.intensity = 1.45;
-      rimLight.color.set('#cfe4f4');
-      rimLight.intensity = 0.28;
+      hemiLight.intensity += 0.15; // folded rim 0.28
 
       warmLanternMat.emissiveIntensity = 0.25; // lanterns off by day
-      leafUniforms.uLeafStrength.value = 0.22;
-      leafUniforms.uLeafTint.value.setRGB(1.12, 1.18, 1.05);
+      leafUniforms.uLeafStrength.value = 0.3;
+      leafUniforms.uLeafTint.value.setRGB(1.22, 1.3, 1.12);
       leafUniforms.uLeafDesat.value = 0.08;
       leafUniforms.uLeafSnow.value = 0.0;
       wheelPatchMat.opacity = 0.60;
@@ -2405,6 +2440,9 @@ export function buildLagoMap(
     },
     updateSky: (dt: number) => {
       atmosphere.step(dt);
+      // God-ray shafts are opacity 0 at night/rain/snow: don't pay
+      // additive DoubleSide overdraw for invisible planes.
+      godRayGroup.visible = godRayMat.opacity > 0.001;
       skyElapsed += dt;
       skyUniforms.uTime.value = skyElapsed;
       leafUniforms.uLeafTime.value = skyElapsed;
@@ -2412,7 +2450,7 @@ export function buildLagoMap(
       waterUniforms.uTime.value = skyElapsed;
     },
     dispose: () => {
-      scene.remove(group, keyLight, keyLight.target, hemiLight, rimLight, ...lakePointLights);
+      scene.remove(group, keyLight, keyLight.target, hemiLight, ...lakePointLights);
       for (const d of disposables) d.dispose();
     },
   };

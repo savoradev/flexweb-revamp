@@ -442,6 +442,13 @@ export function buildHazardLightRig(
   };
 
   // Forward- & rear-facing amber SpotLights cast warm orange spill onto dark asphalt with ZERO hotspot on hood or trunk!
+  // Iteration 5 audit: kept as 2 spots. They cost a full BRDF per lit
+  // fragment even at intensity 0 (forward renderer, no early-out), but
+  // the alternatives all change the blink read: 1 central PointLight
+  // washes roof/hood orange (light sits ~0.1-0.8 m from paint vs 2 m+
+  // from asphalt), folding into headlight/taillight spots flashes the
+  // white beam / red brake spill amber. Angle/distance cuts save
+  // nothing (attenuation is computed, then BRDF runs regardless).
   const frontAmberLight = new THREE.SpotLight('#ff7e00', 0, 18, Math.PI * 0.48, 0.78, 1.35);
   frontAmberLight.position.set(
     0 - frontParentL.position.x,
@@ -911,16 +918,14 @@ function applyDriverFacingDashboardUVs(mesh: THREE.Mesh, curvedScreen = false): 
   mesh.geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
 }
 
-function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.30): THREE.MeshPhysicalMaterial {
-  const sideGlass = new THREE.MeshPhysicalMaterial({
+function createSideTintedGlass(ownedMaterials: THREE.Material[], opacity = 0.30): THREE.MeshStandardMaterial {
+  // Standard, not Physical (iteration 5): base dielectric lobe at
+  // roughness 0.016 already mirrors the sky; clearcoat was a second
+  // lobe x ~10 lights for the same highlight. See materials.ts.
+  const sideGlass = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#283a42'),
     metalness: 0.0,
     roughness: 0.016,
-    ior: 1.52,
-    reflectivity: 1.0,
-    specularIntensity: 1.0,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.014,
     transparent: true,
     opacity: Math.min(0.32, opacity),
     depthWrite: false,
@@ -1069,11 +1074,11 @@ function upgradeGltfMaterial(
   combinedDashMat: THREE.MeshStandardMaterial,
   dashboardMeshes: Set<THREE.Mesh>,
   sharedTireMat: THREE.MeshStandardMaterial,
-  sharedSideGlassMat: THREE.MeshPhysicalMaterial,
+  sharedSideGlassMat: THREE.MeshStandardMaterial,
   sharedAlumMat: THREE.MeshStandardMaterial,
   sharedAlcantaraMat: THREE.MeshStandardMaterial,
   sharedStitchMat: THREE.MeshStandardMaterial,
-  sharedLaserBlueMat: THREE.MeshPhysicalMaterial
+  sharedLaserBlueMat: THREE.MeshStandardMaterial
 ): void {
   const srcMat = mesh.material as THREE.MeshStandardMaterial | undefined;
   const matName = srcMat?.name ?? '';
@@ -1833,9 +1838,24 @@ function upgradeGltfMaterial(
 
   // Preserve textured/standard materials with crisp sRGB & anisotropy
   if (srcMat && srcMat.isMeshStandardMaterial) {
+    // Iteration 5: body paint is always re-materialised above, so a
+    // preserved material is interior/trim/screen. If the GLB shipped
+    // KHR clearcoat/anisotropy, that second GGX lobe is evaluated for
+    // every dynamic light on mostly-small interior fragments: strip
+    // it (clearcoat=0 drops USE_CLEARCOAT from the program).
+    const phys = srcMat as THREE.MeshPhysicalMaterial;
+    if (phys.isMeshPhysicalMaterial) {
+      phys.clearcoat = 0;
+      phys.anisotropy = 0;
+    }
     if (srcMat.map) {
       srcMat.map.colorSpace = THREE.SRGBColorSpace;
-      srcMat.map.anisotropy = maxAniso;
+      // Car/interior textures sit near the camera, rarely at grazing
+      // angles like road grain: AF 4 vs 8 is invisible here and halves
+      // texture taps on minified interior fragments. (The controller's
+      // tier traverse may retune later; that only lowers it further
+      // on Auto tier 2.)
+      srcMat.map.anisotropy = Math.min(4, maxAniso);
       ownedTextures.push(srcMat.map);
       srcMat.roughness = 0.36;
       srcMat.metalness = 0.24;
@@ -2212,14 +2232,12 @@ export async function loadAdaptedGltfBMW(
     roughness: 0.52,
     envMapIntensity: 0.72,
   });
-  const sharedLaserBlueMat = new THREE.MeshPhysicalMaterial({
+  const sharedLaserBlueMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#1974ff'),
     emissive: new THREE.Color('#0c54d4'),
     emissiveIntensity: 0.52,
     metalness: 0.28,
-    roughness: 0.12,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.04,
+    roughness: 0.10, // was 0.12 + clearcoat 1.0 (thin accent stripes)
     envMapIntensity: 1.45,
   });
   ownedMaterials.push(sharedAlumMat, sharedAlcantaraMat, sharedStitchMat, sharedLaserBlueMat);

@@ -1408,3 +1408,40 @@ test('Prompt 3 Crash Finesse Suite: 64 frontal, 100 pole, 200 frontal cabin crus
 
 
 
+
+// Iteration 5: impact solver time budget. h and the substep sequence
+// never change (crush trajectory identical); only how much sim time a
+// slow frame advances is capped/trimmed.
+test('impact budget: dt=1/60 plan is exactly the historical plan at every speed', async () => {
+  const { impactSolverPlan } = await import('./softBodyPhysics');
+  for (const kmh of [64, 100, 160, 200]) {
+    const plan = impactSolverPlan(1 / 60, kmh, 5); // absurd cost: still untrimmed
+    const fixedH = kmh > 160 ? 1 / 1800 : 1 / 1000;
+    assert.equal(plan.substeps, Math.ceil((1 / 60) / fixedH), `${kmh} substeps`);
+    assert.ok(Math.abs(plan.h - (1 / 60) / plan.substeps) < 1e-12);
+    assert.equal(plan.budgeted, false);
+    assert.ok(Math.abs(plan.simDt - 1 / 60) < 1e-12);
+  }
+});
+
+test('impact budget: 50 ms frame capped to 1/30 sim, trimmed to ~12 ms at Hugo-Mac cost', async () => {
+  const { impactSolverPlan, IMPACT_SOLVER_BUDGET_MS } = await import('./softBodyPhysics');
+  // Unknown cost: cap only (90 -> 60 substeps at 200 km/h).
+  const capped = impactSolverPlan(0.05, 200, 0);
+  assert.equal(capped.substeps, 60);
+  assert.ok(Math.abs(capped.simDt - 1 / 30) < 1e-9);
+  // Measured 0.71 ms/substep (64 ms / 90 substeps): budget trims to
+  // the 1/90 sim floor, predicted solver time ~14 ms, same h.
+  const trimmed = impactSolverPlan(0.05, 200, 0.71);
+  assert.equal(trimmed.budgeted, true);
+  assert.equal(trimmed.h, capped.h);
+  assert.ok(trimmed.simDt >= 1 / 90 - 1e-9, `sim floor ${trimmed.simDt}`);
+  assert.ok(
+    trimmed.substeps * 0.71 <= IMPACT_SOLVER_BUDGET_MS + 3,
+    `predicted ${(trimmed.substeps * 0.71).toFixed(1)}ms`
+  );
+  // 160 km/h, 0.8 ms/substep: 15 substeps, ~14.7 ms sim, ~12 ms solver.
+  const at160 = impactSolverPlan(0.05, 160, 0.8);
+  assert.equal(at160.substeps, 15);
+  assert.ok(Math.abs(at160.simDt - 15 * (1 / 30) / 34) < 1e-9); // h = cappedDt/34 planned
+});

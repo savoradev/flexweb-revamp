@@ -411,7 +411,16 @@ function buildMaterials(
     // under the 1.35 bloom threshold. Dedicated materials so the
     // cabin carpet/rubber stay as dark as before.
     trunkCarpet: std({ color: '#59616b', roughness: 0.96, metalness: 0.0, bumpMap: alcantaraBump ?? undefined, bumpScale: 1.0, envMapIntensity: 0.45, emissive: '#2e343c', emissiveIntensity: 0.55 }),
-    spareTire: std({ color: '#3a3f46', roughness: 0.92, metalness: 0.0, envMapIntensity: 0.5, emissive: '#22262c', emissiveIntensity: 0.7 }),
+    // Iter5: the iter4 spare DID draw (the red jack bars from the same
+    // builder were visible) but read as flat floor: dark tyre ring +
+    // near-black spokes over a fully metallic rim disc that takes no
+    // diffuse light in the shadowed tub. Tyre albedo/emissive up, and
+    // a dedicated rim material with low metalness so hemisphere/trunk
+    // light actually shades it, bright against the dark recess.
+    // DoubleSide rules out any backface-culling surprise on the
+    // merged torus/cylinder shells (few hundred tris, trunk only).
+    spareTire: std({ color: '#4d545e', roughness: 0.9, metalness: 0.0, envMapIntensity: 0.55, emissive: '#2c3138', emissiveIntensity: 0.85, side: THREE.DoubleSide }),
+    spareRim: std({ color: '#dde3ea', roughness: 0.38, metalness: 0.45, envMapIntensity: 0.9, emissive: '#454c55', emissiveIntensity: 0.55, side: THREE.DoubleSide }),
     trunkLamp: std({ color: '#fff2d8', roughness: 0.4, metalness: 0.0, emissive: '#ffdfae', emissiveIntensity: 0.9 }),
   };
 }
@@ -977,16 +986,20 @@ function buildHoodLiner(
  * Measured shell: lid z -2.50..-1.67, underside y 0.92..1.09,
  * rear panel top y 0.93 at z -2.41..-2.57.
  *
- * Iter4 (Mac playtest: spare invisible, flat black bottom): the old
- * spare was a plain black cylinder (top y 0.64) on near-black carpet
- * in a shadowed tub — from a low rear camera the rear panel (top
- * 0.93) also occludes anything that low. Now the floor sits at
- * y 0.50, the spare is a real tyre + spoked rim with its top at
- * y ~0.77 (still 15 cm under the liner), the scissor jack stands
- * beside it in red/steel, and dedicated lighter trunk materials +
- * an emissive trunk lamp make the whole tub readable. Everything
- * stays merged per material: no extra draw calls beyond the three
- * new trunk materials.
+ * Iter4 (Mac playtest: spare invisible, flat black bottom): floor at
+ * y 0.50, tyre + spoked rim, red/steel jack, lighter trunk materials
+ * + emissive trunk lamp. Iter5 (still invisible in zoom, triangle and
+ * jack bars visible, flat bottom): geometry/occlusion ruled out —
+ * no original-model triangle covers the tub volume, frustumCulled is
+ * false, and the jack from the same builder drew fine. The tyre/rim
+ * themselves shaded to a flat dark disc: near-black spokes over a
+ * fully metallic rim disc (no diffuse response in the shadowed tub),
+ * thin tyre flush with the floor, no cast shadow. Now the tyre is
+ * thicker and proud (top y ~0.80, liner at 0.904), tread blocks +
+ * light sidewall ring give silhouette, the rim is deep-dish with
+ * bright low-metalness spokes/lip over a dark recess, red hold-down
+ * straps cross the crown, and the spare casts onto the floor.
+ * Everything stays merged per material.
  */
 function buildTrunk(
   mats: Record<string, THREE.Material>,
@@ -999,7 +1012,7 @@ function buildTrunk(
   tub.box('trunkCarpet', 1.24, 0.44, 0.03, 0, 0.7, -1.55); // seatback bulkhead
   tub.box('trunkCarpet', 1.24, 0.38, 0.03, 0, 0.69, -2.35); // rear panel inner
   // Spare-wheel well ring the tyre sits in + carpet seam strips.
-  tub.torus('trimDark', 0.345, 0.022, 0.22, 0.505, -2.0, Math.PI / 2, 0, 0);
+  tub.torus('trimDark', 0.36, 0.022, 0.18, 0.505, -1.98, Math.PI / 2, 0, 0);
   tub.box('trimDark', 1.16, 0.012, 0.03, 0, 0.503, -1.62);
   tub.box('trimDark', 1.16, 0.012, 0.03, 0, 0.503, -2.3);
   // Tie-down rings in the four floor corners.
@@ -1020,27 +1033,55 @@ function buildTrunk(
   const tubMeshes = tub.build('mus_trunk_tub', ownedGeometries);
 
   const spare = new PartBuilder(mats);
-  const sx = 0.22;
-  const sz = -2.0;
-  // Tyre: sidewall drum + rounded shoulders, top y ~0.73.
-  spare.cyl('spareTire', 0.3, 0.3, 0.17, sx, 0.6, sz, 'y', 28);
-  spare.torus('spareTire', 0.262, 0.048, sx, 0.685, sz, Math.PI / 2, 0, 0);
-  spare.torus('spareTire', 0.262, 0.048, sx, 0.52, sz, Math.PI / 2, 0, 0);
-  // Raised sidewall ring + lettering band so the tyre reads as a tyre.
-  spare.torus('trimDark', 0.245, 0.012, sx, 0.7, sz, Math.PI / 2, 0, 0);
-  // Rim: machined disc, 5 dark spokes, hub, lug nuts, valve stem.
-  spare.cyl('machinedAlu', 0.19, 0.19, 0.035, sx, 0.7, sz, 'y', 24);
+  const sx = 0.18;
+  const sz = -1.98;
+  // Iter5 spare, rebuilt to read as a 3D wheel from above-rear, not a
+  // flat dark disc: thicker tyre sitting proud of the floor (top
+  // y ~0.80, still 10 cm under the lid liner at y 0.904), tread
+  // blocks around the circumference for silhouette/parallax, a light
+  // sidewall ring, and a deep-dish rim: dark recessed well, bright
+  // lip ring and 5 raised bright spokes (the inverse of iter4's
+  // black spokes on a metallic disc that shaded to black).
+  spare.cyl('spareTire', 0.305, 0.305, 0.22, sx, 0.63, sz, 'y', 32);
+  spare.torus('spareTire', 0.262, 0.052, sx, 0.735, sz, Math.PI / 2, 0, 0);
+  spare.torus('spareTire', 0.262, 0.052, sx, 0.545, sz, Math.PI / 2, 0, 0);
+  // Tread blocks: chunky lugs proud of the sidewall drum.
+  for (let i = 0; i < 28; i++) {
+    const a = (i / 28) * Math.PI * 2;
+    spare.box('spareTire', 0.055, 0.2, 0.035,
+      sx + Math.cos(a) * 0.308, 0.63, sz + Math.sin(a) * 0.308, 0, -a, 0);
+  }
+  // Light sidewall ring + raised lettering band.
+  spare.torus('spareRim', 0.252, 0.011, sx, 0.752, sz, Math.PI / 2, 0, 0);
+  spare.torus('trimDark', 0.232, 0.01, sx, 0.762, sz, Math.PI / 2, 0, 0);
+  // Deep-dish rim: dark recess, bright lip, raised bright spokes.
+  spare.cyl('trimDark', 0.195, 0.195, 0.03, sx, 0.72, sz, 'y', 28);
+  spare.torus('spareRim', 0.192, 0.02, sx, 0.745, sz, Math.PI / 2, 0, 0);
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * Math.PI * 2 + 0.3;
-    spare.box('trimDark', 0.075, 0.028, 0.3, sx, 0.715, sz, 0, a, 0);
-    spare.cyl('machinedAlu', 0.015, 0.015, 0.03,
-      sx + Math.cos(a) * 0.088, 0.73, sz + Math.sin(a) * 0.088, 'y', 6);
+    // Spoke from hub to lip, raised above the recess.
+    spare.box('spareRim', 0.062, 0.035, 0.19,
+      sx + Math.cos(a) * 0.105, 0.752, sz + Math.sin(a) * 0.105, 0, -a + Math.PI / 2, 0);
+    spare.cyl('spareRim', 0.016, 0.016, 0.035,
+      sx + Math.cos(a) * 0.082, 0.775, sz + Math.sin(a) * 0.082, 'y', 6);
   }
-  spare.cyl('machinedAlu', 0.058, 0.058, 0.055, sx, 0.72, sz, 'y', 16);
-  spare.bar('trimAlu', [sx + 0.16, 0.71, sz + 0.1], [sx + 0.185, 0.745, sz + 0.115], 0.008, 6);
+  spare.cyl('spareRim', 0.06, 0.065, 0.06, sx, 0.765, sz, 'y', 18);
+  spare.bar('trimAlu', [sx + 0.16, 0.75, sz + 0.1], [sx + 0.19, 0.79, sz + 0.12], 0.009, 6);
+  // Hold-down straps crossed over the tyre to the floor tie-downs:
+  // flat webbing segments over the crown and down both sidewalls.
+  for (const rot of [0.5, 0.5 + Math.PI / 2]) {
+    const dx = Math.cos(rot);
+    const dz = Math.sin(rot);
+    spare.box('accentRed', 0.055, 0.014, 0.52, sx, 0.8, sz, 0, -rot + Math.PI / 2, 0);
+    for (const sgn of [1, -1] as const) {
+      spare.box('accentRed', 0.055, 0.3, 0.014,
+        sx + dx * sgn * 0.315, 0.66, sz + dz * sgn * 0.315,
+        dz * sgn * 0.18, -rot + Math.PI / 2, -dx * sgn * 0.18);
+    }
+  }
   // Orange hold-down wing nut clamping the spare to the well.
-  spare.cyl('coverOrange', 0.02, 0.02, 0.05, sx, 0.755, sz, 'y', 10);
-  spare.box('coverOrange', 0.17, 0.026, 0.05, sx, 0.775, sz, 0, 0.5, 0);
+  spare.cyl('coverOrange', 0.022, 0.022, 0.055, sx, 0.815, sz, 'y', 10);
+  spare.box('coverOrange', 0.19, 0.03, 0.055, sx, 0.84, sz, 0, 0.5, 0);
   // Scissor jack standing beside the spare (driver side), red/steel.
   const jx = -0.34; // crank ring at jx-0.24 stays inside the wall (x -0.605)
   const jz = -2.08;
@@ -1057,6 +1098,9 @@ function buildTrunk(
   spare.bar('machinedAlu', [-0.55, 0.525, -1.86], [-0.22, 0.525, -1.78], 0.013, 8);
   spare.cyl('trimDark', 0.028, 0.028, 0.05, -0.2, 0.53, -1.775, 'x', 6);
   const spareMeshes = spare.build('mus_trunk_spare', ownedGeometries);
+  // Cast onto the tub floor: the contact shadow is the depth cue that
+  // stops the wheel reading as a flat painted disc (iter5).
+  for (const mesh of spareMeshes) mesh.castShadow = true;
 
   const liner = new PartBuilder(mats);
   liner.box('trunkCarpet', 1.1, 0.014, 0.72, 0, 0.925, -1.95, -0.04, 0, 0);

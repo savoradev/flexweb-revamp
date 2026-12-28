@@ -267,6 +267,12 @@ export class CarMeshDeformer {
   private readonly rotEuler = new THREE.Euler();
   private readonly rotMat = new THREE.Matrix4();
   private normalCursor = 0;
+  // CPU-skinning scratch, reused every frame (was allocated per update).
+  private readonly hoodPoseScratch: HoodPose = {
+    ox: 0, oy: 0, oz: 0, rx: 1, ry: 0, rz: 0,
+    ux: 0, uy: 1, uz: 0, fx: 0, fy: 0, fz: 1,
+  };
+  private readonly hoodScratch = new Float64Array(3);
   private impactFrameCounter = 0;
   private hasVertexDeformed = false;
   private settledFinalized = false;
@@ -1173,13 +1179,12 @@ export class CarMeshDeformer {
     // Raised-hood rigid blend (CPU mirror of the GPU shader, hoodPanel.ts):
     // the panel rotates about its rear hinges keeping length + crown,
     // instead of the old additive lever that flattened it into a sheet.
-    const hoodPose: HoodPose = {
-      ox: pose.x, oy: pose.y, oz: pose.z,
-      rx: prx, ry: pry, rz: prz,
-      ux: pux, uy: puy, uz: puz,
-      fx: pfx, fy: pfy, fz: pfz,
-    };
-    const hoodScratch = new Float64Array(3);
+    const hoodPose = this.hoodPoseScratch;
+    hoodPose.ox = pose.x; hoodPose.oy = pose.y; hoodPose.oz = pose.z;
+    hoodPose.rx = prx; hoodPose.ry = pry; hoodPose.rz = prz;
+    hoodPose.ux = pux; hoodPose.uy = puy; hoodPose.uz = puz;
+    hoodPose.fx = pfx; hoodPose.fy = pfy; hoodPose.fz = pfz;
+    const hoodScratch = this.hoodScratch;
 
     const doorPopL = rv ? rv[rd + 12] : physics.getHingedPanelAngle('doorL');
     const doorPopR = rv ? rv[rd + 13] : physics.getHingedPanelAngle('doorR');
@@ -2365,6 +2370,10 @@ function markInstanceSpan(
 }
 
 function markAttributeFull(attr: THREE.BufferAttribute): void {
+  // Drop any queued partial ranges first: three uploads ONLY the
+  // recorded spans when ranges exist, so a full rewrite queued after
+  // a partial span in the same frame would leave ghosts outside it.
+  attr.clearUpdateRanges();
   attr.needsUpdate = true;
 }
 
@@ -2793,7 +2802,7 @@ export class CrashEffectsSystem {
 
   private readonly puddleMesh: THREE.Mesh;
   private readonly puddleGeo: THREE.BufferGeometry;
-  private readonly puddleMat: THREE.MeshPhysicalMaterial;
+  private readonly puddleMat: THREE.MeshStandardMaterial;
   private puddleRadius = 0;
   private puddleTargetBoost = 0;
 
@@ -2831,7 +2840,7 @@ export class CrashEffectsSystem {
     this.debrisMesh = new THREE.InstancedMesh(this.debrisGeo, this.debrisMat, this.debrisCount);
     this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.debrisMesh.frustumCulled = false;
-    this.debrisMesh.visible = false;
+    this.debrisMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.debrisMesh);
 
     const paintPalette = ['#0b5c42', '#0a523b', '#0d684b', '#141922', '#0b5c42'];
@@ -2864,7 +2873,7 @@ export class CrashEffectsSystem {
     this.trimMesh = new THREE.InstancedMesh(this.trimGeo, this.trimMat, this.trimCount);
     this.trimMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.trimMesh.frustumCulled = false;
-    this.trimMesh.visible = false;
+    this.trimMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.trimMesh);
 
     const trimPalette = ['#0d1016', '#161b24', '#1f2632', '#0a0d12', '#262d38'];
@@ -2898,7 +2907,7 @@ export class CrashEffectsSystem {
     this.metalChunkMesh = new THREE.InstancedMesh(this.metalChunkGeo, this.metalChunkMat, this.metalChunkCount);
     this.metalChunkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.metalChunkMesh.frustumCulled = false;
-    this.metalChunkMesh.visible = false;
+    this.metalChunkMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.metalChunkMesh);
 
     const metalPalette = ['#8f97a3', '#6b7280', '#a9b2be', '#525866', '#b8c0cc'];
@@ -2934,7 +2943,7 @@ export class CrashEffectsSystem {
     this.lensMesh = new THREE.InstancedMesh(this.lensGeo, this.lensMat, this.lensCount);
     this.lensMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.lensMesh.frustumCulled = false;
-    this.lensMesh.visible = false;
+    this.lensMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.lensMesh);
 
     const lensPalette = ['#f2f8ff', '#d8ecff', '#f59e0b', '#dc2626', '#eef6ff'];
@@ -2969,7 +2978,7 @@ export class CrashEffectsSystem {
     this.sparkMesh = new THREE.InstancedMesh(this.sparkGeo, this.sparkMat, this.sparkCount);
     this.sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.sparkMesh.frustumCulled = false;
-    this.sparkMesh.visible = false;
+    this.sparkMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.sparkMesh);
 
     const sparkPalette = ['#ffffff', '#fff3a8', '#ffd166', '#ffaa33', '#ff7e1a'];
@@ -3005,7 +3014,7 @@ export class CrashEffectsSystem {
     this.glassMesh = new THREE.InstancedMesh(this.glassGeo, this.glassMat, this.glassCount);
     this.glassMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.glassMesh.frustumCulled = false;
-    this.glassMesh.visible = false;
+    this.glassMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.glassMesh);
 
     const glassTint = ['#e6f4ff', '#c6ddf2', '#f0f8ff', '#a8c2d8'];
@@ -3059,7 +3068,7 @@ export class CrashEffectsSystem {
     this.steamPoints = new THREE.Points(this.steamGeo, this.steamMat);
     this.steamPoints.frustumCulled = false;
     this.steamPoints.renderOrder = 12;
-    this.steamPoints.visible = false;
+    this.steamGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
     this.group.add(this.steamPoints);
 
     // 3B. Volumetric dark oil & engine-bay smoke plume
@@ -3094,7 +3103,7 @@ export class CrashEffectsSystem {
     this.smokePoints = new THREE.Points(this.smokeGeo, this.smokeMat);
     this.smokePoints.frustumCulled = false;
     this.smokePoints.renderOrder = 13;
-    this.smokePoints.visible = false;
+    this.smokeGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
     this.group.add(this.smokePoints);
 
     // 3C. Compact high-speed engine-bay fire tongues + flickering dynamic orange PointLight
@@ -3129,11 +3138,16 @@ export class CrashEffectsSystem {
     this.firePoints = new THREE.Points(this.fireGeo, this.fireMat);
     this.firePoints.frustumCulled = false;
     this.firePoints.renderOrder = 14;
-    this.firePoints.visible = false;
+    this.fireGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
     this.group.add(this.firePoints);
 
     this.fireLight = new THREE.PointLight('#ff6a18', 0, 8.5, 1.8);
-    this.fireLight.visible = false;
+    // NEVER toggle visible on this light: adding/removing a point
+    // light changes NUM_POINT_LIGHTS and recompiles every lit
+    // material in the scene in one frame — a prime suspect in the
+    // 126 ms submit spike at 160/200 km/h (fire starts at impact).
+    // Intensity 0 = identical image, compiled once at load. Cost:
+    // one extra point light in lit shaders, always.
     this.group.add(this.fireLight);
 
     // 4. Organic irregular glossy dark coolant & engine-oil puddle texture
@@ -3166,19 +3180,20 @@ export class CrashEffectsSystem {
     puddleTex.colorSpace = THREE.SRGBColorSpace;
     this.puddleGeo = new THREE.PlaneGeometry(2.1, 2.1);
     this.puddleGeo.rotateX(-Math.PI / 2);
-    this.puddleMat = new THREE.MeshPhysicalMaterial({
+    // Iter5: Standard, not Physical clearcoat — base lobe at roughness
+    // 0.04 already mirrors the sky; clearcoat added a 2nd GGX lobe
+    // evaluated for every light on a transparent ground plane.
+    this.puddleMat = new THREE.MeshStandardMaterial({
       map: puddleTex,
-      roughness: 0.06,
+      roughness: 0.04,
       metalness: 0.18,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
       transparent: true,
       opacity: 0.92,
       depthWrite: false,
     });
     this.puddleMesh = new THREE.Mesh(this.puddleGeo, this.puddleMat);
     this.puddleMesh.position.set(0, 0.015, 0);
-    this.puddleMesh.visible = false;
+    this.puddleMesh.scale.set(0, 1, 0); // prewarm: visible, zero area
     this.puddleMesh.renderOrder = 4;
     this.group.add(this.puddleMesh);
 
@@ -3214,7 +3229,7 @@ export class CrashEffectsSystem {
     this.dustPoints = new THREE.Points(this.dustGeo, this.dustMat);
     this.dustPoints.frustumCulled = false;
     this.dustPoints.renderOrder = 11;
-    this.dustPoints.visible = false;
+    this.dustGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
     this.group.add(this.dustPoints);
 
     // 5B. Dedicated tire smoke / spray (white-grey rubber smoke,
@@ -3251,7 +3266,7 @@ export class CrashEffectsSystem {
     this.tireSmokePoints = new THREE.Points(this.tireSmokeGeo, this.tireSmokeMat);
     this.tireSmokePoints.frustumCulled = false;
     this.tireSmokePoints.renderOrder = 11;
-    this.tireSmokePoints.visible = false;
+    this.tireSmokeGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
     this.group.add(this.tireSmokePoints);
 
     // 6. High-res anisotropic 4-wheel continuous feathered Michelin Pilot Sport 4S rubber skid ribbons (1 draw call!)
@@ -3397,7 +3412,7 @@ export class CrashEffectsSystem {
     this.skidMesh = new THREE.Mesh(this.skidGeo, this.skidMat);
     this.skidMesh.frustumCulled = false;
     this.skidMesh.renderOrder = 3;
-    this.skidMesh.visible = false;
+    this.skidGeo.setDrawRange(0, 0); // prewarm: visible, zero quads
     this.group.add(this.skidMesh);
 
     // 7. Glossy dripping coolant & motor-oil droplets falling from punctured engine bay to feed the puddle progressively
@@ -3412,7 +3427,7 @@ export class CrashEffectsSystem {
     this.fluidDropMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.fluidDropMesh.frustumCulled = false;
     this.fluidDropMesh.renderOrder = 9;
-    this.fluidDropMesh.visible = false;
+    this.fluidDropMesh.count = 0; // prewarm/count-gated, stays visible
     const oilCol = new THREE.Color('#101518');
     const coolantCol = new THREE.Color('#10b981');
     for (let i = 0; i < this.fluidDropCount; i++) {
@@ -3679,7 +3694,9 @@ export class CrashEffectsSystem {
     const scale = Math.max(0.15, Math.min(1.5, event.intensity));
     // Smoothly proportional to scrape violence & speed: tiny 2-3 sparks at low speed, intense 12-17 streak showers at high speed!
     const count = Math.max(2, Math.round(1 + scale * 11));
-    this.sparkMesh.visible = true;
+    // Raise draw count so step() enters the pool this frame; step()
+    // then trims it to the true active span.
+    this.sparkMesh.count = this.sparkCount;
     let spawned = 0;
     for (let i = 0; i < this.sparkCount && spawned < count; i++) {
       const s = this.sparks[i];
@@ -3710,8 +3727,11 @@ export class CrashEffectsSystem {
     poleX: number,
     poleZ: number
   ): boolean {
-    if (!mesh.visible) return false;
+    // Count-gated, not visible-gated (prewarm above): scan the <=170
+    // slots, draw only up to the highest active (incl. settled on
+    // the ground) index.
     let anyActive = false;
+    let span = 0;
     let dirtyMin = -1;
     let dirtyMax = -1;
     const drag = Math.exp(-dragRate * dt);
@@ -3720,6 +3740,7 @@ export class CrashEffectsSystem {
 
     for (let i = 0; i < pool.length; i++) {
       const p = pool[i];
+      if (p.active) span = i + 1;
       if (!p.active || p.settled) continue;
 
       // CRITICAL: NEVER abandon an unsettled or airborne shard! Keep stepping until it physically hits the ground and rests!
@@ -3801,6 +3822,7 @@ export class CrashEffectsSystem {
       dirtyMax = i;
     }
 
+    mesh.count = span;
     if (dirtyMin >= 0) {
       markInstanceSpan(mesh, dirtyMin, dirtyMax);
     }
@@ -3851,9 +3873,10 @@ export class CrashEffectsSystem {
    */
   public applyReplayDebris(visual: Float32Array): void {
     const pools = this.replayDebrisPools();
+    const spans = [0, 0, 0, 0, 0];
     for (const { pieces, mesh } of pools) {
       for (let i = 0; i < pieces.length; i++) mesh.setMatrixAt(i, _HIDDEN_MATRIX);
-      mesh.visible = false;
+      mesh.count = 0;
       markAttributeFull(mesh.instanceMatrix);
     }
     for (let d = 0; d < REPLAY_MAX_DEBRIS; d++) {
@@ -3869,7 +3892,8 @@ export class CrashEffectsSystem {
       this.dummy.scale.set(visual[o + 8], visual[o + 9], visual[o + 10]);
       this.dummy.updateMatrix();
       mesh.setMatrixAt(index, this.dummy.matrix);
-      mesh.visible = true;
+      if (index + 1 > spans[pool]) spans[pool] = index + 1;
+      mesh.count = spans[pool];
       // No update range here: the full hide above must upload whole,
       // a range would restrict the upload to the shown span only.
       mesh.instanceMatrix.needsUpdate = true;
@@ -3877,20 +3901,30 @@ export class CrashEffectsSystem {
   }
 
   /** Full live debris instance snapshot for exact restore after replay. */
-  public snapshotReplayDebris(): { matrices: Float32Array[]; visible: boolean[] } {
+  public snapshotReplayDebris(): {
+    matrices: Float32Array[];
+    visible: boolean[];
+    counts: number[];
+  } {
     const pools = this.replayDebrisPools();
     return {
       matrices: pools.map(({ mesh }) => new Float32Array(mesh.instanceMatrix.array as Float32Array)),
       visible: pools.map(({ mesh }) => mesh.visible),
+      counts: pools.map(({ mesh }) => mesh.count),
     };
   }
 
-  public restoreReplayDebris(snap: { matrices: Float32Array[]; visible: boolean[] }): void {
+  public restoreReplayDebris(snap: {
+    matrices: Float32Array[];
+    visible: boolean[];
+    counts?: number[];
+  }): void {
     const pools = this.replayDebrisPools();
     for (let i = 0; i < pools.length; i++) {
       (pools[i].mesh.instanceMatrix.array as Float32Array).set(snap.matrices[i]);
       markAttributeFull(pools[i].mesh.instanceMatrix);
       pools[i].mesh.visible = snap.visible[i];
+      pools[i].mesh.count = snap.counts?.[i] ?? pools[i].pieces.length;
     }
   }
 
@@ -4087,7 +4121,8 @@ export class CrashEffectsSystem {
     let anySpark = false;
     let sparkDirtyMin = -1;
     let sparkDirtyMax = -1;
-    if (this.sparkMesh.visible) {
+    let sparkSpan = 0;
+    if (this.sparkMesh.count > 0) {
       for (let i = 0; i < this.sparkCount; i++) {
         const s = this.sparks[i];
         if (!s.active) continue;
@@ -4101,6 +4136,7 @@ export class CrashEffectsSystem {
         }
         anySpark = true;
         anyActive = true;
+        sparkSpan = i + 1;
         if (sparkDirtyMin < 0) sparkDirtyMin = i;
         sparkDirtyMax = i;
         s.vy -= 11.2 * dt;
@@ -4134,7 +4170,7 @@ export class CrashEffectsSystem {
         this.dummy.updateMatrix();
         this.sparkMesh.setMatrixAt(i, this.dummy.matrix);
       }
-      this.sparkMesh.visible = anySpark;
+      this.sparkMesh.count = sparkSpan;
       if (sparkDirtyMin >= 0) {
         markInstanceSpan(this.sparkMesh, sparkDirtyMin, sparkDirtyMax);
       }
@@ -4196,7 +4232,8 @@ export class CrashEffectsSystem {
 
     let anySteam = false;
     let steamDirty = false;
-    if (shouldEmitSteam || this.steamPoints.visible) {
+    let steamSpan = 0;
+    if (shouldEmitSteam || this.steamGeo.drawRange.count > 0) {
       const steamDecay = Math.exp(-0.55 * dt);
       for (let i = 0; i < this.steamCount; i++) {
         const sp = this.steamParticles[i];
@@ -4212,6 +4249,7 @@ export class CrashEffectsSystem {
         }
         anySteam = true;
         steamDirty = true;
+        steamSpan = i + 1;
         sp.x += sp.vx * dt;
         sp.y += sp.vy * dt;
         sp.z += sp.vz * dt;
@@ -4227,7 +4265,7 @@ export class CrashEffectsSystem {
         this.steamAlphas[i] = fadeIn * fadeOut * 0.54;
         this.steamRots[i] = sp.rot;
       }
-      this.steamPoints.visible = anySteam;
+      this.steamGeo.setDrawRange(0, steamSpan);
       if (steamDirty) {
         this.steamGeo.attributes.position.needsUpdate = true;
         this.steamGeo.attributes.aSize.needsUpdate = true;
@@ -4316,7 +4354,8 @@ export class CrashEffectsSystem {
       }
       let anyTireSmoke = false;
       let tireSmokeDirty = false;
-      if (this.tireSmokePoints.visible || rearIntensity > 0.02 || frontIntensity > 0.02) {
+      let tireSmokeSpan = 0;
+      if (this.tireSmokeGeo.drawRange.count > 0 || rearIntensity > 0.02 || frontIntensity > 0.02) {
         const drag = Math.exp(-0.55 * dt);
         for (let i = 0; i < this.tireSmokeCount; i++) {
           const sp = this.tireSmokeParticles[i];
@@ -4332,6 +4371,7 @@ export class CrashEffectsSystem {
           }
           anyTireSmoke = true;
           tireSmokeDirty = true;
+          tireSmokeSpan = i + 1;
           sp.vx *= drag;
           sp.vz *= drag;
           sp.vy *= Math.exp(-0.55 * dt);
@@ -4349,7 +4389,7 @@ export class CrashEffectsSystem {
           this.tireSmokeAlphas[i] = fadeIn * fadeOut * this.tireSmokePeak[i];
           this.tireSmokeRots[i] = sp.rot;
         }
-        this.tireSmokePoints.visible = anyTireSmoke;
+        this.tireSmokeGeo.setDrawRange(0, tireSmokeSpan);
         if (anyTireSmoke) anyActive = true;
         if (tireSmokeDirty) {
           this.tireSmokeGeo.attributes.position.needsUpdate = true;
@@ -4397,7 +4437,8 @@ export class CrashEffectsSystem {
 
     let anySmoke = false;
     let smokeDirty = false;
-    if (shouldEmitSmoke || this.smokePoints.visible) {
+    let smokeSpan = 0;
+    if (shouldEmitSmoke || this.smokeGeo.drawRange.count > 0) {
       const smokeDecay = Math.exp(-0.38 * dt);
       const smokePeakAlpha = Math.min(0.56, 0.24 + engSmoke * 0.24 + engFire * 0.16);
       for (let i = 0; i < this.smokeCount; i++) {
@@ -4414,6 +4455,7 @@ export class CrashEffectsSystem {
         }
         anySmoke = true;
         smokeDirty = true;
+        smokeSpan = i + 1;
         sm.x += sm.vx * dt;
         sm.y += sm.vy * dt;
         sm.z += sm.vz * dt;
@@ -4429,7 +4471,7 @@ export class CrashEffectsSystem {
         this.smokeAlphas[i] = fadeIn * fadeOut * smokePeakAlpha;
         this.smokeRots[i] = sm.rot;
       }
-      this.smokePoints.visible = anySmoke;
+      this.smokeGeo.setDrawRange(0, smokeSpan);
       if (smokeDirty) {
         this.smokeGeo.attributes.position.needsUpdate = true;
         this.smokeGeo.attributes.aSize.needsUpdate = true;
@@ -4443,7 +4485,6 @@ export class CrashEffectsSystem {
     if (fireActive) {
       this.fireFlickerPhase += dt * 19.5;
       const flicker = 0.78 + 0.22 * Math.sin(this.fireFlickerPhase) * Math.cos(this.fireFlickerPhase * 1.7);
-      this.fireLight.visible = true;
       this.fireLight.position.set(
         0.5 * (engNode.x + engNodeRear.x),
         Math.max(0.55, 0.5 * (engNode.y + engNodeRear.y) + 0.42),
@@ -4473,14 +4514,14 @@ export class CrashEffectsSystem {
           }
         }
       }
-    } else if (this.fireLight.visible) {
-      this.fireLight.visible = false;
+    } else if (this.fireLight.intensity !== 0) {
       this.fireLight.intensity = 0;
     }
 
     let anyFire = false;
     let fireDirty = false;
-    if (fireActive || this.firePoints.visible) {
+    let fireSpan = 0;
+    if (fireActive || this.fireGeo.drawRange.count > 0) {
       for (let i = 0; i < this.fireCount; i++) {
         const fp = this.fireParticles[i];
         if (!fp.active) continue;
@@ -4495,6 +4536,7 @@ export class CrashEffectsSystem {
         }
         anyFire = true;
         fireDirty = true;
+        fireSpan = i + 1;
         fp.x += fp.vx * dt;
         fp.y += fp.vy * dt;
         fp.z += fp.vz * dt;
@@ -4509,7 +4551,7 @@ export class CrashEffectsSystem {
         this.fireAlphas[i] = fadeIn * fadeOut * 0.42;
         this.fireRots[i] = fp.rot;
       }
-      this.firePoints.visible = anyFire;
+      this.fireGeo.setDrawRange(0, fireSpan);
       if (fireDirty) {
         this.fireGeo.attributes.position.needsUpdate = true;
         this.fireGeo.attributes.aSize.needsUpdate = true;
@@ -4550,7 +4592,8 @@ export class CrashEffectsSystem {
     let anyFluidDrops = false;
     let fluidDirtyMin = -1;
     let fluidDirtyMax = -1;
-    if (fluidLeaking || this.fluidDropMesh.visible) {
+    let fluidSpan = 0;
+    if (fluidLeaking || this.fluidDropMesh.count > 0) {
       for (let i = 0; i < this.fluidDropCount; i++) {
         const fd = this.fluidDrops[i];
         if (!fd.active) continue;
@@ -4580,6 +4623,7 @@ export class CrashEffectsSystem {
           continue;
         }
         anyFluidDrops = true;
+        fluidSpan = i + 1;
         if (fluidDirtyMin < 0) fluidDirtyMin = i;
         fluidDirtyMax = i;
         const stretchY = Math.min(4.2, 1.35 + Math.abs(fd.vy) * 0.55);
@@ -4589,7 +4633,7 @@ export class CrashEffectsSystem {
         this.dummy.updateMatrix();
         this.fluidDropMesh.setMatrixAt(i, this.dummy.matrix);
       }
-      this.fluidDropMesh.visible = anyFluidDrops;
+      this.fluidDropMesh.count = fluidSpan;
       if (fluidDirtyMin >= 0) {
         markInstanceSpan(this.fluidDropMesh, fluidDirtyMin, fluidDirtyMax);
       }
@@ -4610,6 +4654,7 @@ export class CrashEffectsSystem {
     // 5. Concrete impact dust & mist plume update
     let anyDust = false;
     let dustDirty = false;
+    let dustSpan = 0;
     const airDrag = Math.exp(-2.1 * dt);
     const dustVyDrag = Math.exp(-1.4 * dt);
     for (let i = 0; i < this.dustCount; i++) {
@@ -4627,6 +4672,7 @@ export class CrashEffectsSystem {
       anyDust = true;
       anyActive = true;
       dustDirty = true;
+      dustSpan = i + 1;
       dp.vx *= airDrag;
       dp.vz *= airDrag;
       dp.vy *= dustVyDrag;
@@ -4644,7 +4690,7 @@ export class CrashEffectsSystem {
       this.dustAlphas[i] = fadeIn * fadeOut * 0.28;
       this.dustRots[i] = dp.rot;
     }
-    this.dustPoints.visible = anyDust;
+    this.dustGeo.setDrawRange(0, dustSpan);
     if (dustDirty) {
       this.dustGeo.attributes.position.needsUpdate = true;
       this.dustGeo.attributes.aSize.needsUpdate = true;
@@ -4806,7 +4852,7 @@ export class CrashEffectsSystem {
 
     // Age fade: sweep twice a second, marks hold ~25 s then fade to 60 s.
     this.skidFadeTimer += dt;
-    if (this.skidFadeTimer >= 0.5 && this.skidMesh.visible) {
+    if (this.skidFadeTimer >= 0.5 && this.skidGeo.drawRange.count > 0) {
       this.skidFadeTimer = 0;
       let fadeDirty = false;
       const alphaAttr = this.skidGeo.attributes.aAlpha as THREE.BufferAttribute;
@@ -4834,7 +4880,7 @@ export class CrashEffectsSystem {
     }
 
     if (this.skidDirtyFrame) {
-      this.skidMesh.visible = true;
+      this.skidGeo.setDrawRange(0, Infinity);
       // Ranges recorded per quad in emitSkidQuad: upload spans only.
       this.skidGeo.attributes.position.needsUpdate = true;
       this.skidGeo.attributes.uv.needsUpdate = true;
@@ -4851,24 +4897,24 @@ export class CrashEffectsSystem {
       this.tireSmokeParticles[i].active = false;
       this.tireSmokeAlphas[i] = 0;
     }
-    this.tireSmokePoints.visible = false;
+    this.tireSmokeGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
     this.tireSmokeGeo.attributes.aAlpha.needsUpdate = true;
   }
 
   public reset(): void {
-    this.debrisMesh.visible = false;
-    this.trimMesh.visible = false;
-    this.sparkMesh.visible = false;
-    this.glassMesh.visible = false;
-    this.steamPoints.visible = false;
-    this.smokePoints.visible = false;
-    this.firePoints.visible = false;
-    this.dustPoints.visible = false;
-    this.tireSmokePoints.visible = false;
-    this.puddleMesh.visible = false;
-    this.skidMesh.visible = false;
-    this.fluidDropMesh.visible = false;
-    this.fireLight.visible = false;
+    this.debrisMesh.count = 0; // prewarm/count-gated, stays visible
+    this.trimMesh.count = 0; // prewarm/count-gated, stays visible
+    this.sparkMesh.count = 0; // prewarm/count-gated, stays visible
+    this.glassMesh.count = 0; // prewarm/count-gated, stays visible
+    this.steamGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.smokeGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.fireGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.dustGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.tireSmokeGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.puddleMesh.scale.set(0, 1, 0); // prewarm: visible, zero area
+    this.skidGeo.setDrawRange(0, 0); // prewarm: visible, zero quads
+    this.fluidDropMesh.count = 0; // prewarm/count-gated, stays visible
+    this.fireLight.intensity = 0; // never visible-toggle (recompile)
     this.fireLight.intensity = 0;
     this.skidAlphas.fill(0);
     this.skidBaseAlphas.fill(0);
@@ -4912,14 +4958,14 @@ export class CrashEffectsSystem {
       this.trimMesh.setMatrixAt(i, _HIDDEN_MATRIX);
     }
     markAttributeFull(this.trimMesh.instanceMatrix);
-    this.metalChunkMesh.visible = false;
+    this.metalChunkMesh.count = 0; // prewarm/count-gated, stays visible
     for (let i = 0; i < this.metalChunkCount; i++) {
       this.metalChunks[i].active = false;
       this.metalChunks[i].settled = false;
       this.metalChunkMesh.setMatrixAt(i, _HIDDEN_MATRIX);
     }
     markAttributeFull(this.metalChunkMesh.instanceMatrix);
-    this.lensMesh.visible = false;
+    this.lensMesh.count = 0; // prewarm/count-gated, stays visible
     for (let i = 0; i < this.lensCount; i++) {
       this.lensShards[i].active = false;
       this.lensShards[i].settled = false;
@@ -5002,8 +5048,8 @@ export class CrashEffectsSystem {
     for (let i = 0; i < this.fireCount; i++) if (this.fireParticles[i].active) count++;
     for (let i = 0; i < this.dustCount; i++) if (this.dustParticles[i].active) count++;
     for (let i = 0; i < this.tireSmokeCount; i++) if (this.tireSmokeParticles[i].active) count++;
-    if (this.puddleMesh.visible) count++;
-    if (this.skidMesh.visible) count++;
+    if (this.puddleAnchored) count++;
+    if (this.skidGeo.drawRange.count > 0) count++;
     return count;
   }
 

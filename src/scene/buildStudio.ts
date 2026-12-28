@@ -303,7 +303,7 @@ export function createAutomotiveStudioEnvironment(
       // no matter the exposure). Lago now matches its sky dome.
       uZenith: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#2e6db4' : '#2e5a80') : isDark ? '#070d18' : '#010205'
+          isDay ? (isLago ? '#1f62ad' : '#2e5a80') : isDark ? '#070d18' : '#010205'
         ),
       },
       uMidSky: {
@@ -313,7 +313,7 @@ export function createAutomotiveStudioEnvironment(
       },
       uHorizon: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#dcecf2' : '#e6eef0') : isDark ? '#3a4658' : '#060c18'
+          isDay ? (isLago ? '#c4e0ee' : '#e6eef0') : isDark ? '#3a4658' : '#060c18'
         ),
       },
       uCloudLit: {
@@ -341,7 +341,7 @@ export function createAutomotiveStudioEnvironment(
       uSunBoost: { value: isDay ? (isLago ? 4.5 : 7.0) : isDark ? 0.15 : 0.05 }, // diffuse dusk: no hard sun blob, broad sky streak
       uSunDir: {
         value: isLago
-          ? new THREE.Vector3(-20, 46, 34).normalize() // = Lago sunOffset, ~49 deg frank day
+          ? new THREE.Vector3(-8, 68, 30).normalize() // = Lago sunOffset iter5, ~65 deg frank day
           : new THREE.Vector3(0.56, 0.44, -0.70).normalize(),
       },
       uIsLago: { value: isLago ? 1.0 : 0.0 },
@@ -2933,9 +2933,11 @@ export function buildAutomotiveStudio(
   hemiLight.position.set(0, 30, 0);
   scene.add(hemiLight);
 
-  const rimLight = new THREE.DirectionalLight('#bfd8f8', 0.20);
-  rimLight.position.set(-15, 11, 20);
-  scene.add(rimLight);
+  // Iteration 5: no rim DirectionalLight (see buildLago.ts): maps are
+  // built once, weather/theme only blend intensities, so the faint
+  // rim is folded permanently into the hemisphere fill (+55% of the
+  // old rim intensity per theme); env map keeps the specular edge.
+  // One fewer directional BRDF on every lit fragment, all modes.
 
   let shadowsAllowed = true;
   let currentThemeId: StudioId = 'daylight';
@@ -3168,7 +3170,7 @@ export function buildAutomotiveStudio(
     skyUniforms.uGround.value, skyUniforms.uCloudLit.value, skyUniforms.uCloudShade.value,
     skyUniforms.uSunColor.value, puddleUniforms.uSkyHorizon.value,
     puddleUniforms.uSkyZenith.value, floorMat.color, centerDashMat.color,
-    keyLight.color, hemiLight.color, hemiLight.groundColor, rimLight.color,
+    keyLight.color, hemiLight.color, hemiLight.groundColor,
   ]) atmosphere.registerColor(c);
   const regNum = (get: () => number, set: (v: number) => void) =>
     atmosphere.registerNumber(get, set);
@@ -3195,7 +3197,6 @@ export function buildAutomotiveStudio(
   regNum(() => wheelShadowMat.opacity, (v) => { wheelShadowMat.opacity = v; });
   regNum(() => keyLight.intensity, (v) => { keyLight.intensity = v; });
   regNum(() => hemiLight.intensity, (v) => { hemiLight.intensity = v; });
-  regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
   regNum(() => displayedExposure, setDisplayedExposure);
   regNum(() => displayedEnvBase, setDisplayedEnvBase);
   regNum(() => lampLevel, (v) => { lampLevel = v; });
@@ -3446,8 +3447,8 @@ export function buildAutomotiveStudio(
         hemiLight.intensity = theme.hemiIntensity;
       }
 
-      rimLight.color.set(theme.rimColor);
-      rimLight.intensity = theme.rimIntensity * (isRain ? 0.4 : isSnow ? 0.55 : 1.0);
+      // Folded rim (iteration 5): +55% of old rim into hemi fill.
+      hemiLight.intensity += theme.rimIntensity * (isRain ? 0.4 : isSnow ? 0.55 : 1.0) * 0.55;
 
       lampLevel = gridLampLevel(theme.id, currentWeather);
       syncLampMaterials();

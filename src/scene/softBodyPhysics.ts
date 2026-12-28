@@ -698,6 +698,68 @@ export function nodeHitsCrashPrimitive(
 }
 
 /**
+ * Impact solver time budget (iteration 5, Hugo playtest 2026-12-28:
+ * physics 33-64 ms on the impact frames at 160/200 km/h, EMA frame
+ * 62-99 ms — a slow frame fed dt=50 ms, i.e. 90 substeps at 1800 Hz,
+ * which made the next frame slower still: the classic spiral).
+ *
+ * The substep size h and the substep sequence are NEVER changed, so
+ * the crush trajectory per simulated second is identical (64/100/
+ * 160/200 km/h reference crush unchanged, revalidated by the
+ * euroNcap/softBodyPhysics tests at dt=1/60). What changes is only
+ * how much simulated time one rendered frame may advance:
+ *   - hard cap 1/30 s of sim per step() call (was 50 ms);
+ *   - when the caller already runs below ~45 fps (dt > 1/45) and the
+ *     measured cost per substep is known, substeps are trimmed so
+ *     the solver predicts <= ~12 ms, with a 1/90 s sim floor so the
+ *     crash always progresses. The excess becomes brief, smooth
+ *     slow-motion at the impact peak instead of a 10-15 fps slideshow
+ *     that is dilated anyway.
+ * At dt <= 1/45 (every 60 fps frame, every unit test) the plan is
+ * exactly the old one: same substep count, same h.
+ */
+export const IMPACT_SOLVER_BUDGET_MS = 12;
+export const IMPACT_SOLVER_MAX_SIM_DT = 1 / 30;
+export const IMPACT_SOLVER_MIN_SIM_DT = 1 / 90;
+
+export interface ImpactSolverPlan {
+  substeps: number;
+  /** Substep size, identical to the unbudgeted plan. */
+  h: number;
+  /** Simulated seconds this call advances (substeps * h). */
+  simDt: number;
+  /** True when the time budget trimmed substeps. */
+  budgeted: boolean;
+}
+
+export function impactSolverPlan(
+  dt: number,
+  targetSpeedKmh: number,
+  emaMsPerSubstep: number,
+  // Car-to-car historically topped out at 1800 Hz; keep its h exact.
+  allow2400Hz = true
+): ImpactSolverPlan {
+  const fixedH =
+    allow2400Hz && targetSpeedKmh > 220
+      ? 1 / 2400
+      : targetSpeedKmh > 160
+        ? 1 / 1800
+        : 1 / 1000;
+  const maxSubsteps =
+    allow2400Hz && targetSpeedKmh > 220 ? 128 : targetSpeedKmh > 160 ? 96 : 54;
+  const cappedDt = Math.min(dt, IMPACT_SOLVER_MAX_SIM_DT);
+  const planned = Math.max(1, Math.min(maxSubsteps, Math.ceil(cappedDt / fixedH)));
+  const h = cappedDt / planned;
+  if (dt <= 1 / 45 || !(emaMsPerSubstep > 0)) {
+    return { substeps: planned, h, simDt: cappedDt, budgeted: false };
+  }
+  const allowed = Math.floor(IMPACT_SOLVER_BUDGET_MS / emaMsPerSubstep);
+  const minSubsteps = Math.min(planned, Math.ceil(IMPACT_SOLVER_MIN_SIM_DT / h));
+  const substeps = Math.max(minSubsteps, Math.min(planned, allowed));
+  return { substeps, h, simDt: substeps * h, budgeted: substeps < planned };
+}
+
+/**
  * Real-Time BeamNG.drive-style 3D Node, Beam & Elasto-Plastic Bending-Hinge Soft-Body Solver:
  *  - 118 JBeam nodes: 90 chassis/skin + 12 greenhouse roof + 12 internal engine bay + 4 physical wheel hubs
  *  - Physical 4-corner suspension beams (wishbones, MacPherson struts, tie-rods, halfshafts) with breakGroups
@@ -754,6 +816,28 @@ export class SoftBodyCarPhysics {
   private pendingSparkEvents: ScrapeSparkEvent[] = [];
   private sparkCooldown = 0;
   private breakEvalCounter = 0;
+  // Measured solver cost (iteration 5 budget above). 0 = unknown yet,
+  // first impact frame runs the capped-but-untrimmed plan.
+  private solverMsPerSubstepEma = 0;
+  /** Substeps executed by the last solver call (perf HUD). */
+  public lastSolverSubsteps = 0;
+  /** Simulated ms advanced by the last solver call (perf HUD). */
+  public lastSolverSimDtMs = 0;
+  /** True when the last solver call was trimmed by the time budget. */
+  public lastSolverBudgeted = false;
+
+  private recordSolverCost(elapsedMs: number, substeps: number): void {
+    if (substeps < 8 || !(elapsedMs > 0)) return;
+    const sample = elapsedMs / substeps;
+    // Fast to learn a spike, slow to forget it (same asymmetry as the
+    // frame EMA): one cheap post-crush frame must not re-arm 90
+    // substeps while the wreck is still folding.
+    const alpha =
+      this.solverMsPerSubstepEma === 0 || sample > this.solverMsPerSubstepEma
+        ? 0.5
+        : 0.15;
+    this.solverMsPerSubstepEma += (sample - this.solverMsPerSubstepEma) * alpha;
+  }
 
   public readonly hingedPanels: Record<HingedPanelId, HingedPanelState> = {
     hood: { latchBroken: false, hingeBroken: false, angleRad: 0, angVel: 0, maxAngleRad: 1.38 },
@@ -5759,16 +5843,21 @@ export class SoftBodyCarPhysics {
     }
 
     // 2. Full 1000–1800 Hz Exact 3D 6-DOF Elasto-Plastic Node & Beam Solver
-    const fixedH = this.targetSpeedKmh > 220 ? 1 / 2400 : this.targetSpeedKmh > 160 ? 1 / 1800 : 1 / 1000;
-    const maxSubsteps = this.targetSpeedKmh > 220 ? 128 : this.targetSpeedKmh > 160 ? 96 : 54;
-    const substeps = Math.max(1, Math.min(maxSubsteps, Math.ceil(clampedDt / fixedH)));
-    const h = clampedDt / substeps;
-
-    for (let s = 0; s < substeps; s++) {
-      this.stepPhysicsSubstep(h, wallZ);
+    // Time-budgeted (see impactSolverPlan): same h, same substep
+    // sequence, only fewer of them on a frame that is already slow.
+    const plan = impactSolverPlan(clampedDt, this.targetSpeedKmh, this.solverMsPerSubstepEma);
+    const solverT0 = performance.now();
+    for (let s = 0; s < plan.substeps; s++) {
+      this.stepPhysicsSubstep(plan.h, wallZ);
     }
+    if (this.impactStartTime >= 0) {
+      this.recordSolverCost(performance.now() - solverT0, plan.substeps);
+    }
+    this.lastSolverSubsteps = plan.substeps;
+    this.lastSolverSimDtMs = plan.simDt * 1000;
+    this.lastSolverBudgeted = plan.budgeted;
 
-    this.finalizeStepSettle(clampedDt);
+    this.finalizeStepSettle(plan.simDt);
   }
 
   /**
@@ -8119,20 +8208,38 @@ export class SoftBodyCarPhysics {
     }
 
     // 2. Coupled 1000–1800 Hz Elasto-Plastic Substep Loop + Progressive Mutual Vehicle-to-Vehicle Contact
+    // Same time budget as step(): the per-substep cost fed to the plan
+    // is both cars summed, so the pair predicts <= ~12 ms together.
     const maxSpdKmh = Math.max(carA.targetSpeedKmh, carB.targetSpeedKmh);
-    const fixedH = maxSpdKmh > 160 ? 1 / 1800 : 1 / 1000;
-    const maxSubsteps = maxSpdKmh > 160 ? 96 : 54;
-    const substeps = Math.max(1, Math.min(maxSubsteps, Math.ceil(clampedDt / fixedH)));
-    const h = clampedDt / substeps;
-
-    for (let s = 0; s < substeps; s++) {
+    const plan = impactSolverPlan(
+      clampedDt,
+      maxSpdKmh,
+      carA.solverMsPerSubstepEma + carB.solverMsPerSubstepEma,
+      false
+    );
+    const h = plan.h;
+    const solverT0 = performance.now();
+    for (let s = 0; s < plan.substeps; s++) {
       if (carA.phase === 'impact') carA.stepPhysicsSubstep(h, wallZ);
       if (carB.phase === 'impact') carB.stepPhysicsSubstep(h, wallZ);
       SoftBodyCarPhysics.resolveVehicleContact(carA, carB, h);
     }
+    const solverElapsedMs = performance.now() - solverT0;
+    if (carA.impactStartTime >= 0 || carB.impactStartTime >= 0) {
+      // Store half the combined cost on each car so their sum stays
+      // the measured pair cost for the next plan.
+      carA.recordSolverCost(solverElapsedMs / 2, plan.substeps);
+      carB.recordSolverCost(solverElapsedMs / 2, plan.substeps);
+    }
+    carA.lastSolverSubsteps = plan.substeps;
+    carB.lastSolverSubsteps = plan.substeps;
+    carA.lastSolverSimDtMs = plan.simDt * 1000;
+    carB.lastSolverSimDtMs = plan.simDt * 1000;
+    carA.lastSolverBudgeted = plan.budgeted;
+    carB.lastSolverBudgeted = plan.budgeted;
 
-    if (carA.phase === 'impact') carA.finalizeStepSettle(clampedDt);
-    if (carB.phase === 'impact') carB.finalizeStepSettle(clampedDt);
+    if (carA.phase === 'impact') carA.finalizeStepSettle(plan.simDt);
+    if (carB.phase === 'impact') carB.finalizeStepSettle(plan.simDt);
   }
 
   private static resolveVehicleContact(

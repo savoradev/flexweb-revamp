@@ -9,7 +9,7 @@ import { computeDamagedPaintMaterialParams } from './vehicleStateRules';
  * Safe to compose before JBeamGpuSkinningState.patchMaterial().
  */
 export function applyAutomotiveGlassFresnel(
-  mat: THREE.MeshPhysicalMaterial,
+  mat: THREE.MeshStandardMaterial,
   directOpacity: number,
   grazingOpacity: number
 ): void {
@@ -44,18 +44,18 @@ export const TIRE_SNOW_UNIFORM = { value: 0 };
 
 export interface CarMaterials {
   paint: THREE.MeshPhysicalMaterial;
-  carbon: THREE.MeshPhysicalMaterial;
+  carbon: THREE.MeshStandardMaterial;
   carbonRoof: THREE.MeshPhysicalMaterial;
   satinBlackTrim: THREE.MeshStandardMaterial;
-  glossBlackTrim: THREE.MeshPhysicalMaterial;
+  glossBlackTrim: THREE.MeshStandardMaterial;
   panelGapDark: THREE.MeshStandardMaterial;
   radiatorDepth: THREE.MeshStandardMaterial;
   blackChrome: THREE.MeshStandardMaterial;
   exhaustSoot: THREE.MeshStandardMaterial;
   chrome: THREE.MeshStandardMaterial;
-  windshieldGlass: THREE.MeshPhysicalMaterial;
-  tintedGlass: THREE.MeshPhysicalMaterial;
-  headlightLens: THREE.MeshPhysicalMaterial;
+  windshieldGlass: THREE.MeshStandardMaterial;
+  tintedGlass: THREE.MeshStandardMaterial;
+  headlightLens: THREE.MeshStandardMaterial;
   headlightCavity: THREE.MeshStandardMaterial;
   drlBlade: THREE.MeshStandardMaterial;
   headlightOptic: THREE.MeshStandardMaterial;
@@ -71,7 +71,7 @@ export interface CarMaterials {
   headlightOpticSoft: THREE.MeshStandardMaterial;
   taillightBladeSoft: THREE.MeshStandardMaterial;
   turnSignalAmber: THREE.MeshStandardMaterial;
-  taillightLens: THREE.MeshPhysicalMaterial;
+  taillightLens: THREE.MeshStandardMaterial;
   taillightBlade: THREE.MeshStandardMaterial;
   reverseLight: THREE.MeshStandardMaterial;
   reflectorRed: THREE.MeshStandardMaterial;
@@ -81,7 +81,7 @@ export interface CarMaterials {
   alloyMachined: THREE.MeshStandardMaterial;
   alloyForgedDark: THREE.MeshStandardMaterial;
   brakeRotor: THREE.MeshStandardMaterial;
-  brakeCaliper: THREE.MeshPhysicalMaterial;
+  brakeCaliper: THREE.MeshStandardMaterial;
   caliperLogo: THREE.MeshStandardMaterial;
   bmwRoundel: THREE.MeshStandardMaterial;
   m4Badge: THREE.MeshStandardMaterial;
@@ -118,6 +118,17 @@ export interface CarMaterials {
   dispose: () => void;
 }
 
+/**
+ * Iteration 5 (GPU fragment): clearcoat is reserved for the hero
+ * surfaces (paint + carbon roof). Every other former
+ * MeshPhysicalMaterial is now MeshStandardMaterial: clearcoat adds a
+ * second GGX lobe evaluated for EVERY dynamic light (~10/fragment)
+ * plus a second env sample, and on glass/lenses/mirrors/alloy the
+ * base layer already is a near-mirror dielectric/metal (standard F0
+ * 0.04 ~= ior 1.52), so the second lobe was paying full price for a
+ * highlight the base layer already produces. Roughness/env nudges
+ * below compensate the lost lobe. Bloom threshold (1.35) untouched.
+ */
 export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials {
   // Two-stage metallic clearcoat automotive paint (balanced base metallic flop + crisp dielectric clearcoat)
   const paint = new THREE.MeshPhysicalMaterial({
@@ -135,17 +146,14 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   });
 
   // Rich dark 2x2 twill carbon fiber for mirrors, splitter, skirts & bladed diffuser (readable weave & sculpting!)
-  const carbon = new THREE.MeshPhysicalMaterial({
+  const carbon = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#9ea9b8'),
     map: textures.carbonColor,
     bumpMap: textures.carbonBump,
     bumpScale: 0.010,
     metalness: 0.14,
-    roughness: 0.34,
-    specularIntensity: 0.55,
-    clearcoat: 0.65,
-    clearcoatRoughness: 0.10,
-    envMapIntensity: 0.85,
+    roughness: 0.30, // was 0.34 + clearcoat 0.65: tighter base lobe replaces it
+    envMapIntensity: 1.02, // was 0.85: sky streak the clearcoat used to add
   });
 
   // Dedicated near-black woven carbon-fiber roof panel with crisp glossy clearcoat (readable 2x2 twill weave + sky reflection!)
@@ -171,14 +179,11 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   });
 
   // Gloss-black Shadowline window surround, roof ditch mouldings & slim B-pillars (crisp dark graphite gloss!)
-  const glossBlackTrim = new THREE.MeshPhysicalMaterial({
+  const glossBlackTrim = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#10151d'),
     metalness: 0.05,
-    roughness: 0.12,
-    specularIntensity: 0.85,
-    clearcoat: 0.96,
-    clearcoatRoughness: 0.04,
-    envMapIntensity: 1.05,
+    roughness: 0.10, // was 0.12 + clearcoat 0.96 (thin trim: lobe was invisible)
+    envMapIntensity: 1.12,
   });
 
   // Ultra-dark panel shutline gaps & wheel-well liners (zero light gray plastic!)
@@ -219,15 +224,10 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   });
 
   // Realistic laminated optical windshield glass: crystal-clear view of cabin straight-on + crisp sky Fresnel reflections
-  const windshieldGlass = new THREE.MeshPhysicalMaterial({
+  const windshieldGlass = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#16242e'),
     metalness: 0.0,
     roughness: 0.016,
-    ior: 1.52,
-    reflectivity: 1.0,
-    specularIntensity: 1.0,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.014,
     transparent: true,
     opacity: 0.18,
     depthWrite: false,
@@ -236,15 +236,10 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   });
   applyAutomotiveGlassFresnel(windshieldGlass, 0.16, 0.68); // direct: cabin/cockpit readable; grazing: near-black reflective like the reference
 
-  const tintedGlass = new THREE.MeshPhysicalMaterial({
+  const tintedGlass = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#101c24'),
     metalness: 0.0,
     roughness: 0.016,
-    ior: 1.52,
-    reflectivity: 1.0,
-    specularIntensity: 1.0,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.014,
     transparent: true,
     opacity: 0.24,
     depthWrite: false,
@@ -254,13 +249,10 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   applyAutomotiveGlassFresnel(tintedGlass, 0.24, 0.74);
 
   // Crystal-clear flush curved polycarbonate headlight outer cover revealing sculpted inner projectors & reflectors
-  const headlightLens = new THREE.MeshPhysicalMaterial({
+  const headlightLens = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#eaf3ff'),
     metalness: 0.0,
     roughness: 0.016,
-    ior: 1.52,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.015,
     transparent: true,
     opacity: 0.14,
     depthWrite: false,
@@ -305,15 +297,12 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   });
 
   // Jewel-like lightly smoked polycarbonate taillight lens revealing deep 3D LED/OLED signature blades
-  const taillightLens = new THREE.MeshPhysicalMaterial({
+  const taillightLens = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#3a060b'),
     emissive: new THREE.Color('#000000'),
     emissiveIntensity: 0.0,
     metalness: 0.0,
     roughness: 0.018,
-    ior: 1.52,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.016,
     transparent: true,
     opacity: 0.14,
     depthWrite: false,
@@ -352,13 +341,10 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     metalness: 0.22,
   });
 
-  const mirrorGlass = new THREE.MeshPhysicalMaterial({
+  const mirrorGlass = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#eef5fc'),
     metalness: 0.98,
     roughness: 0.018,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.012,
-    reflectivity: 1.0,
     envMapIntensity: 1.9,
     side: THREE.DoubleSide,
   });
@@ -386,21 +372,17 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
   });
 
   // Bi-Color Forged Performance Wheels: diamond-cut metallic spoke faces + rich satin gunmetal barrels
-  const alloyMachined = new THREE.MeshPhysicalMaterial({
+  const alloyMachined = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#dce3ec'),
     metalness: 0.94,
-    roughness: 0.21,
-    clearcoat: 0.55,
-    clearcoatRoughness: 0.08,
+    roughness: 0.18, // was 0.21 + clearcoat 0.55 over metal (redundant lobe)
     envMapIntensity: 1.15,
   });
 
-  const alloyForgedDark = new THREE.MeshPhysicalMaterial({
+  const alloyForgedDark = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#667182'),
     metalness: 0.88,
-    roughness: 0.28,
-    clearcoat: 0.52,
-    clearcoatRoughness: 0.10,
+    roughness: 0.25, // was 0.28 + clearcoat 0.52 over metal
     envMapIntensity: 1.15,
   });
   alloyForgedDark.onBeforeCompile = (shader) => {
@@ -437,7 +419,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float faceRough = smoothstep(0.54, 0.86, abs(normalize(vAlloyObjNorm).x));
-        roughnessFactor = mix(0.34, 0.20, faceRough);`
+        roughnessFactor = mix(0.31, 0.17, faceRough);`
       );
   };
   alloyForgedDark.customProgramCacheKey = () => 'alloy-bicolor-forged-v1';
@@ -452,12 +434,10 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     envMapIntensity: 1.42,
   });
 
-  const brakeCaliper = new THREE.MeshPhysicalMaterial({
+  const brakeCaliper = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#d81822'),
     metalness: 0.34,
-    roughness: 0.18,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.05,
+    roughness: 0.15, // was 0.18 + clearcoat 1.0 (small part behind spokes)
     envMapIntensity: 1.38,
   });
 
@@ -792,10 +772,10 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       tireSidewall.roughness = 0.88 + a * 0.08;
       // Rims: snow packed in the spokes = pale, matte, less metallic.
       alloyMachined.color.copy(ALLOY_MACHINED_BASE).lerp(SNOW_TINT, a * 0.72);
-      alloyMachined.roughness = 0.21 + a * 0.42;
+      alloyMachined.roughness = 0.18 + a * 0.42;
       alloyMachined.metalness = 0.94 - a * 0.45;
       alloyForgedDark.color.copy(ALLOY_DARK_BASE).lerp(SNOW_TINT, a * 0.78);
-      alloyForgedDark.roughness = 0.28 + a * 0.4;
+      alloyForgedDark.roughness = 0.25 + a * 0.4;
       alloyForgedDark.metalness = 0.88 - a * 0.42;
       brakeRotor.color.copy(ROTOR_BASE).lerp(SLUSH_TINT, Math.max(a * 0.35, d * 0.4));
       // Slush dirt low on the car (sills / arch liners / splitter).

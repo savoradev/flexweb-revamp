@@ -71,6 +71,9 @@ test('adjust interval: 250 ms down, 1000 ms up (hysteresis)', () => {
   assert.equal(adaptiveAdjustIntervalMs(19.6), 250);
   assert.equal(adaptiveAdjustIntervalMs(19.5), 1000);
   assert.equal(adaptiveAdjustIntervalMs(11), 1000);
+  // Severe impact EMA reacts in 120 ms.
+  assert.equal(adaptiveAdjustIntervalMs(62), 120);
+  assert.equal(adaptiveAdjustIntervalMs(99), 120);
 });
 
 test('msaa: capped at high pixel ratios, full at 100%', () => {
@@ -86,11 +89,11 @@ test('msaa: capped at high pixel ratios, full at 100%', () => {
 // Iteration 4: Auto floor raised 50% -> 80% (600x322 was unreadable
 // blur), paid for by structural gains; tiers engage earlier and
 // never kill bloom/shadows.
-test('auto: floor is 80%, never the old 50% blur', () => {
-  assert.equal(AUTO_RESOLUTION_FLOOR, 0.8);
+test('auto: floor is 87.5%, never the old 50%/80% pixelation', () => {
+  assert.equal(AUTO_RESOLUTION_FLOOR, 0.875);
   assert.equal(
-    nextAdaptivePixelRatio(0.8, 1.0, AUTO_RESOLUTION_FLOOR, 80, 30),
-    0.8
+    nextAdaptivePixelRatio(0.875, 1.0, AUTO_RESOLUTION_FLOOR, 80, 30),
+    0.875
   );
   assert.equal(
     nextAdaptivePixelRatio(1.0, 1.0, AUTO_RESOLUTION_FLOOR, 40, 30),
@@ -98,10 +101,19 @@ test('auto: floor is 80%, never the old 50% blur', () => {
   );
 });
 
-test('auto tier: engages at 34/42 ms, recovers only with headroom', () => {
-  assert.equal(nextAutoTier(0, 33), 0);
-  assert.equal(nextAutoTier(0, 35), 1);
-  assert.equal(nextAutoTier(1, 43), 2);
+test('auto: fine 6.25% steps land on 93.75% before the floor', () => {
+  // Mild overload (EMA just over the 30 ms budget): one fine step.
+  assert.equal(nextAdaptivePixelRatio(1.0, 1.0, AUTO_RESOLUTION_FLOOR, 32, 30), 0.9375);
+  assert.equal(nextAdaptivePixelRatio(0.9375, 1.0, AUTO_RESOLUTION_FLOOR, 32, 30), 0.875);
+  // Recovery is fine-grained too, dead band 24-30 ms.
+  assert.equal(nextAdaptivePixelRatio(0.875, 1.0, AUTO_RESOLUTION_FLOOR, 22, 30), 0.9375);
+  assert.equal(nextAdaptivePixelRatio(0.9375, 1.0, AUTO_RESOLUTION_FLOOR, 27, 30), 0.9375);
+});
+
+test('auto tier: engages at 31/38 ms, recovers only with headroom', () => {
+  assert.equal(nextAutoTier(0, 30), 0);
+  assert.equal(nextAutoTier(0, 32), 1);
+  assert.equal(nextAutoTier(1, 39), 2);
   assert.equal(nextAutoTier(2, 80), 2);
   assert.equal(nextAutoTier(2, 25), 2);
   assert.equal(nextAutoTier(2, 17), 1);
@@ -110,5 +122,5 @@ test('auto tier: engages at 34/42 ms, recovers only with headroom', () => {
 
 test('msaa: auto runs 2 samples at 100%', () => {
   assert.equal(msaaSamplesForQuality('auto', 1.0, false), 2);
-  assert.equal(msaaSamplesForQuality('auto', 0.8, false), 2);
+  assert.equal(msaaSamplesForQuality('auto', 0.875, false), 2);
 });

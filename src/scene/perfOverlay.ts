@@ -22,6 +22,8 @@ export interface PerfFrameStats {
   lastFrameMs: number;
   framesOver33Ms: number;
   framesOver50Ms: number;
+  /** Impact-spike frames (submit compile / physics spiral class). */
+  framesOver100Ms: number;
 }
 
 /**
@@ -59,6 +61,14 @@ export interface PerfExtraStats extends PerfSectionStats {
   simDtMs: number;
   /** simDt / raw frame time: < 1 means dilated (slow-motion) time. */
   timeScale: number;
+  /**
+   * Impact solver budget telemetry (iteration 5), optional until the
+   * controller wires physics.lastSolver* through: substeps executed,
+   * simulated ms advanced, and whether the 12 ms budget trimmed.
+   */
+  solverSubsteps?: number;
+  solverSimDtMs?: number;
+  solverBudgeted?: boolean;
 }
 
 export type PerfSnapshot = PerfFrameStats & Partial<PerfExtraStats>;
@@ -74,6 +84,7 @@ export class PerfStatsTracker {
   private lastMs = 0;
   private over33 = 0;
   private over50 = 0;
+  private over100 = 0;
 
   public record(frameMs: number): void {
     if (!(frameMs > 0) || !Number.isFinite(frameMs)) return;
@@ -83,6 +94,7 @@ export class PerfStatsTracker {
     if (frameMs > this.worstMs) this.worstMs = frameMs;
     if (frameMs > 33) this.over33++;
     if (frameMs > 50) this.over50++;
+    if (frameMs > 100) this.over100++;
   }
 
   public reset(): void {
@@ -92,6 +104,7 @@ export class PerfStatsTracker {
     this.lastMs = 0;
     this.over33 = 0;
     this.over50 = 0;
+    this.over100 = 0;
   }
 
   public snapshot(): PerfFrameStats {
@@ -104,6 +117,7 @@ export class PerfStatsTracker {
       lastFrameMs: this.lastMs,
       framesOver33Ms: this.over33,
       framesOver50Ms: this.over50,
+      framesOver100Ms: this.over100,
     };
   }
 }
@@ -193,12 +207,17 @@ export class PerfOverlay {
     this.el.textContent =
       `FPS ${st.fps.toFixed(1)}  frame avg ${st.avgFrameMs.toFixed(1)}ms ` +
       `last ${st.lastFrameMs.toFixed(1)} worst ${st.worstFrameMs.toFixed(1)}\n` +
-      `>33ms ${st.framesOver33Ms}  >50ms ${st.framesOver50Ms}  frames ${st.frames}\n` +
+      `>33ms ${st.framesOver33Ms}  >50ms ${st.framesOver50Ms}  >100ms ${st.framesOver100Ms}  frames ${st.frames}\n` +
       `res ${ex.resolutionPct.toFixed(0)}% (target ${ex.targetResolutionPct.toFixed(0)}%)  ` +
       `ema ${ex.emaFrameMs.toFixed(1)}ms\n` +
       `draws ${ex.drawCalls}  tris ${(ex.triangles / 1000).toFixed(0)}k  ` +
       `phase ${ex.physicsPhase}\n` +
-      `sim dt ${ex.simDtMs.toFixed(1)}ms  time x${ex.timeScale.toFixed(2)}\n` +
+      `sim dt ${ex.simDtMs.toFixed(1)}ms  time x${ex.timeScale.toFixed(2)}` +
+      (ex.solverSubsteps !== undefined
+        ? `  solver ${ex.solverSubsteps} sub/${(ex.solverSimDtMs ?? 0).toFixed(1)}ms` +
+          (ex.solverBudgeted ? ' BUDGET' : '')
+        : '') +
+      `\n` +
       `cpu step ${ex.cpuStepMs.toFixed(1)}ms (phys ${ex.physicsMs.toFixed(1)})  ` +
       `submit ${ex.renderSubmitMs.toFixed(1)}ms\n` +
       (ex.gpuMs >= 0
