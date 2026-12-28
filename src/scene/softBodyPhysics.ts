@@ -1096,6 +1096,9 @@ export class SoftBodyCarPhysics {
   }
   public wheelGroundY: [number, number, number, number] = [0, 0, 0, 0];
   public wheelCompression: [number, number, number, number] = [0, 0, 0, 0];
+  /** Tire contact per corner (FL, FR, RL, RR); false = airborne past droop. */
+  public wheelGrounded: [boolean, boolean, boolean, boolean] = [true, true, true, true];
+  public wheelLoadN: [number, number, number, number] = [0, 0, 0, 0];
   private prevWheelGroundY: [number, number, number, number] = [0, 0, 0, 0];
   private pendingSuspensionThump = 0;
 
@@ -4011,6 +4014,8 @@ export class SoftBodyCarPhysics {
     for (let c = 0; c < 4; c++) {
       this.wheelCompression[c] = vf.wheelCompression[c];
       this.wheelGroundY[c] = vf.wheelGroundY[c];
+      this.wheelGrounded[c] = vf.wheelGrounded[c];
+      this.wheelLoadN[c] = vf.wheelLoadN[c];
     }
     if (vf.pendingSuspensionThump > this.pendingSuspensionThump) {
       this.pendingSuspensionThump = vf.pendingSuspensionThump;

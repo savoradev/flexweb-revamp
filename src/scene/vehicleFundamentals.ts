@@ -1768,6 +1768,11 @@ export interface VFStepOutput {
   latG: number;
   wheelCompression: [number, number, number, number];
   wheelGroundY: [number, number, number, number];
+  /** Per-corner tire contact (FL, FR, RL, RR): false = wheel airborne
+   *  past full droop, zero load, zero grip. */
+  wheelGrounded: [boolean, boolean, boolean, boolean];
+  /** Per-corner vertical tire load (N), 0 when airborne. */
+  wheelLoadN: [number, number, number, number];
   pendingSuspensionThump: number;
   didUpshift: boolean;
   didDownshift: boolean;
@@ -1812,6 +1817,10 @@ export class VehicleFundamentalsSim {
   private prevWheelGroundY: [number, number, number, number] = [0, 0, 0, 0];
   wheelGroundY: [number, number, number, number] = [0, 0, 0, 0];
   wheelCompression: [number, number, number, number] = [0, 0, 0, 0];
+  wheelGrounded: [boolean, boolean, boolean, boolean] = [true, true, true, true];
+  wheelLoadN: [number, number, number, number] = [0, 0, 0, 0];
+  private prevDeflection: [number, number, number, number] = [0, 0, 0, 0];
+  private prevContactCount = 4;
 
   // Vehicle Fundamentals assist & speed states
   /** Active-spoiler aero set by the controller (Hyper GT; 0 = inert). */
@@ -1928,6 +1937,10 @@ export class VehicleFundamentalsSim {
     this.prevWheelGroundY = [groundY, groundY, groundY, groundY];
     this.wheelGroundY = [groundY, groundY, groundY, groundY];
     this.wheelCompression = [0, 0, 0, 0];
+    this.wheelGrounded = [true, true, true, true];
+    this.wheelLoadN = [0, 0, 0, 0];
+    this.prevDeflection = [0, 0, 0, 0];
+    this.prevContactCount = 4;
 
     const fx = Math.sin(yaw);
     const fz = Math.cos(yaw);
@@ -2380,9 +2393,13 @@ export class VehicleFundamentalsSim {
       const staticRear = (s.mass * GRAVITY * Lf) / L;
       const longTransfer = (s.mass * this.lastLongAccel * com.y) / L;
       const aeroN = this.aeroDownforceN(speed);
-      const fzFrontTotal = clamp(staticFront - longTransfer, 2200, 15500) + aeroN * 0.4;
+      // No load floor: an axle can fully unload (braking lift, crest,
+      // jump). Grip is mu * real vertical load, never a guaranteed
+      // minimum — Hugo 2026-12-28: infinite suspension/grip, wheels
+      // never left the ground.
+      const fzFrontTotal = clamp(staticFront - longTransfer, 0, 15500) + aeroN * 0.4;
       const fzRearTotal =
-        clamp(staticRear + longTransfer, 2200, 15500) + this.spoilerDownforceN + aeroN * 0.6;
+        clamp(staticRear + longTransfer, 0, 15500) + this.spoilerDownforceN + aeroN * 0.6;
 
       const swayScale = clamp(suspensionTuning.swayBarStiffness, 0, 2.2);
       const latTransferF =
@@ -2390,15 +2407,88 @@ export class VehicleFundamentalsSim {
       const latTransferR =
         ((s.mass * this.lastLatAccel * com.y) / (2 * rTrackHalf)) * (0.48 - 0.04 * swayScale);
 
-      // In VF (+X right), turning right gives lastLatAccel > 0 -> loads LEFT (-X) wheel
-      this.frontAxle.left.suspensionForce = clamp(fzFrontTotal * 0.5 + latTransferF, 600, 10500);
-      this.frontAxle.right.suspensionForce = clamp(fzFrontTotal * 0.5 - latTransferF, 600, 10500);
-      this.rearAxle.left.suspensionForce = clamp(fzRearTotal * 0.5 + latTransferR, 600, 10500);
-      this.rearAxle.right.suspensionForce = clamp(fzRearTotal * 0.5 - latTransferR, 600, 10500);
+      // Finite suspension travel per corner. Deflection d > 0 =
+      // compression (ground above the arch rest plane), d < 0 =
+      // extension toward droop. Past full droop the tire leaves the
+      // ground: zero load, zero grip, free spin. Load factor follows
+      // the spring (1 + d/staticDeflection) plus a mild damper term
+      // and a progressive bump-stop past maxBumpTravelM, so a
+      // delested wheel really loses grip and a compressed one gains
+      // it — total load is conserved to first order on flat ground
+      // (d = 0 everywhere), keeping 0-100/braking unchanged.
+      const maxBumpTravel = s.maxBumpTravelM ?? 0.12;
+      const cornerAxles = [s.frontAxle, s.frontAxle, s.rearAxle, s.rearAxle];
+      const cornerStatic = [staticFront / 2, staticFront / 2, staticRear / 2, staticRear / 2];
+      const baseLoad = [
+        fzFrontTotal * 0.5 + latTransferF,
+        fzFrontTotal * 0.5 - latTransferF,
+        fzRearTotal * 0.5 + latTransferR,
+        fzRearTotal * 0.5 - latTransferR,
+      ];
+      const cornerWheels = [
+        this.frontAxle.left,
+        this.frontAxle.right,
+        this.rearAxle.left,
+        this.rearAxle.right,
+      ];
+      let contactCount = 0;
+      for (let c = 0; c < 4; c++) {
+        const def = cornerDefs[c];
+        const axleS = cornerAxles[c];
+        const droop = clamp(
+          axleS.suspensionTravel - maxBumpTravel,
+          0.06,
+          axleS.suspensionTravel > 0.38 ? 0.16 : 0.11
+        );
+        const d =
+          effG[c] -
+          (this.heave - rideHeightM - (def.lz - com.z) * this.pitch + def.lx * this.roll);
+        const staticDefl = Math.max(0.04, cornerStatic[c] / Math.max(1000, axleS.springRate));
+        const dRate = clamp((d - this.prevDeflection[c]) / Math.max(1e-4, h), -3, 3);
+        this.prevDeflection[c] = d;
+        // Gain < 1: pitch/roll/heave deflection already reflects the
+        // analytic load transfer in baseLoad; counting it fully
+        // would double-transfer (launch/braking grip). Delesting
+        // toward droop still reaches zero at full extension.
+        let loadFactor = 1 + (0.35 * d) / staticDefl;
+        loadFactor += (axleS.damperRate * dRate * 0.2) / Math.max(500, cornerStatic[c]);
+        if (d > maxBumpTravel) loadFactor += (d - maxBumpTravel) * 9; // progressive bump-stop
+        loadFactor = clamp(loadFactor, 0, 2.4);
+        const grounded = d > -droop && loadFactor > 0.03;
+        if (grounded) contactCount++;
+        this.wheelGrounded[c] = grounded;
+        cornerWheels[c].isGrounded = grounded;
+        cornerWheels[c].suspensionForce = grounded ? baseLoad[c] * loadFactor : 0;
+      }
+      // Conserve total vertical load over grounded wheels (weight +
+      // aero + transfer): spring factors redistribute, they do not
+      // create or destroy load while tires touch the ground.
+      {
+        let rawSum = 0;
+        let baseSum = 0;
+        for (let c = 0; c < 4; c++) {
+          if (!this.wheelGrounded[c]) continue;
+          rawSum += cornerWheels[c].suspensionForce;
+          baseSum += Math.max(0, baseLoad[c]);
+        }
+        const scale = rawSum > 1 ? clamp(baseSum / rawSum, 0.7, 1.45) : 1;
+        for (let c = 0; c < 4; c++) {
+          const load = this.wheelGrounded[c]
+            ? clamp(cornerWheels[c].suspensionForce * scale, 0, 12500)
+            : 0;
+          cornerWheels[c].suspensionForce = load;
+          this.wheelLoadN[c] = load;
+        }
+      }
+      // Landing thump: regaining contact with downward heave velocity.
+      if (this.prevContactCount === 0 && contactCount > 0 && this.heaveVel < -0.8) {
+        const thump = clamp(0.3 + -this.heaveVel * 0.22, 0.3, 1.0);
+        if (thump > this.pendingSuspensionThump) this.pendingSuspensionThump = thump;
+      }
+      this.prevContactCount = contactCount;
+      const contactFrac = contactCount / 4;
 
       for (const axle of this.axles) {
-        axle.left.isGrounded = true;
-        axle.right.isGrounded = true;
         axle.left.updateContactVelocities(localVelX, localVelZ, this.vfYawRate, com.x, com.z);
         axle.right.updateContactVelocities(localVelX, localVelZ, this.vfYawRate, com.x, com.z);
       }
@@ -2651,16 +2741,41 @@ export class VehicleFundamentalsSim {
       const bumpKickScale = 0.55 + 0.35 / Math.max(0.35, suspensionTuning.bumpDamping);
       const heaveKick = Math.max(0, avgRoadVel) * 2.2 * bumpKickScale;
 
-      this.pitchVel +=
-        (kSus * (targetPitch - this.pitch) - cPitch * (this.pitchVel - pitchRoadVel * 0.55)) * h;
-      this.pitch = clamp(this.pitch + this.pitchVel * h, -0.28, 0.28);
-      this.rollVel +=
-        (kRoll * (targetRoll - this.roll) - cRoll * (this.rollVel - rollRoadVel * 0.55)) * h;
-      this.roll = clamp(this.roll + this.rollVel * h, -0.32, 0.32);
-      this.heaveVel +=
-        (kSus * (targetHeave - this.heave) + heaveKick - cHeave * (this.heaveVel - avgRoadVel * 0.45)) *
-        h;
-      this.heave = clamp(this.heave + this.heaveVel * h, avgGroundY - 0.18, avgGroundY + 0.72);
+      // Sprung body obeys gravity: it cannot chase falling ground
+      // faster than g, and with zero tire contact it is ballistic
+      // (heave free-fall, pitch/roll keep their angular velocity).
+      // Before, the spring glued the body to the average ground
+      // height with unbounded travel, so wheels never unloaded.
+      if (contactCount === 0) {
+        this.heaveVel -= GRAVITY * h;
+        this.heave = clamp(this.heave + this.heaveVel * h, avgGroundY - 0.18, avgGroundY + 4);
+        const angDamp = Math.exp(-0.35 * h);
+        this.pitchVel *= angDamp;
+        this.rollVel *= angDamp;
+        this.pitch = clamp(this.pitch + this.pitchVel * h, -0.5, 0.5);
+        this.roll = clamp(this.roll + this.rollVel * h, -0.55, 0.55);
+      } else {
+        const roadAuthority = 0.3 + 0.7 * contactFrac;
+        this.pitchVel +=
+          (kSus * roadAuthority * (targetPitch - this.pitch) -
+            cPitch * (this.pitchVel - pitchRoadVel * 0.55)) *
+          h;
+        this.pitch = clamp(this.pitch + this.pitchVel * h, -0.34, 0.34);
+        this.rollVel +=
+          (kRoll * roadAuthority * (targetRoll - this.roll) -
+            cRoll * (this.rollVel - rollRoadVel * 0.55)) *
+          h;
+        this.roll = clamp(this.roll + this.rollVel * h, -0.38, 0.38);
+        const heaveAccel = clamp(
+          kSus * (targetHeave - this.heave) +
+            heaveKick -
+            cHeave * (this.heaveVel - avgRoadVel * 0.45),
+          -GRAVITY,
+          80
+        );
+        this.heaveVel += heaveAccel * h;
+        this.heave = clamp(this.heave + this.heaveVel * h, avgGroundY - 0.18, avgGroundY + 1.6);
+      }
 
       // Bump-stop + underbody projection: the sprung body may not sit
       // lower than the heightfield allows. Per corner, the arch delta
@@ -2852,6 +2967,8 @@ export class VehicleFundamentalsSim {
       latG: this.latG,
       wheelCompression: [...this.wheelCompression] as [number, number, number, number],
       wheelGroundY: [...this.wheelGroundY] as [number, number, number, number],
+      wheelGrounded: [...this.wheelGrounded] as [boolean, boolean, boolean, boolean],
+      wheelLoadN: [...this.wheelLoadN] as [number, number, number, number],
       pendingSuspensionThump: this.pendingSuspensionThump,
       didUpshift: this.drive.didUpshift,
       didDownshift: this.drive.didDownshift,

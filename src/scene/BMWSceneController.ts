@@ -4837,10 +4837,17 @@ export class BMWSceneController {
       // projection lifts the body so the two agree; this covers the
       // transient. Post-crash the arch cap alone governs, as before.
       const drivingGroundY = phys.phase === 'driving' ? phys.wheelGroundY[cornerIdx] : 0;
-      const minY = isUpright
-        ? drivingGroundY +
-          (hub.suspensionHealth === 'collapsed' ? w.radius * 0.66 : w.radius * 0.88)
-        : 0.16;
+      // Airborne wheel (past full droop): no ground floor — it hangs
+      // at the droop cap under the arch instead of stretching to the
+      // ground (Hugo 2026-12-28: wheels never left the ground).
+      const wheelAirborne =
+        phys.phase === 'driving' && isUpright && !phys.wheelGrounded[cornerIdx];
+      const minY = wheelAirborne
+        ? -Infinity
+        : isUpright
+          ? drivingGroundY +
+            (hub.suspensionHealth === 'collapsed' ? w.radius * 0.66 : w.radius * 0.88)
+          : 0.16;
       const maxArchSafeY = isUpright
         ? w.baseY + sprungArchDeltaY + archPose.clampedBumpM
         : hub.worldY;
@@ -4850,7 +4857,7 @@ export class BMWSceneController {
         groundY: drivingGroundY,
         radius: w.radius,
         minY,
-        applyGroundFloor: isUpright && phys.phase === 'driving',
+        applyGroundFloor: isUpright && phys.phase === 'driving' && !wheelAirborne,
       });
 
       const worldX =
