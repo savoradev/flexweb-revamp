@@ -1232,7 +1232,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex items-center gap-1.5">
-                      <span className={mutedText} title="Slow-Mo (T)" aria-hidden="true"><Timer className="h-5 w-5" /></span>
+                      <span className={mutedText} title="Slow-Mo (Shift+T)" aria-hidden="true"><Timer className="h-5 w-5" /></span>
                       <div className={`inline-flex items-center gap-1 rounded-lg p-0.5 ${subtleBg}`}>
                         {SLOW_MO_PRESETS.map((sm) => (
                           <button
@@ -1439,7 +1439,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                     <li><strong>Espace</strong> : frein à main</li>
                     <li><strong>Tab</strong> : changer de voiture</li>
                     <li><strong>C</strong> : caméra</li>
-                    <li><strong>T</strong> : ralenti</li>
+                    <li><strong>T</strong> : coffre</li>
+                    <li><strong>Shift+T</strong> : ralenti</li>
                     <li><strong>L</strong> : phares</li>
                     <li><strong>F</strong> : warnings</li>
                     <li><strong>O</strong> : portes</li>

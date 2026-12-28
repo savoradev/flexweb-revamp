@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   chunkVisible,
+  trafficBodyTier,
   trafficFarTier,
   trafficLodTier,
 } from './perfCulling';
@@ -46,4 +47,28 @@ test('chunk visibility: fog distance plus radius, with hysteresis', () => {
   // Was visible: survives 18 m past the boundary, then hides.
   assert.equal(chunkVisible(375, 40, 320, true), true);
   assert.equal(chunkVisible(385, 40, 320, true), false);
+});
+
+// Iteration 4: near cars are merged shells, not 158-251-draw clones.
+test('traffic body tier: near merged, mid simplified, far shell', () => {
+  assert.equal(trafficBodyTier(15, 'far', 520, false), 'near');
+  assert.equal(trafficBodyTier(50, 'near', 520, false), 'mid');
+  assert.equal(trafficBodyTier(120, 'mid', 520, false), 'far');
+  assert.equal(trafficBodyTier(600, 'far', 520, false), 'hidden');
+  assert.equal(trafficBodyTier(600, 'far', Infinity, false), 'far');
+});
+
+test('traffic body tier: hysteresis at 30/38 and 64/78', () => {
+  assert.equal(trafficBodyTier(35, 'near', 520, false), 'near');
+  assert.equal(trafficBodyTier(39, 'near', 520, false), 'mid');
+  assert.equal(trafficBodyTier(35, 'mid', 520, false), 'mid');
+  assert.equal(trafficBodyTier(29, 'mid', 520, false), 'near');
+  assert.equal(trafficBodyTier(70, 'mid', 520, false), 'mid');
+  assert.equal(trafficBodyTier(79, 'mid', 520, false), 'far');
+  assert.equal(trafficBodyTier(70, 'far', 520, false), 'far');
+  assert.equal(trafficBodyTier(63, 'far', 520, false), 'mid');
+});
+
+test('traffic body tier: crashed cars report near (renderer overrides)', () => {
+  assert.equal(trafficBodyTier(300, 'far', 520, true), 'near');
 });

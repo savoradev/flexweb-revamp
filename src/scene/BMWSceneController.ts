@@ -73,6 +73,7 @@ import {
 } from './activeSpoiler';
 import { clarityForQuality, photorealGradeParams } from './photorealGrade';
 import {
+  AUTO_RESOLUTION_FLOOR,
   adaptiveAdjustIntervalMs,
   msaaSamplesForQuality,
   nextAdaptivePixelRatio,
@@ -416,7 +417,6 @@ export class BMWSceneController {
   private vehicleLightGroup: THREE.Group;
   private headlightSpotL: THREE.SpotLight;
   private headlightSpotR: THREE.SpotLight;
-  private headlightFillSpot: THREE.SpotLight;
   private taillightGlowLight: THREE.SpotLight;
   private headlightSpriteL: THREE.Sprite;
   private headlightSpriteR: THREE.Sprite;
@@ -544,6 +544,7 @@ export class BMWSceneController {
   };
   private shadowDirty = true;
   private shadowFrameParity = false;
+  private shadowFrameCounter = 0;
   private autoTier = 0;
   private autoTierSinceMs = 0;
 
@@ -737,6 +738,13 @@ export class BMWSceneController {
     };
 
     this.scene = new THREE.Scene();
+    // Identity root: matrixAutoUpdate would mark the whole graph
+    // matrixWorldNeedsUpdate every frame, forcing a world-matrix
+    // multiply for every node (thousands, incl. hidden traffic
+    // clones). With it off, only subtrees whose ancestor actually
+    // moved recompute; static map chunks are frozen at build time
+    // (freezeStaticSubtree) and cost a traversal check only.
+    this.scene.matrixAutoUpdate = false;
 
     // 8x AF baseline (auto/high): road markings stay crisp at grazing angles.
     // applyQualityAndResolution retunes existing textures per tier (2/4/8/16).
@@ -990,10 +998,13 @@ export class BMWSceneController {
     // colour/opacity). Initial displayed values match the boot state so
     // the first user change eases from exactly what is on screen.
     this.atmoGradeStrength = initialState.studio === 'daylight' ? 1.0 : 0.8;
+    // Lago frank day: DRL signature stays, but beam spots + fake-bloom
+    // coronas nearly vanish (day boost 0.45 read as headlights-on at
+    // dusk on Mac). Snow day keeps its visibility boost below.
     this.atmoHeadlightBoost =
-      initialState.studio === 'midnight' ? 1.25 : initialState.studio === 'dark' ? 0.95 : 0.45;
+      initialState.studio === 'midnight' ? 1.25 : initialState.studio === 'dark' ? 0.95 : this.mapMode === 'lago' ? 0.06 : 0.45;
     this.atmoTailLightBoost =
-      initialState.studio === 'midnight' ? 1.4 : initialState.studio === 'dark' ? 1.05 : 0.35;
+      initialState.studio === 'midnight' ? 1.4 : initialState.studio === 'dark' ? 1.05 : this.mapMode === 'lago' ? 0.12 : 0.35;
     const regAtmo = (get: () => number, set: (v: number) => void) =>
       this.atmosphere.registerNumber(get, set);
     regAtmo(() => this.atmoSaturation, (v) => {
@@ -1112,11 +1123,19 @@ export class BMWSceneController {
     // below: the old pair put ~59x at a white wall 5 m ahead (bloom
     // threshold 1.35, unchanged) and washed it out in rain/night;
     // now ~23x there, still ~4x on asphalt at 20 m.
+    // Iteration 4: the separate wide foreground fill spot is folded
+    // into the pair (angle 0.25pi -> 0.31pi, penumbra 0.56 -> 0.68,
+    // base +18% in updateVehicleLighting). Every spot in the scene
+    // is paid by EVERY lit fragment even at intensity 0 (forward
+    // renderer, no per-light early-out), so 6 -> 5 spots is a
+    // permanent fragment saving, largest in rain/night where the
+    // beams cover most of the frame. Beam footprint on the road is
+    // kept: wider cone + softer edge replaces the fill pool.
     this.headlightSpotL = makeSpot(
       '#eef6ff',
       128,
-      Math.PI * 0.25,
-      0.56,
+      Math.PI * 0.31,
+      0.68,
       1.25,
       [0.68, 0.72, 2.22],
       [1.35, -0.35, 28.0]
@@ -1124,21 +1143,11 @@ export class BMWSceneController {
     this.headlightSpotR = makeSpot(
       '#eef6ff',
       128,
-      Math.PI * 0.25,
-      0.56,
+      Math.PI * 0.31,
+      0.68,
       1.25,
       [-0.68, 0.72, 2.22],
       [-1.35, -0.35, 28.0]
-    );
-    // Wide foreground pool so asphalt immediately ahead of bumper & fenders is smoothly lit
-    this.headlightFillSpot = makeSpot(
-      '#e2eeff',
-      34,
-      Math.PI * 0.48,
-      0.78,
-      1.45,
-      [0, 0.74, 2.1],
-      [0, -0.6, 7.5]
     );
 
     // Vivid ruby-red rear SpotLight pointing backward onto dark asphalt (zero specular hotspot on trunk lid!)
@@ -4983,8 +4992,8 @@ export class BMWSceneController {
 
   private updateVehicleLighting(telemetry?: CrashTelemetry): void {
     const mode = this.state.lightMode;
-    // Animated with the day/night transition (targets: day 0.45,
-    // dusk 0.95, midnight 1.25) instead of snapping on theme change.
+    // Animated with the day/night transition (targets: Lago frank
+    // day 0.06, other day 0.45, dusk 0.95, midnight 1.25).
     const nightBoost = this.atmoHeadlightBoost;
 
     const dmgL = telemetry?.leftHeadlightDamage ?? 0;
@@ -4992,24 +5001,24 @@ export class BMWSceneController {
     const healthL = Math.max(0, 1 - dmgL * 1.15);
     const healthR = Math.max(0, 1 - dmgR * 1.15);
 
-    const beamBase = mode === 'full' ? 140 : mode === 'drl' ? 24 : 0;
-    const fillBase = mode === 'full' ? 55 : mode === 'drl' ? 14 : 0;
+    // +18% folds in the removed foreground fill spot (see rig build).
+    const beamBase = mode === 'full' ? 165 : mode === 'drl' ? 28 : 0;
 
     this.headlightSpotL.intensity = beamBase * nightBoost * healthL;
     this.headlightSpotR.intensity = beamBase * nightBoost * healthR;
-    this.headlightFillSpot.intensity = fillBase * nightBoost * Math.max(healthL, healthR);
 
     const anyHeadlightOn =
       this.headlightSpotL.intensity > 0.05 ||
-      this.headlightSpotR.intensity > 0.05 ||
-      this.headlightFillSpot.intensity > 0.05;
+      this.headlightSpotR.intensity > 0.05;
 
     // CRITICAL: NEVER toggle SpotLight.visible at runtime! Changing light.visible changes NUM_SPOT_LIGHTS in GLSL
     // and synchronously recompiles EVERY lit material shader in the scene (causing 1-4s freezes).
-    // Keep all 4 lights visible=true permanently and modulate solely via intensity (0 = off, 0ms cost!).
+    // Keep all lights visible=true permanently and modulate solely via intensity.
+    // NOTE: intensity 0 is NOT free — the BRDF/attenuation math still
+    // runs per fragment; that is why the fill spot was removed
+    // outright instead of merely dimmed (iteration 4).
     this.headlightSpotL.visible = true;
     this.headlightSpotR.visible = true;
-    this.headlightFillSpot.visible = true;
 
     // Vivid crimson rear LED spill light & tight signature glow halos (brighter at dusk/night and when braking!)
     const isBrakingNow = this.physics.phase === 'driving' && this.physics.driveIsBraking;
@@ -5027,7 +5036,13 @@ export class BMWSceneController {
     // real bloom (half-res, threshold 1.35) stays as-is.
     // Rain/night bokeh: wet lens + droplets fatten the coronas.
     const bokeh = this.atmoWetAmount * Math.min(1, nightBoost);
-    const hlHalo = anyHeadlightOn && this.activeEntry ? 0.03 + nightBoost * 0.17 + bokeh * 0.10 : 0;
+    // Halo floor scales with the boost too: the old fixed +0.03 kept a
+    // visible corona even at the Lago frank-day boost (0.06). Cap keeps
+    // Grid day / dusk / night exactly as before.
+    const hlHalo =
+      anyHeadlightOn && this.activeEntry
+        ? Math.min(0.03 + nightBoost * 0.17, nightBoost * 0.24) + bokeh * 0.10
+        : 0;
     const tlHalo =
       tailIntensity > 0.2 && this.activeEntry
         ? (0.02 + tailNight * 0.12 + bokeh * 0.06) * (isBrakingNow ? 1.4 : 1)
@@ -5077,7 +5092,6 @@ export class BMWSceneController {
     this.headlightSpotR.position.set(-0.68, hlY, 2.24);
     this.headlightSpriteL.position.set(0.68, hlY, 2.30);
     this.headlightSpriteR.position.set(-0.68, hlY, 2.30);
-    this.headlightFillSpot.position.set(0, hlY + 0.02, 2.12);
 
     const tlY = isSuv ? 1.08 : 0.85;
     const tlZ = isSuv ? -2.36 : -2.26;
@@ -5141,6 +5155,7 @@ export class BMWSceneController {
 
   public setGraphicsQuality(quality: GraphicsQualityId): void {
     this.graphicsQuality = quality;
+    if (quality !== 'auto') this.autoTier = 0;
     this.applyQualityAndResolution();
   }
 
@@ -5149,7 +5164,7 @@ export class BMWSceneController {
     this.applyQualityAndResolution();
   }
 
-  private applyQualityAndResolution(): void {
+  private applyQualityAndResolution(preserveAdaptive = false): void {
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const q = this.graphicsQuality;
 
@@ -5202,10 +5217,13 @@ export class BMWSceneController {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 1536);
     } else if (this.autoTier >= 2) {
-      // Auto tier 2 (EMA > 45 ms sustained): shadows off, bloom off
-      // below. Only in Auto mode, restored automatically with headroom.
-      this.renderer.shadowMap.enabled = false;
-      this.studio.setShadowQuality(false, 512);
+      // Auto tier 2 (EMA > 42 ms sustained, iteration 4): shadow map
+      // stays ON at 512 (the old tier killed shadows + bloom — a
+      // visible cliff Hugo rejected); the savings come from MSAA 0,
+      // anisotropy 4, clarity/speed-blur off and 1-in-3 shadow
+      // refresh while driving (renderFrame).
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.studio.setShadowQuality(true, 512);
     } else if (this.autoTier === 1) {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 512);
@@ -5225,7 +5243,13 @@ export class BMWSceneController {
     // ultra 16. Retunes textures already in the scene; future loads use
     // this.maxAniso. Guarded so resolution-only changes skip the traverse.
     const targetAniso = Math.min(
-      q === 'low' ? 2 : q === 'medium' ? 4 : q === 'ultra' ? 16 : 8,
+      q === 'low'
+        ? 2
+        : q === 'medium' || (q === 'auto' && this.autoTier >= 2)
+          ? 4
+          : q === 'ultra'
+            ? 16
+            : 8,
       this.renderer.capabilities.getMaxAnisotropy()
     );
     this.maxAniso = targetAniso;
@@ -5258,7 +5282,9 @@ export class BMWSceneController {
     if (this.resolutionScale !== 'auto') {
       const manualDpr = parseFloat(this.resolutionScale);
       this.maxPixelRatio = manualDpr;
-      this.currentPixelRatio = manualDpr;
+      this.currentPixelRatio = preserveAdaptive
+        ? Math.min(this.currentPixelRatio, manualDpr)
+        : manualDpr;
     } else {
       const targetCap =
         q === 'low'
@@ -5271,7 +5297,12 @@ export class BMWSceneController {
                 ? Math.min(dpr, 1.5)
                 : Math.min(dpr, 1.0);
       this.maxPixelRatio = this.isSoftwareGl ? 1 : targetCap;
-      this.currentPixelRatio = this.maxPixelRatio;
+      // Tier changes preserve the adapted ratio (iteration 4 bugfix:
+      // resetting to the 100% target + EMA 16.6 on every tier step
+      // made Auto bounce 50% -> 100% -> 50% and re-trigger tiers).
+      this.currentPixelRatio = preserveAdaptive
+        ? Math.min(this.currentPixelRatio, this.maxPixelRatio)
+        : this.maxPixelRatio;
     }
     this.renderer.setPixelRatio(this.currentPixelRatio);
     this.snowSystem?.setPixelRatio(this.currentPixelRatio);
@@ -5285,9 +5316,9 @@ export class BMWSceneController {
     this.crashEffects.driftFxQualityScale =
       q === 'low' || this.isSoftwareGl ? 0 : q === 'medium' ? 0.55 : 1;
     if (this.gradePipeline) {
+      // Bloom threshold 1.35 stays in every Auto tier (iteration 4).
       this.gradePipeline.setBloomEnabled(
-        !this.isSoftwareGl && q !== 'low' && q !== 'medium' &&
-          !(q === 'auto' && this.autoTier >= 2)
+        !this.isSoftwareGl && q !== 'low' && q !== 'medium'
       );
       // The composer bypasses the canvas' native AA: give its render
       // targets MSAA per tier ('low' renders direct and keeps native
@@ -5298,7 +5329,11 @@ export class BMWSceneController {
           ? 0
           : msaaSamplesForQuality(q, this.currentPixelRatio, this.isSoftwareGl)
       );
-      this.gradePipeline.setClarity(clarityForQuality(q, this.isSoftwareGl));
+      this.gradePipeline.setClarity(
+        q === 'auto' && this.autoTier >= 2
+          ? 0
+          : clarityForQuality(q, this.isSoftwareGl)
+      );
       this.gradePipeline.setPixelRatio(this.currentPixelRatio);
       this.gradePipeline.setSize(
         Math.max(1, this.container.clientWidth),
@@ -5309,8 +5344,10 @@ export class BMWSceneController {
     // Fresh EMA + adjustment clock: a newly selected scale (e.g.
     // switching to 150%) is tried at its true target first, and the
     // fast down-path reacts within ~250 ms if the GPU cannot hold it.
-    this.emaFrameMs = 16.6;
-    this.lastDprAdjustMs = performance.now();
+    if (!preserveAdaptive) {
+      this.emaFrameMs = 16.6;
+      this.lastDprAdjustMs = performance.now();
+    }
     this.requestRender();
   }
 
@@ -5354,11 +5391,19 @@ export class BMWSceneController {
       // lag is invisible at speed and halves shadow-pass GPU cost.
       // Impact keeps every frame (debris/panels move fast).
       this.shadowFrameParity = !this.shadowFrameParity;
+      this.shadowFrameCounter++;
+      // Auto tier 2: 1-in-3 shadow refresh while driving (the frustum
+      // is texel-snapped to the car; at 512 the one/two-frame lag is
+      // under the texel size). Impact always refreshes.
+      const drivingShadowDue =
+        this.graphicsQuality === 'auto' && this.autoTier >= 2
+          ? this.shadowFrameCounter % 3 === 0
+          : this.shadowFrameParity;
       const needShadow =
         this.shadowDirty ||
         phase === 'impact' ||
         ((phase === 'driving' || phase === 'accelerating' || phase === 'cruising') &&
-          this.shadowFrameParity);
+          drivingShadowDue);
       if (needShadow) {
         this.renderer.shadowMap.needsUpdate = true;
         this.shadowDirty = false;
@@ -5374,7 +5419,9 @@ export class BMWSceneController {
       this.gradePipeline.setDrift(this.driftGradeAmount);
       // Peripheral speed blur: chase/hood only, never cockpit/replay.
       const blurQuality =
-        this.isSoftwareGl || this.graphicsQuality === 'low'
+        this.isSoftwareGl ||
+        this.graphicsQuality === 'low' ||
+        (this.graphicsQuality === 'auto' && this.autoTier >= 2)
           ? 0
           : this.graphicsQuality === 'medium'
             ? 0.45
@@ -5448,10 +5495,11 @@ export class BMWSceneController {
     this.gradePipeline?.setPhoto(this.atmoPhotoAmount);
     this.gradePipeline?.setPhotoreal(this.atmoWarmAmount, this.atmoNightAmount, this.atmoGrainAmount);
     // Snow day: headlights/tail lights on for visibility in the white.
+    // Lago clear day: near-zero boost (see constructor note).
     this.atmoHeadlightBoost =
-      studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : isSnow ? 0.75 : 0.45;
+      studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : isSnow ? 0.75 : this.mapMode === 'lago' ? 0.06 : 0.45;
     this.atmoTailLightBoost =
-      studio === 'midnight' ? 1.4 : studio === 'dark' ? 1.05 : isSnow ? 0.5 : 0.35;
+      studio === 'midnight' ? 1.4 : studio === 'dark' ? 1.05 : isSnow ? 0.5 : this.mapMode === 'lago' ? 0.12 : 0.35;
     this.rainSystem.applyTheme(studio);
     this.snowSystem.applyTheme(studio);
   }
@@ -6421,7 +6469,9 @@ export class BMWSceneController {
       ) {
         const isAutoMode = this.resolutionScale === 'auto' && this.graphicsQuality === 'auto';
         const floor =
-          manualScale >= 1.25 ? Math.max(1.0, manualScale - 0.25) : 0.5;
+          manualScale >= 1.25
+            ? Math.max(1.0, manualScale - 0.25)
+            : AUTO_RESOLUTION_FLOOR;
         const nextDpr = nextAdaptivePixelRatio(
           this.currentPixelRatio,
           this.maxPixelRatio,
@@ -6436,7 +6486,7 @@ export class BMWSceneController {
           if (tier !== this.autoTier) {
             this.autoTier = tier;
             this.autoTierSinceMs = now;
-            this.applyQualityAndResolution();
+            this.applyQualityAndResolution(true);
           }
         }
         if (nextDpr !== this.currentPixelRatio) {

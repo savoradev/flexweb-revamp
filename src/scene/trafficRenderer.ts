@@ -3,8 +3,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SimplifyModifier } from 'three/addons/modifiers/SimplifyModifier.js';
 import {
+  trafficBodyTier,
   trafficFarTier,
-  trafficLodTier,
+  TrafficBodyTier,
   TrafficLodTier,
 } from './perfCulling';
 import { CarModelId, CarModelVariant, getCarModel } from './carConfig';
@@ -36,6 +37,26 @@ interface TrafficFarSlot {
   geoFar: THREE.BufferGeometry;
 }
 
+interface TrafficNearSlot {
+  tag: TrafficMatTag;
+  side: 'L' | 'R';
+  /** Merged body slot at full triangle count (near tier). */
+  geoFull: THREE.BufferGeometry;
+  /** Same slot simplified to ~16% (mid tier). */
+  geoMid: THREE.BufferGeometry;
+}
+
+interface TrafficWheelCorner {
+  key: string;
+  front: boolean;
+  center: THREE.Vector3;
+  parts: Array<{
+    tag: TrafficMatTag;
+    geoFull: THREE.BufferGeometry;
+    geoMid: THREE.BufferGeometry;
+  }>;
+}
+
 interface TrafficModelPrototype {
   modelId: CarModelId;
   variant: CarModelVariant;
@@ -45,6 +66,9 @@ interface TrafficModelPrototype {
   height: number;
   /** Filled asynchronously after load (see buildTrafficFarSlots). */
   farSlots: TrafficFarSlot[] | null;
+  /** Merged full/mid body slots + pivoted wheel corners (iter. 4). */
+  nearSlots: TrafficNearSlot[] | null;
+  wheelCorners: TrafficWheelCorner[] | null;
 }
 
 interface DeformableTrafficMesh {
@@ -80,6 +104,19 @@ interface TrafficCarVisual {
   farHolder: THREE.Group;
   farMeshes: Array<{ mesh: THREE.Mesh; slot: TrafficFarSlot }>;
   farBuilt: boolean;
+  nearHolder: THREE.Group;
+  nearMeshes: Array<{ mesh: THREE.Mesh; slot: TrafficNearSlot }>;
+  nearWheelPivots: Array<{
+    pivot: THREE.Group;
+    front: boolean;
+    meshes: Array<{
+      mesh: THREE.Mesh;
+      part: TrafficWheelCorner['parts'][number];
+    }>;
+  }>;
+  nearBuilt: boolean;
+  nearGeoTier: 'near' | 'mid' | null;
+  bodyTier: TrafficBodyTier;
   lodTier: TrafficLodTier;
   farTier: 1 | 2;
   deformCullingDisabled: boolean;
@@ -315,78 +352,182 @@ const prototypeCache = new Map<CarModelId, Promise<TrafficModelPrototype | null>
  */
 async function buildTrafficFarSlots(
   protoRoot: THREE.Group
-): Promise<TrafficFarSlot[]> {
+): Promise<{
+  farSlots: TrafficFarSlot[];
+  nearSlots: TrafficNearSlot[];
+  wheelCorners: TrafficWheelCorner[];
+}> {
   protoRoot.updateMatrixWorld(true);
   const rootInverse = new THREE.Matrix4().copy(protoRoot.matrixWorld).invert();
   const bySlot = new Map<string, { tag: TrafficMatTag; side: 'L' | 'R'; geos: THREE.BufferGeometry[] }>();
+  const byNearSlot = new Map<string, { tag: TrafficMatTag; side: 'L' | 'R'; geos: THREE.BufferGeometry[] }>();
+  const wheelByCorner = new Map<
+    string,
+    {
+      front: boolean;
+      tireCenter: THREE.Vector3;
+      tireN: number;
+      anyCenter: THREE.Vector3;
+      anyN: number;
+      byTag: Map<TrafficMatTag, THREE.BufferGeometry[]>;
+    }
+  >();
   const m = new THREE.Matrix4();
+  const tmpBox = new THREE.Box3();
+  const tmpCenter = new THREE.Vector3();
   protoRoot.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
     const tag = (obj.userData.trafficMatTag as TrafficMatTag | undefined) ?? 'interior';
-    if (tag === 'interior') return;
     const side = (obj.userData.trafficSide as 'L' | 'R' | undefined) ?? 'L';
+    const src = obj.geometry as THREE.BufferGeometry;
+    if (!src.getAttribute('position')) return;
+    const bake = (): THREE.BufferGeometry => {
+      const geo = src.clone();
+      for (const name of Object.keys(geo.attributes)) {
+        if (name !== 'position' && name !== 'normal' && name !== 'uv') {
+          geo.deleteAttribute(name);
+        }
+      }
+      if (!geo.getAttribute('normal')) geo.computeVertexNormals();
+      if (!geo.getAttribute('uv')) {
+        const count = geo.getAttribute('position').count;
+        geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+      }
+      if (!geo.index) {
+        const count = geo.getAttribute('position').count;
+        const idx = new Uint32Array(count);
+        for (let i = 0; i < count; i++) idx[i] = i;
+        geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      }
+      m.multiplyMatrices(rootInverse, obj.matrixWorld);
+      geo.applyMatrix4(m);
+      return geo;
+    };
     const lampSlot =
       tag === 'drl' || tag === 'optic' || tag === 'taillight' ||
       tag === 'signalL' || tag === 'signalR';
     const key = lampSlot ? `${tag}:${side}` : tag;
-    const src = obj.geometry as THREE.BufferGeometry;
-    if (!src.getAttribute('position')) return;
-    const geo = src.clone();
-    for (const name of Object.keys(geo.attributes)) {
-      if (name !== 'position' && name !== 'normal' && name !== 'uv') {
-        geo.deleteAttribute(name);
+    if (tag !== 'interior') {
+      let slot = bySlot.get(key);
+      if (!slot) {
+        slot = { tag, side, geos: [] };
+        bySlot.set(key, slot);
       }
+      slot.geos.push(bake());
     }
-    if (!geo.getAttribute('normal')) geo.computeVertexNormals();
-    if (!geo.getAttribute('uv')) {
-      const count = geo.getAttribute('position').count;
-      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    if (tag === 'tire' || tag === 'wheel') {
+      // Wheel corner for the pivoted near/mid shell (iteration 4).
+      tmpBox.setFromObject(obj);
+      if (!tmpBox.isEmpty()) {
+        tmpBox.getCenter(tmpCenter).applyMatrix4(rootInverse);
+        const cornerKey = `${tmpCenter.x >= 0 ? 'L' : 'R'}${tmpCenter.z >= 0 ? 'F' : 'R'}`;
+        let corner = wheelByCorner.get(cornerKey);
+        if (!corner) {
+          corner = {
+            front: cornerKey.endsWith('F'),
+            tireCenter: new THREE.Vector3(),
+            tireN: 0,
+            anyCenter: new THREE.Vector3(),
+            anyN: 0,
+            byTag: new Map(),
+          };
+          wheelByCorner.set(cornerKey, corner);
+        }
+        corner.anyCenter.add(tmpCenter);
+        corner.anyN++;
+        if (tag === 'tire') {
+          corner.tireCenter.add(tmpCenter);
+          corner.tireN++;
+        }
+        let geos = corner.byTag.get(tag);
+        if (!geos) {
+          geos = [];
+          corner.byTag.set(tag, geos);
+        }
+        geos.push(bake());
+      }
+    } else {
+      // Near/mid body slot: everything but wheels, interior included
+      // (visible through glass at near range, simplified at mid).
+      let slot = byNearSlot.get(key);
+      if (!slot) {
+        slot = { tag, side, geos: [] };
+        byNearSlot.set(key, slot);
+      }
+      slot.geos.push(bake());
     }
-    if (!geo.index) {
-      const count = geo.getAttribute('position').count;
-      const idx = new Uint32Array(count);
-      for (let i = 0; i < count; i++) idx[i] = i;
-      geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    }
-    m.multiplyMatrices(rootInverse, obj.matrixWorld);
-    geo.applyMatrix4(m);
-    let slot = bySlot.get(key);
-    if (!slot) {
-      slot = { tag, side, geos: [] };
-      bySlot.set(key, slot);
-    }
-    slot.geos.push(geo);
   });
 
   const modifier = new SimplifyModifier();
+  const simplify = async (
+    merged: THREE.BufferGeometry,
+    ratio: number
+  ): Promise<THREE.BufferGeometry> => {
+    const verts = merged.getAttribute('position').count;
+    try {
+      return await modifier.modify(
+        merged,
+        Math.max(0, Math.floor(verts * (1 - ratio)))
+      );
+    } catch {
+      return merged.clone();
+    }
+  };
+  const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
+
   const slots: TrafficFarSlot[] = [];
   for (const slot of bySlot.values()) {
     const merged = mergeGeometries(slot.geos, false);
     for (const g of slot.geos) g.dispose();
     if (!merged) continue;
-    const verts = merged.getAttribute('position').count;
-    const simplify = async (ratio: number) => {
-      try {
-        return await modifier.modify(
-          merged,
-          Math.max(0, Math.floor(verts * (1 - ratio)))
-        );
-      } catch {
-        return merged.clone();
-      }
-    };
-    const geoMid = await simplify(0.16);
+    const geoMid = await simplify(merged, 0.16);
     // Yield between slots: meshopt on a full car is ~1 s of CPU in
     // total; spread it so loading Lago/Highway never freezes.
-    await new Promise((r) => setTimeout(r, 0));
-    const geoFar = await simplify(0.055);
+    await yieldFrame();
+    const geoFar = await simplify(merged, 0.055);
     merged.dispose();
     geoMid.computeBoundingSphere();
     geoFar.computeBoundingSphere();
     slots.push({ tag: slot.tag, side: slot.side, geoMid, geoFar });
-    await new Promise((r) => setTimeout(r, 0));
+    await yieldFrame();
   }
-  return slots;
+
+  const nearSlots: TrafficNearSlot[] = [];
+  for (const slot of byNearSlot.values()) {
+    const merged = mergeGeometries(slot.geos, false);
+    for (const g of slot.geos) g.dispose();
+    if (!merged) continue;
+    const geoMid = await simplify(merged, 0.16);
+    merged.computeBoundingSphere();
+    geoMid.computeBoundingSphere();
+    nearSlots.push({ tag: slot.tag, side: slot.side, geoFull: merged, geoMid });
+    await yieldFrame();
+  }
+
+  const wheelCorners: TrafficWheelCorner[] = [];
+  for (const [key, corner] of wheelByCorner) {
+    const center =
+      corner.tireN > 0
+        ? corner.tireCenter.divideScalar(corner.tireN)
+        : corner.anyCenter.divideScalar(Math.max(1, corner.anyN));
+    const parts: TrafficWheelCorner['parts'] = [];
+    for (const [tag, geos] of corner.byTag) {
+      const merged = mergeGeometries(geos, false);
+      for (const g of geos) g.dispose();
+      if (!merged) continue;
+      // Pivot-local geometry: rotate/steer about the tyre centre.
+      merged.translate(-center.x, -center.y, -center.z);
+      const geoMid = await simplify(merged, 0.4);
+      merged.computeBoundingSphere();
+      geoMid.computeBoundingSphere();
+      parts.push({ tag, geoFull: merged, geoMid });
+      await yieldFrame();
+    }
+    if (parts.length > 0) {
+      wheelCorners.push({ key, front: corner.front, center, parts });
+    }
+  }
+  return { farSlots: slots, nearSlots, wheelCorners };
 }
 
 function loadTrafficPrototype(modelId: CarModelId): Promise<TrafficModelPrototype | null> {
@@ -535,14 +676,20 @@ function loadTrafficPrototype(modelId: CarModelId): Promise<TrafficModelPrototyp
             width: finalBox.max.x - finalBox.min.x,
             height: finalBox.max.y - finalBox.min.y,
             farSlots: null,
+            nearSlots: null,
+            wheelCorners: null,
           };
           resolve(proto);
           void buildTrafficFarSlots(protoRoot)
-            .then((slots) => {
-              proto.farSlots = slots;
+            .then((built) => {
+              proto.farSlots = built.farSlots;
+              proto.nearSlots = built.nearSlots;
+              proto.wheelCorners = built.wheelCorners;
             })
             .catch(() => {
               proto.farSlots = [];
+              proto.nearSlots = [];
+              proto.wheelCorners = [];
             });
         } catch {
           resolve(null);
@@ -754,22 +901,24 @@ export class TrafficCarRenderer {
       vis.bodyTiltGroup.rotation.x = a.pitchRad;
       vis.bodyTiltGroup.rotation.z = a.rollRad;
 
-      // Distance LOD / culling (2026-12-28): detailed model near,
-      // merged simplified shell far, hidden past the fog. This is
-      // the single biggest draw/tris lever on Lago/Highway (each
-      // detailed car is 158-251 draws / 426-466k tris).
+      // Distance LOD / culling (2026-12-28, near-merge iteration 4):
+      // merged body shell near/mid/far, detailed clone only for
+      // crashed cars (deformation) or while shells still build.
+      // Before iteration 4 every car inside 72 m was 158-251 draws.
       if (viewX !== undefined && viewZ !== undefined && vis.loadedRealModel) {
         const dist = Math.hypot(a.x - viewX, a.z - viewZ);
-        const tier = trafficLodTier(
-          dist,
-          vis.lodTier,
-          hideDistanceM,
-          a.impacts.length > 0
-        );
-        vis.lodTier = tier;
+        const hasImpacts = a.impacts.length > 0;
+        const tier = trafficBodyTier(dist, vis.bodyTier, hideDistanceM, hasImpacts);
+        vis.bodyTier = tier;
+        vis.lodTier =
+          tier === 'near' ? 'near' : tier === 'hidden' ? 'hidden' : 'far';
         vis.root.visible = tier !== 'hidden';
-        if (tier === 'far') {
-          const proto = this.prototypes.get(vis.modelId);
+        const proto = this.prototypes.get(vis.modelId);
+        if (hasImpacts || tier === 'hidden') {
+          vis.modelHolder.visible = hasImpacts;
+          vis.farHolder.visible = false;
+          vis.nearHolder.visible = false;
+        } else if (tier === 'far') {
           if (proto?.farSlots && proto.farSlots.length > 0) {
             if (!vis.farBuilt) this.buildFarShell(vis, proto);
             const ft = trafficFarTier(dist, vis.farTier);
@@ -780,20 +929,42 @@ export class TrafficCarRenderer {
               }
             }
             vis.modelHolder.visible = false;
+            vis.nearHolder.visible = false;
             vis.farHolder.visible = true;
           } else {
-            // Far shell still building: detailed model, frustum-culled.
             vis.modelHolder.visible = true;
+            vis.nearHolder.visible = false;
             vis.farHolder.visible = false;
           }
+        } else if (proto?.nearSlots && proto.nearSlots.length > 0) {
+          if (!vis.nearBuilt) this.buildNearShell(vis, proto);
+          if (vis.nearGeoTier !== tier) {
+            vis.nearGeoTier = tier;
+            for (const nm of vis.nearMeshes) {
+              nm.mesh.geometry =
+                tier === 'near' ? nm.slot.geoFull : nm.slot.geoMid;
+            }
+            for (const wp of vis.nearWheelPivots) {
+              for (const wm of wp.meshes) {
+                wm.mesh.geometry =
+                  tier === 'near' ? wm.part.geoFull : wm.part.geoMid;
+              }
+            }
+          }
+          vis.modelHolder.visible = false;
+          vis.farHolder.visible = false;
+          vis.nearHolder.visible = true;
         } else {
+          // Shells still building: detailed model, frustum-culled.
           vis.modelHolder.visible = true;
+          vis.nearHolder.visible = false;
           vis.farHolder.visible = false;
         }
       } else {
         vis.root.visible = true;
         vis.modelHolder.visible = true;
         vis.farHolder.visible = false;
+        vis.nearHolder.visible = false;
       }
       if (a.impacts.length > 0 && !vis.deformCullingDisabled) {
         // Deformation rewrites vertices in place; stale bounding
@@ -805,6 +976,10 @@ export class TrafficCarRenderer {
       // Wheels really roll and the front pair really steers (Hugo
       // 2026-12-27: "sa roue doit bouger" during a lane change).
       for (const w of vis.wheelPivots) {
+        w.pivot.rotation.y = w.front ? a.steerAngleRad : 0;
+        w.pivot.rotation.x = a.wheelSpinRad;
+      }
+      for (const w of vis.nearWheelPivots) {
         w.pivot.rotation.y = w.front ? a.steerAngleRad : 0;
         w.pivot.rotation.x = a.wheelSpinRad;
       }
@@ -1096,7 +1271,14 @@ export class TrafficCarRenderer {
 
     const farHolder = new THREE.Group();
     farHolder.visible = false;
+    farHolder.matrixAutoUpdate = false;
     bodyTiltGroup.add(farHolder);
+
+    const nearHolder = new THREE.Group();
+    nearHolder.visible = false;
+    nearHolder.matrixAutoUpdate = false;
+    bodyTiltGroup.add(nearHolder);
+    modelHolder.matrixAutoUpdate = false;
 
     // Ground contact shadow disc
     const shadowMesh = new THREE.Mesh(this.shadowGeo, this.shadowMat);
@@ -1183,6 +1365,12 @@ export class TrafficCarRenderer {
       farHolder,
       farMeshes: [],
       farBuilt: false,
+      nearHolder,
+      nearMeshes: [],
+      nearWheelPivots: [],
+      nearBuilt: false,
+      nearGeoTier: null,
+      bodyTier: 'near',
       lodTier: 'near',
       farTier: 1,
       deformCullingDisabled: false,
@@ -1202,6 +1390,75 @@ export class TrafficCarRenderer {
     return visual;
   }
 
+  private materialForSlot(
+    visual: TrafficCarVisual,
+    tag: TrafficMatTag,
+    side: 'L' | 'R'
+  ): THREE.Material {
+    switch (tag) {
+      case 'paint':
+        return visual.paintMat;
+      case 'drl':
+        return side === 'L' ? visual.drlLMat : visual.drlRMat;
+      case 'optic':
+        return side === 'L' ? visual.opticLMat : visual.opticRMat;
+      case 'taillight':
+        return side === 'L' ? visual.taillightLMat : visual.taillightRMat;
+      case 'signalL':
+        return visual.signalLMat;
+      case 'signalR':
+        return visual.signalRMat;
+      default:
+        return this.sharedMats[tag];
+    }
+  }
+
+  /** Near/mid shell (iteration 4): merged body slots (full tris
+   * near, ~16% mid) + merged wheel corners on steering/rolling
+   * pivots. ~23 draws vs 158-251 for the detailed clone, same
+   * materials so paint/brake/indicator state is identical. */
+  private buildNearShell(
+    visual: TrafficCarVisual,
+    proto: TrafficModelPrototype
+  ): void {
+    visual.nearHolder.clear();
+    visual.nearMeshes = [];
+    visual.nearWheelPivots = [];
+    visual.nearGeoTier = null;
+    for (const slot of proto.nearSlots ?? []) {
+      const mesh = new THREE.Mesh(
+        slot.geoFull,
+        this.materialForSlot(visual, slot.tag, slot.side)
+      );
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.matrixAutoUpdate = false;
+      visual.nearHolder.add(mesh);
+      visual.nearMeshes.push({ mesh, slot });
+    }
+    for (const corner of proto.wheelCorners ?? []) {
+      const pivot = new THREE.Group();
+      pivot.name = `TrafficNearWheelPivot_${corner.key}`;
+      pivot.rotation.order = 'YXZ';
+      pivot.position.copy(corner.center);
+      const meshes: TrafficCarVisual['nearWheelPivots'][number]['meshes'] = [];
+      for (const part of corner.parts) {
+        const mesh = new THREE.Mesh(
+          part.geoFull,
+          this.materialForSlot(visual, part.tag, 'L')
+        );
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        mesh.matrixAutoUpdate = false;
+        pivot.add(mesh);
+        meshes.push({ mesh, part });
+      }
+      visual.nearHolder.add(pivot);
+      visual.nearWheelPivots.push({ pivot, front: corner.front, meshes });
+    }
+    visual.nearBuilt = true;
+  }
+
   /** One merged mesh per material slot, sharing the car's own
    * paint/lamp materials so colour, brake and indicator state are
    * identical to the detailed tier. Geometries are shared across
@@ -1213,33 +1470,9 @@ export class TrafficCarRenderer {
     visual.farHolder.clear();
     visual.farMeshes = [];
     for (const slot of proto.farSlots ?? []) {
-      let mat: THREE.Material;
-      switch (slot.tag) {
-        case 'paint':
-          mat = visual.paintMat;
-          break;
-        case 'drl':
-          mat = slot.side === 'L' ? visual.drlLMat : visual.drlRMat;
-          break;
-        case 'optic':
-          mat = slot.side === 'L' ? visual.opticLMat : visual.opticRMat;
-          break;
-        case 'taillight':
-          mat = slot.side === 'L' ? visual.taillightLMat : visual.taillightRMat;
-          break;
-        case 'signalL':
-          mat = visual.signalLMat;
-          break;
-        case 'signalR':
-          mat = visual.signalRMat;
-          break;
-        default:
-          mat = this.sharedMats[slot.tag];
-          break;
-      }
       const mesh = new THREE.Mesh(
         visual.farTier === 1 ? slot.geoMid : slot.geoFar,
-        mat
+        this.materialForSlot(visual, slot.tag, slot.side)
       );
       mesh.castShadow = false;
       mesh.receiveShadow = false;
@@ -1276,6 +1509,12 @@ export class TrafficCarRenderer {
     visual.farHolder.clear();
     visual.farMeshes = [];
     visual.farBuilt = false;
+    visual.nearHolder.clear();
+    visual.nearMeshes = [];
+    visual.nearWheelPivots = [];
+    visual.nearBuilt = false;
+    visual.nearGeoTier = null;
+    visual.bodyTier = 'near';
     visual.deformCullingDisabled = false;
 
     // Clone scene graph while SHARING all BufferGeometries across instances!
@@ -1381,6 +1620,19 @@ export class TrafficCarRenderer {
       visual.wheelPivots.push({ pivot, front: key.endsWith('F') });
     }
 
+
+    // Freeze static clone transforms (iteration 4): only wheel
+    // pivots move inside the detailed clone; everything else is
+    // baked. With the scene root frozen, hidden detailed clones
+    // (near/mid/far cars) cost a traversal check, not matrix math.
+    const freezeClone = (obj: THREE.Object3D) => {
+      if (obj.name.startsWith('TrafficWheelPivot_')) return;
+      obj.matrixAutoUpdate = false;
+      obj.updateMatrix();
+      for (const child of obj.children) freezeClone(child);
+    };
+    clone.updateMatrixWorld(true);
+    freezeClone(clone);
 
     visual.modelHolder.add(clone);
     visual.loadedRealModel = true;

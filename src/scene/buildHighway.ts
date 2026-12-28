@@ -3,7 +3,11 @@ import { ImpactType, StudioTheme, WeatherId } from './carConfig';
 import { ProceduralTextureSet } from './textures';
 import { MdbTrolleyState } from './softBodyPhysics';
 import { StudioRig } from './buildStudio';
-import { mergeStaticMeshes } from './instancedChunks';
+import {
+  chunkInstancedMeshes,
+  freezeStaticSubtree,
+  mergeStaticMeshes,
+} from './instancedChunks';
 import { createCityTextureAtlas } from './cityTextures';
 import {
   createBirchCanopyGeometry,
@@ -1006,7 +1010,17 @@ export function buildHighwayMap(
     // material inside the chunk (lamp poles/heads/pools, rails,
     // gantry) — same image, fewer draws per recycled chunk. Baked
     // relative to the chunk so recycling keeps working.
-    mergeStaticMeshes(chunk, 140, disposables);
+    // Iteration 4: merge cell 140 -> 60 m (a whole-chunk merged
+    // mesh drew all its tris whenever its 120 m bounding sphere
+    // touched the frustum) and split the per-chunk tree/fern
+    // InstancedMeshes into 60 m cells for the same reason in the
+    // main + shadow passes. Cells are children of the chunk, so
+    // recycling carries them; no distance registry needed.
+    mergeStaticMeshes(chunk, 60, disposables);
+    for (const entry of chunkInstancedMeshes(chunk, 60, 8)) {
+      disposables.push(entry.object as THREE.InstancedMesh);
+    }
+    freezeStaticSubtree(chunk);
     chunk.position.z = computeRecycledChunkZ(c, HIGHWAY_SPEC.spawnZ);
     group.add(chunk);
     chunks.push(chunk);
@@ -1015,6 +1029,7 @@ export function buildHighwayMap(
   // 5. Contact Shadow Rig for Player + Spawned Fleet Vehicles
   const makeContactShadow = () => {
     const g = new THREE.Group();
+    g.name = 'ContactShadow';
     const sGeo = new THREE.PlaneGeometry(3.4, 6.2);
     sGeo.rotateX(-Math.PI / 2);
     const sMat = new THREE.MeshBasicMaterial({

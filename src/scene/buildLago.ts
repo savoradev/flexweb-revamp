@@ -5,6 +5,7 @@ import { MdbTrolleyState } from './softBodyPhysics';
 import { StudioRig } from './buildStudio';
 import {
   chunkInstancedMeshes,
+  freezeStaticSubtree,
   mergeStaticMeshes,
   registerStaticMeshes,
   updateCullRegistry,
@@ -34,7 +35,7 @@ import {
  * Engineered for AAA Driveclub / Forza / Gran Turismo visuals at silky 60 FPS (< 35 draw calls):
  *  - Continuous merged damp-reflective European mountain tarmac with custom GLSL Fresnel puddle sheen
  *  - Sun-drenched "Bosco Verde" forest tunnel with tall white birch trees, arching oaks, mossy cliff boulders,
- *    roadside ferns, yellow-on-black chevron curve signs, and volumetric golden-hour sunbeams
+ *    roadside ferns, yellow-on-black chevron curve signs, and volumetric forest sunbeams
  *  - Panoramic "Lago di Sera" alpine lakefront corniche with animated emerald GLSL water, distant alpine peaks,
  *    sailboats, stone balustrade, vintage warm-glowing cast-iron streetlamps, and hexagonal timber gazebos
  *  - Continuous galvanized steel W-beam guardrails matching exact JBeam soft-body colliders
@@ -525,12 +526,26 @@ export function buildLagoMap(
   const atlas = createCityTextureAtlas(aniso);
   disposables.push(atlas);
 
+  // Frank-daylight sun (iter4 diagnosis): the old golden-hour offset
+  // (-24, 15, 48) put the sun at ~15.6 deg elevation. Raising exposure
+  // (1.22) / key (3.6) / hemi (1.45) could not fix that geometry:
+  // horizontal ground/road/canopy tops only received sin(15.6 deg) =
+  // 27% of the key, and 11 m trees threw ~41 m shadows, so the forest
+  // corridor stayed in shade and the scene read as dusk with headlight
+  // halos on top. (-20, 46, 34) is ~49 deg elevation: ~76% of the key
+  // lands on horizontal surfaces (~2.8x) and tree shadows shrink to
+  // ~9 m, at the SAME exposure/key/hemi and bloom threshold 1.35.
+  // One shared direction for key light, sky disc, leaf backlight and
+  // water glint so they can never drift apart again.
+  const sunOffset = new THREE.Vector3(-20, 46, 34);
+  const sunDir = sunOffset.clone().normalize();
+
   // Cheap real-foliage cues: backlit translucency (leaves glow toward the sun,
   // trunks/forest floor stay dark) + gentle vertex wind sway. Instancing and
   // draw calls unchanged; shadow depth pass is untouched (sway is centimetres).
   const leafUniforms = {
     uLeafTime: { value: 0 },
-    uLeafSunDir: { value: new THREE.Vector3(-24, 15, 48).normalize() },
+    uLeafSunDir: { value: sunDir },
     uLeafSunColor: { value: new THREE.Color('#ffdfae') },
     uLeafStrength: { value: 0.38 },
     // Per-condition foliage grade: desaturate + cool/darken the canopy so
@@ -618,7 +633,7 @@ export function buildLagoMap(
     mat.customProgramCacheKey = () => `lago-leaf-${strengthScale}-${windAmp}`;
   };
 
-  // 1. Golden-Hour Italian Alpine Sky Dome with Sun Disc & Soft Volumetric Clouds
+  // 1. Italian Alpine Sky Dome with Sun Disc & Soft Volumetric Clouds
   const skyUniforms = {
     uZenith: { value: new THREE.Color('#3e71b5') },
     uMidSky: { value: new THREE.Color('#86aacd') },
@@ -627,9 +642,9 @@ export function buildLagoMap(
     uCloudLit: { value: new THREE.Color('#fff5dc') },
     uCloudShade: { value: new THREE.Color('#86939e') },
     uSunColor: { value: new THREE.Color('#ffda92') },
-    // Warm golden sun positioned down the Bosco Verde forest corridor so sunbeams glow straight ahead!
-    // Aligned 1:1 with keyLightOffset (-24, 15, 48): ~15.6 deg elevation golden sun
-    uSunDir: { value: new THREE.Vector3(-24, 15, 48).normalize() },
+    // Frank-daylight sun, aligned 1:1 with the key light (sunOffset
+    // above, ~49 deg elevation): the disc sits high like real midday.
+    uSunDir: { value: sunDir },
     uSunStrength: { value: 1.05 },
     uCloudCoverage: { value: 0.46 },
     uStarStrength: { value: 0.0 },
@@ -681,8 +696,8 @@ export function buildLagoMap(
           cloudAlpha = cov * horizonFade * mix(0.85, 0.97, smoothstep(0.60, 0.95, uCloudCoverage));
           sky = mix(sky, cloudCol, cloudAlpha);
         }
-        // The sun itself in the sky, on the key-light direction (-24,15,48)
-        // ~15.6 deg, added after clouds and veiled by them. Drawn before
+        // The sun itself in the sky, on the key-light direction
+        // (-20,46,34) ~49 deg, added after clouds and veiled by them. Drawn before
         // the clouds it was painted over; rain uSunStrength 0.05 hides it.
         float sunDisc = smoothstep(0.99930, 0.99972, sunDot);
         sky += uSunColor * (sunDisc * 2.6 + pow(sunDot, 42.0) * 0.42 + pow(sunDot, 6.0) * 0.34)
@@ -1753,7 +1768,7 @@ export function buildLagoMap(
     disposables.push(fInst);
   }
 
-  // 8. Volumetric Golden-Hour Forest God-Ray Sunbeams streaming through Bosco Verde canopy (matches hq1.jpg!)
+  // 8. Forest god-ray shafts through the Bosco Verde canopy (faint by frank day, off at night/rain)
   const godRayTex = createGodRayTexture();
   const godRayMat = new THREE.MeshBasicMaterial({
     map: godRayTex,
@@ -1783,6 +1798,7 @@ export function buildLagoMap(
 
   const makeContactShadow = (withTailGlow: boolean) => {
     const g = new THREE.Group();
+    g.name = 'ContactShadow';
     const sGeo = new THREE.PlaneGeometry(3.4, 6.2);
     sGeo.rotateX(-Math.PI / 2);
     const sMat = new THREE.MeshBasicMaterial({
@@ -1856,8 +1872,8 @@ export function buildLagoMap(
   ];
   for (const s of extraShadows) s.g.visible = false;
 
-  // 10. Golden-Hour 3-Point Alpine Lighting Rig + 2 Recycled Warm Lakeside Lamp PointLights
-  const keyLightOffset = new THREE.Vector3(-24, 15, 48);
+  // 10. Frank-daylight 3-point alpine lighting rig + 2 recycled warm lakeside lamp PointLights
+  const keyLightOffset = sunOffset;
   const keyLight = new THREE.DirectionalLight('#ffe4b5', 3.0);
   keyLight.position.set(
     LAGO_SPEC.spawnX + keyLightOffset.x,
@@ -1910,7 +1926,7 @@ export function buildLagoMap(
         ? 0.55
         : currentWeather === 'snow'
           ? 0.8
-          : 1.05;
+          : 1.3; // matches environmentIntensityBase() below (was 1.05: the displayed base silently undercut the promised Lago day env by ~19%)
   const exposureFor = () =>
     currentNight
       ? currentWeather === 'snow'
@@ -1931,8 +1947,8 @@ export function buildLagoMap(
   const bgColor = new THREE.Color('#c2d0da');
   const fogObj = new THREE.FogExp2('#c2d0da', 0.00165);
   const atmosphere = new AtmosphereBlender();
-  let displayedExposure = 1.08;
-  let displayedEnvBase = 1.05;
+  let displayedExposure = 1.22;
+  let displayedEnvBase = 1.3;
   let envQualityFactor = 1;
   const setDisplayedExposure = (v: number) => {
     displayedExposure = v;
@@ -2154,7 +2170,7 @@ export function buildLagoMap(
       // Frank daylight (Mac playtest 2026-12-28: clear Day read as dark
       // blue-hour dusk). Bright blue sky, real sun, neutral-white key,
       // lanterns/point lights OFF in daytime, lighter aerial fog.
-      // Exposure stays normal (1.08, exposureFor) and the bloom
+      // Exposure stays at the iter3 value (1.22, exposureFor) and the bloom
       // threshold (1.35) is untouched, so highlights do not blow out.
       skyUniforms.uZenith.value.set('#2e6db4');
       skyUniforms.uMidSky.value.set('#7db3dd');
@@ -2231,11 +2247,16 @@ export function buildLagoMap(
   // Spatial cells render identically and cull properly. Distance
   // hide at 720 m only removes the far side of the lake (exponential
   // fog there is >92% closed; camera far plane is 650 m).
-  mergeStaticMeshes(group, 120, disposables);
+  // Iteration 4: tighter cells (merge 120 -> 80 m, instanced
+  // 100 -> 75 m). The shadow frustum is only +-22 m and the chase
+  // frustum sees a slice of the lake; smaller cells cull more tree
+  // vertex work in both passes for a handful of extra draws.
+  mergeStaticMeshes(group, 80, disposables);
   const cullRegistry = [
-    ...chunkInstancedMeshes(group, 100, 32),
+    ...chunkInstancedMeshes(group, 75, 32),
     ...registerStaticMeshes(group),
   ];
+  freezeStaticSubtree(group);
   for (const entry of cullRegistry) {
     const obj = entry.object as THREE.InstancedMesh;
     if (obj.isInstancedMesh) disposables.push(obj);

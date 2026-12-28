@@ -404,6 +404,15 @@ function buildMaterials(
     speaker: std({ color: '#ffffff', map: speakerMap ?? undefined, roughness: 0.8, metalness: 0.1, envMapIntensity: 0.4 }),
     mirrorGlass: std({ color: '#cfdde8', roughness: 0.06, metalness: 1.0, envMapIntensity: 1.6 }),
     beltWebbing: std({ color: '#26282d', roughness: 0.92, metalness: 0.0, envMapIntensity: 0.3 }),
+    // Trunk-only, deliberately readable in the shadowed tub (Mac
+    // playtest 2026-12-28: spare/jack were black-on-black on the flat
+    // carpet floor and read as an empty flat bottom). Lighter albedo
+    // plus a small emissive lift = the trunk lamp's bounce, kept well
+    // under the 1.35 bloom threshold. Dedicated materials so the
+    // cabin carpet/rubber stay as dark as before.
+    trunkCarpet: std({ color: '#59616b', roughness: 0.96, metalness: 0.0, bumpMap: alcantaraBump ?? undefined, bumpScale: 1.0, envMapIntensity: 0.45, emissive: '#2e343c', emissiveIntensity: 0.55 }),
+    spareTire: std({ color: '#3a3f46', roughness: 0.92, metalness: 0.0, envMapIntensity: 0.5, emissive: '#22262c', emissiveIntensity: 0.7 }),
+    trunkLamp: std({ color: '#fff2d8', roughness: 0.4, metalness: 0.0, emissive: '#ffdfae', emissiveIntensity: 0.9 }),
   };
 }
 
@@ -965,28 +974,95 @@ function buildHoodLiner(
  * Trunk (Hugo 2026-12-28: "fait le coffre de la dodge"): carpeted tub,
  * side walls, rear seatback bulkhead, spare wheel + jack, and a lid
  * liner riding the 'trunk' panel so it opens/detaches with the lid.
- * Rear deck z -1.55..-2.35, lid underside ~y 0.95.
+ * Measured shell: lid z -2.50..-1.67, underside y 0.92..1.09,
+ * rear panel top y 0.93 at z -2.41..-2.57.
+ *
+ * Iter4 (Mac playtest: spare invisible, flat black bottom): the old
+ * spare was a plain black cylinder (top y 0.64) on near-black carpet
+ * in a shadowed tub — from a low rear camera the rear panel (top
+ * 0.93) also occludes anything that low. Now the floor sits at
+ * y 0.50, the spare is a real tyre + spoked rim with its top at
+ * y ~0.77 (still 15 cm under the liner), the scissor jack stands
+ * beside it in red/steel, and dedicated lighter trunk materials +
+ * an emissive trunk lamp make the whole tub readable. Everything
+ * stays merged per material: no extra draw calls beyond the three
+ * new trunk materials.
  */
 function buildTrunk(
   mats: Record<string, THREE.Material>,
   ownedGeometries: THREE.BufferGeometry[]
 ): MuscleDetailEntry[] {
   const tub = new PartBuilder(mats);
-  tub.box('carpet', 1.24, 0.03, 0.82, 0, 0.46, -1.95); // floor
-  tub.box('carpet', 0.03, 0.46, 0.82, -0.62, 0.69, -1.95); // walls
-  tub.box('carpet', 0.03, 0.46, 0.82, 0.62, 0.69, -1.95);
-  tub.box('carpet', 1.24, 0.46, 0.03, 0, 0.69, -1.55); // seatback bulkhead
-  tub.box('carpet', 1.24, 0.4, 0.03, 0, 0.66, -2.35); // rear panel inner
-  tub.box('plasticBlack', 0.5, 0.05, 0.34, -0.3, 0.5, -1.78); // tool tray
+  tub.box('trunkCarpet', 1.24, 0.04, 0.82, 0, 0.48, -1.95); // floor, top y 0.50
+  tub.box('trunkCarpet', 0.03, 0.44, 0.82, -0.62, 0.7, -1.95); // walls to y 0.92
+  tub.box('trunkCarpet', 0.03, 0.44, 0.82, 0.62, 0.7, -1.95);
+  tub.box('trunkCarpet', 1.24, 0.44, 0.03, 0, 0.7, -1.55); // seatback bulkhead
+  tub.box('trunkCarpet', 1.24, 0.38, 0.03, 0, 0.69, -2.35); // rear panel inner
+  // Spare-wheel well ring the tyre sits in + carpet seam strips.
+  tub.torus('trimDark', 0.345, 0.022, 0.22, 0.505, -2.0, Math.PI / 2, 0, 0);
+  tub.box('trimDark', 1.16, 0.012, 0.03, 0, 0.503, -1.62);
+  tub.box('trimDark', 1.16, 0.012, 0.03, 0, 0.503, -2.3);
+  // Tie-down rings in the four floor corners.
+  for (const sx of [1, -1] as const) {
+    for (const zz of [-1.66, -2.26]) {
+      tub.torus('trimAlu', 0.032, 0.007, sx * 0.52, 0.51, zz, Math.PI / 2, 0, 0);
+    }
+  }
+  // Trunk lamp on the bulkhead (emissive strip + housing): the light
+  // source the emissive lift on the trunk materials pretends to be.
+  tub.box('plasticBlack', 0.4, 0.07, 0.025, 0, 0.86, -1.572);
+  tub.box('trunkLamp', 0.34, 0.038, 0.02, 0, 0.86, -1.585);
+  // Side storage tray (passenger corner) with a folded warning triangle.
+  tub.box('plasticBlack', 0.3, 0.09, 0.24, -0.45, 0.545, -1.7);
+  tub.bar('coverOrange', [-0.56, 0.6, -1.7], [-0.45, 0.78, -1.7], 0.013, 8);
+  tub.bar('coverOrange', [-0.34, 0.6, -1.7], [-0.45, 0.78, -1.7], 0.013, 8);
+  tub.bar('coverOrange', [-0.56, 0.6, -1.7], [-0.34, 0.6, -1.7], 0.013, 8);
   const tubMeshes = tub.build('mus_trunk_tub', ownedGeometries);
+
   const spare = new PartBuilder(mats);
-  spare.cyl('rubber', 0.31, 0.31, 0.16, 0.28, 0.56, -2.02, 'y', 24);
-  spare.cyl('trimDark', 0.17, 0.17, 0.17, 0.28, 0.56, -2.02, 'y', 18);
-  spare.box('plasticBlack', 0.3, 0.07, 0.12, -0.35, 0.52, -2.15); // jack
+  const sx = 0.22;
+  const sz = -2.0;
+  // Tyre: sidewall drum + rounded shoulders, top y ~0.73.
+  spare.cyl('spareTire', 0.3, 0.3, 0.17, sx, 0.6, sz, 'y', 28);
+  spare.torus('spareTire', 0.262, 0.048, sx, 0.685, sz, Math.PI / 2, 0, 0);
+  spare.torus('spareTire', 0.262, 0.048, sx, 0.52, sz, Math.PI / 2, 0, 0);
+  // Raised sidewall ring + lettering band so the tyre reads as a tyre.
+  spare.torus('trimDark', 0.245, 0.012, sx, 0.7, sz, Math.PI / 2, 0, 0);
+  // Rim: machined disc, 5 dark spokes, hub, lug nuts, valve stem.
+  spare.cyl('machinedAlu', 0.19, 0.19, 0.035, sx, 0.7, sz, 'y', 24);
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.3;
+    spare.box('trimDark', 0.075, 0.028, 0.3, sx, 0.715, sz, 0, a, 0);
+    spare.cyl('machinedAlu', 0.015, 0.015, 0.03,
+      sx + Math.cos(a) * 0.088, 0.73, sz + Math.sin(a) * 0.088, 'y', 6);
+  }
+  spare.cyl('machinedAlu', 0.058, 0.058, 0.055, sx, 0.72, sz, 'y', 16);
+  spare.bar('trimAlu', [sx + 0.16, 0.71, sz + 0.1], [sx + 0.185, 0.745, sz + 0.115], 0.008, 6);
+  // Orange hold-down wing nut clamping the spare to the well.
+  spare.cyl('coverOrange', 0.02, 0.02, 0.05, sx, 0.755, sz, 'y', 10);
+  spare.box('coverOrange', 0.17, 0.026, 0.05, sx, 0.775, sz, 0, 0.5, 0);
+  // Scissor jack standing beside the spare (driver side), red/steel.
+  const jx = -0.34; // crank ring at jx-0.24 stays inside the wall (x -0.605)
+  const jz = -2.08;
+  spare.box('accentRed', 0.36, 0.03, 0.15, jx, 0.52, jz); // base
+  for (const dz of [-0.052, 0.052]) {
+    spare.bar('accentRed', [jx - 0.15, 0.54, jz + dz], [jx + 0.13, 0.69, jz + dz], 0.017, 8);
+    spare.bar('machinedAlu', [jx + 0.15, 0.54, jz + dz], [jx - 0.13, 0.69, jz + dz], 0.017, 8);
+  }
+  spare.cyl('machinedAlu', 0.02, 0.02, 0.15, jx, 0.615, jz, 'z', 10); // pivot pin
+  spare.box('accentRed', 0.14, 0.03, 0.15, jx, 0.705, jz); // saddle
+  spare.bar('machinedAlu', [jx - 0.2, 0.615, jz], [jx + 0.2, 0.615, jz], 0.011, 8); // screw
+  spare.torus('accentRed', 0.045, 0.01, jx - 0.24, 0.615, jz, 0, Math.PI / 2, 0); // crank ring
+  // Lug wrench lying in front of the jack.
+  spare.bar('machinedAlu', [-0.55, 0.525, -1.86], [-0.22, 0.525, -1.78], 0.013, 8);
+  spare.cyl('trimDark', 0.028, 0.028, 0.05, -0.2, 0.53, -1.775, 'x', 6);
   const spareMeshes = spare.build('mus_trunk_spare', ownedGeometries);
+
   const liner = new PartBuilder(mats);
-  liner.box('carpet', 1.1, 0.014, 0.72, 0, 0.925, -1.95, -0.04, 0, 0);
+  liner.box('trunkCarpet', 1.1, 0.014, 0.72, 0, 0.925, -1.95, -0.04, 0, 0);
   liner.box('plasticBlack', 0.3, 0.03, 0.08, 0, 0.9, -2.28); // latch cover
+  liner.box('trunkLamp', 0.3, 0.016, 0.05, 0, 0.912, -2.14); // lamp strip under lid
+  liner.box('accentRed', 0.05, 0.14, 0.016, 0.18, 0.845, -2.26, 0.15, 0, 0); // pull strap
   const linerMeshes = liner.build('mus_trunk_liner', ownedGeometries);
   return [
     ...tubMeshes.map((mesh) => ({ mesh, panel: 'body' as PanelKind })),

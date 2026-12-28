@@ -740,6 +740,16 @@ export default function App() {
         latestConfigRef.current.state = next;
         setState(next);
         controllerRef.current?.updateState(next);
+      } else if (k === 't' && e.shiftKey) {
+        // Shift+T: slow-mo cycle (plain T opens the trunk below; the
+        // old second 't' branch was unreachable dead code, so the
+        // keyboard slow-mo never fired at all).
+        setSlowMo((prev) => {
+          const idx = slowMoCycle.indexOf(prev);
+          const nextScale = slowMoCycle[(idx + 1) % slowMoCycle.length];
+          controllerRef.current?.setSlowMo(nextScale);
+          return nextScale;
+        });
       } else if (k === 't') {
         const next = { ...latestConfigRef.current.state, trunkOpen: !latestConfigRef.current.state.trunkOpen };
         latestConfigRef.current.state = next;
@@ -760,13 +770,6 @@ export default function App() {
         latestConfigRef.current.state = next;
         setState(next);
         controllerRef.current?.updateState(next, nextCam);
-      } else if (k === 't') {
-        setSlowMo((prev) => {
-          const idx = slowMoCycle.indexOf(prev);
-          const nextScale = slowMoCycle[(idx + 1) % slowMoCycle.length];
-          controllerRef.current?.setSlowMo(nextScale);
-          return nextScale;
-        });
       } else if (k === 'f') {
         const next = { ...latestConfigRef.current.state, hazardsOn: !latestConfigRef.current.state.hazardsOn };
         latestConfigRef.current.state = next;

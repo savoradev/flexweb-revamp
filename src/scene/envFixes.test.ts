@@ -74,8 +74,10 @@ test('Mac playtest env fixes: droplets, headlight hotspot, Lago day, gantry sign
 
   const ctrl = read('./BMWSceneController.ts');
   // Headlight hotspot contained without touching bloom threshold 1.35.
-  assert.ok(ctrl.includes("mode === 'full' ? 140"), 'beam base reduced');
-  assert.ok(ctrl.includes("mode === 'full' ? 55"), 'fill base reduced');
+  // Iteration 4: fill spot folded into the pair (165 = 140 +18%,
+  // wider cone); one less spot paid by every lit fragment.
+  assert.ok(ctrl.includes("mode === 'full' ? 165"), 'beam base with folded fill');
+  assert.ok(!ctrl.includes('headlightFillSpot'), 'fill spot removed');
   const grade = read('./stradaGrade.ts');
   assert.ok(/1\.35/.test(grade), 'bloom threshold 1.35 kept');
 

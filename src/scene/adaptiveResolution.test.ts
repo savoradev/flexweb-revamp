@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   adaptiveAdjustIntervalMs,
+  AUTO_RESOLUTION_FLOOR,
   msaaSamplesForQuality,
   nextAdaptivePixelRatio,
+  nextAutoTier,
   nextFrameEmaMs,
 } from './adaptiveResolution';
 
@@ -79,4 +81,34 @@ test('msaa: capped at high pixel ratios, full at 100%', () => {
   assert.equal(msaaSamplesForQuality('high', 1.5, false), 2);
   assert.equal(msaaSamplesForQuality('medium', 1.5, false), 2);
   assert.equal(msaaSamplesForQuality('ultra', 1.5, true), 0);
+});
+
+// Iteration 4: Auto floor raised 50% -> 80% (600x322 was unreadable
+// blur), paid for by structural gains; tiers engage earlier and
+// never kill bloom/shadows.
+test('auto: floor is 80%, never the old 50% blur', () => {
+  assert.equal(AUTO_RESOLUTION_FLOOR, 0.8);
+  assert.equal(
+    nextAdaptivePixelRatio(0.8, 1.0, AUTO_RESOLUTION_FLOOR, 80, 30),
+    0.8
+  );
+  assert.equal(
+    nextAdaptivePixelRatio(1.0, 1.0, AUTO_RESOLUTION_FLOOR, 40, 30),
+    0.875
+  );
+});
+
+test('auto tier: engages at 34/42 ms, recovers only with headroom', () => {
+  assert.equal(nextAutoTier(0, 33), 0);
+  assert.equal(nextAutoTier(0, 35), 1);
+  assert.equal(nextAutoTier(1, 43), 2);
+  assert.equal(nextAutoTier(2, 80), 2);
+  assert.equal(nextAutoTier(2, 25), 2);
+  assert.equal(nextAutoTier(2, 17), 1);
+  assert.equal(nextAutoTier(1, 17), 0);
+});
+
+test('msaa: auto runs 2 samples at 100%', () => {
+  assert.equal(msaaSamplesForQuality('auto', 1.0, false), 2);
+  assert.equal(msaaSamplesForQuality('auto', 0.8, false), 2);
 });

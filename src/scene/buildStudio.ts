@@ -296,32 +296,34 @@ export function createAutomotiveStudioEnvironment(
     depthWrite: false,
     uniforms: {
       uCloudMap: { value: cloudTex },
-      // Day env = blue-hour teal sky (Hugo's dusk reference): pale cyan
-      // horizon, desaturated teal-blue zenith, so clearcoat streaks read
-      // cold against warm lights. Lago pushed further than Grid.
+      // Day env: Grid keeps the blue-hour teal sky (Hugo's dusk
+      // reference). Lago day is frank daylight (iter4: its env was
+      // pushed even darker than Grid — zenith #274b63 — so IBL diffuse
+      // and clearcoat reflections dragged the whole map toward dusk
+      // no matter the exposure). Lago now matches its sky dome.
       uZenith: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#274b63' : '#2e5a80') : isDark ? '#070d18' : '#010205'
+          isDay ? (isLago ? '#2e6db4' : '#2e5a80') : isDark ? '#070d18' : '#010205'
         ),
       },
       uMidSky: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#5d8296' : '#6d97b5') : isDark ? '#142034' : '#02050c'
+          isDay ? (isLago ? '#7db3dd' : '#6d97b5') : isDark ? '#142034' : '#02050c'
         ),
       },
       uHorizon: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#cfe0e2' : '#e6eef0') : isDark ? '#3a4658' : '#060c18'
+          isDay ? (isLago ? '#dcecf2' : '#e6eef0') : isDark ? '#3a4658' : '#060c18'
         ),
       },
       uCloudLit: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#d8e6e8' : '#eef4f2') : isDark ? '#6f829c' : '#121d30'
+          isDay ? (isLago ? '#ffffff' : '#eef4f2') : isDark ? '#6f829c' : '#121d30'
         ),
       },
       uCloudShade: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#3d5a66' : '#55708a') : isDark ? '#141e2c' : '#03050a'
+          isDay ? (isLago ? '#9db4c4' : '#55708a') : isDark ? '#141e2c' : '#03050a'
         ),
       },
       uGroundNear: {
@@ -334,12 +336,12 @@ export function createAutomotiveStudioEnvironment(
       // never a light source sitting on the car (Hugo, 2026-12-23: the
       // Grid glare read as the source itself). Was cloud 2.65 / horizon
       // 1.48 / sun 18 on Grid, sun 12 on Lago.
-      uCloudBoost: { value: isDay ? (isLago ? 1.25 : 1.65) : isDark ? 0.40 : 0.16 },
+      uCloudBoost: { value: isDay ? (isLago ? 1.45 : 1.65) : isDark ? 0.40 : 0.16 },
       uHorizonBoost: { value: isDay ? (isLago ? 1.0 : 1.15) : isDark ? 0.30 : 0.12 },
       uSunBoost: { value: isDay ? (isLago ? 4.5 : 7.0) : isDark ? 0.15 : 0.05 }, // diffuse dusk: no hard sun blob, broad sky streak
       uSunDir: {
         value: isLago
-          ? new THREE.Vector3(-24, 15, 48).normalize()
+          ? new THREE.Vector3(-20, 46, 34).normalize() // = Lago sunOffset, ~49 deg frank day
           : new THREE.Vector3(0.56, 0.44, -0.70).normalize(),
       },
       uIsLago: { value: isLago ? 1.0 : 0.0 },
@@ -370,7 +372,7 @@ export function createAutomotiveStudioEnvironment(
       void main() {
         vec3 d = normalize(vDir);
         float y = d.y;
-        // Sun aligned 1:1 with the map key light (Grid ~26 deg, Lago ~15.6 deg)
+        // Sun aligned 1:1 with the map key light (Grid ~26 deg, Lago ~49 deg frank day)
         vec3 sunDir = normalize(uSunDir);
         float sunDot = max(0.0, dot(d, sunDir));
         vec3 col;
@@ -421,7 +423,7 @@ export function createAutomotiveStudioEnvironment(
           // reflections read as lake-on-one-side / trees-on-the-other like the map.
           vec2 flatDir = normalize(d.xz + vec2(1e-5));
           float lakeSide = smoothstep(-0.25, 0.75, dot(flatDir, normalize(vec2(0.61, 0.79))));
-          vec3 forestCol = mix(vec3(0.020, 0.038, 0.024), vec3(0.045, 0.075, 0.048), smoothstep(0.0, 0.35, -y));
+          vec3 forestCol = mix(vec3(0.050, 0.090, 0.060), vec3(0.100, 0.160, 0.110), smoothstep(0.0, 0.35, -y));
           vec3 lakeCol = mix(vec3(0.30, 0.42, 0.50), vec3(0.10, 0.20, 0.26), smoothstep(0.0, 0.30, -y));
           col = mix(forestCol, lakeCol, lakeSide);
           col *= mix(1.0, 0.16, 1.0 - clamp(uSunBoost / 12.0, 0.0, 1.0));

@@ -343,3 +343,33 @@ export function mergeStaticMeshes(
   }
   return removed;
 }
+
+/**
+ * Freeze local matrices of a static subtree (iteration 4). With the
+ * scene root's matrixAutoUpdate off, frozen nodes skip both the
+ * local compose and the world multiply unless an ancestor moves.
+ * Excluded: subtrees other systems move or toggle by transform
+ * (sky domes follow the car, contact shadows, trolley, halos,
+ * light pools), lights/sprites, and anything flagged perfKeep.
+ * Call AFTER final placement; visibility toggles still work.
+ */
+export function freezeStaticSubtree(root: THREE.Object3D): void {
+  root.updateMatrixWorld(true);
+  const visit = (obj: THREE.Object3D, excluded: boolean) => {
+    const name = obj.name || '';
+    const ex =
+      excluded ||
+      /shadow|trolley|sky|halo|pool/i.test(name) ||
+      obj.userData.perfKeep === true ||
+      // frustumCulled=false marks followers (sky dome) and overlays.
+      ((obj as THREE.Mesh).isMesh === true && obj.frustumCulled === false) ||
+      (obj as THREE.Light).isLight === true ||
+      (obj as THREE.Sprite).isSprite === true;
+    if (!ex && obj !== root) {
+      obj.matrixAutoUpdate = false;
+      obj.updateMatrix();
+    }
+    for (const child of obj.children) visit(child, ex);
+  };
+  visit(root, false);
+}

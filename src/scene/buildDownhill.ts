@@ -5,6 +5,11 @@ import type { MdbTrolleyState } from './softBodyPhysics';
 import type { StudioRig } from './buildStudio';
 import { createPineTreeGeometry } from './treeGeometry';
 import {
+  chunkInstancedMeshes,
+  freezeStaticSubtree,
+  mergeStaticMeshes,
+} from './instancedChunks';
+import {
   ATMOSPHERE_TRANSITION_SEC,
   AtmosphereBlender,
 } from './atmosphereTransition';
@@ -409,8 +414,12 @@ export function estimateDownhillBudget(isSoftwareGl: boolean): DownhillBudget {
     1 /* trees */ + 1 /* boulders */ + 1 /* barriers */ + 1 /* posts */ +
     SECTIONS.length /* gate banners */ + 1 /* finish banner */ +
     1 /* chevrons */ + 1 /* lamp poles */ + 1 /* lamp heads */ +
-    6 /* contact blobs */ + 4 /* wheel patches */;
-  const shadowDrawCalls = isSoftwareGl ? 0 : 5; // terrain, trees, boulders, barriers, posts
+    6 /* contact blobs */ + 4 /* wheel patches */ +
+    // Iteration 4 spatial cells (80 m): instanced sets split for
+    // frustum/shadow culling. Object count rises (~70 real) while
+    // drawn cells per frame fall — most cells are off-frustum.
+    42 /* culling cells */;
+  const shadowDrawCalls = isSoftwareGl ? 0 : 30; // terrain + caster cells in frustum
   return {
     drawCalls,
     shadowDrawCalls,
@@ -1126,6 +1135,7 @@ export function buildDownhillMap(
   // --- Contact shadows (blob + wheel patches, slope-aligned) ---
   const makeContactShadow = () => {
     const g = new THREE.Group();
+    g.name = 'ContactShadow';
     g.rotation.order = 'YXZ';
     const sGeo = new THREE.PlaneGeometry(3.4, 6.2);
     sGeo.rotateX(-Math.PI / 2);
@@ -1407,6 +1417,16 @@ export function buildDownhillMap(
     keyLight.castShadow = !isSoftwareGl && shadowsAllowed;
     updateNearestLamps(lastCarX, lastCarZ);
   };
+
+  // Structural perf (iteration 4): Downhill was the only map with
+  // no chunking/merge/freeze — whole-map instanced trees/boulders
+  // defeated frustum culling in main + shadow passes. Same recipe
+  // as Lago/Highway, identical image.
+  mergeStaticMeshes(group, 80, disposables);
+  for (const entry of chunkInstancedMeshes(group, 80, 24)) {
+    disposables.push(entry.object as THREE.InstancedMesh);
+  }
+  freezeStaticSubtree(group);
 
   return {
     group,

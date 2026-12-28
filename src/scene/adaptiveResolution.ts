@@ -46,14 +46,31 @@ export function nextAdaptivePixelRatio(
 }
 
 /**
+ * Auto resolution floor (iteration 4, Hugo: no more 50% blur —
+ * 600x322 was unreadable). 80% of the 100% Auto target: at a
+ * 1200x644 canvas that is 960x515, soft but legible, and the
+ * structural gains of this iteration (traffic near-merge, MSAA 2,
+ * one less spot light, cheaper bloom chain) pay for the 2.56x
+ * pixels vs the old 50% floor. The quality tiers below are the
+ * second line of defence instead of more blur.
+ */
+export const AUTO_RESOLUTION_FLOOR = 0.8;
+
+/**
  * Auto quality tier stepping (Auto mode only): 0 = full auto quality,
- * 1 = shadow 512 + MSAA 0, 2 = bloom off + shadows off. Steps down
- * when the EMA stays over the 30 FPS budget, back up only with real
+ * 1 = shadow 512 + MSAA 0, 2 = + anisotropy 4, clarity/speed-blur
+ * off, shadow refresh every 3rd driving frame. Bloom (threshold
+ * 1.35) and shadows are NEVER switched off by Auto (iteration 4:
+ * the old tier 2 killed both, a visible quality cliff); resolution
+ * stops at the 80% floor above. Tier 1 now engages at EMA > 34 ms
+ * (was > 45: at the old 50% floor Grid/Snow sat at 29-32 ms EMA,
+ * blurry forever and the tier never fired). Back up only with real
  * headroom (hysteresis, timers owned by the caller).
  */
 export function nextAutoTier(tier: number, emaFrameMs: number): number {
-  if (emaFrameMs > 45 && tier < 2) return tier + 1;
-  if (emaFrameMs < 20 && tier > 0) return tier - 1;
+  if (emaFrameMs > 42 && tier < 2) return tier + 1;
+  if (emaFrameMs > 34 && tier < 1) return tier + 1;
+  if (emaFrameMs < 18 && tier > 0) return tier - 1;
   return tier;
 }
 
@@ -93,7 +110,12 @@ export function msaaSamplesForQuality(
   isSoftwareGl: boolean
 ): number {
   if (isSoftwareGl) return 0;
-  const base = quality === 'medium' ? 2 : quality === 'ultra' ? 8 : 4;
+  // Auto runs MSAA 2 (iteration 4): at the 80-100% Auto band the
+  // grade clarity pass carries edge definition, and MSAA 4's
+  // sample shading + resolve bandwidth was pure cost on the
+  // integrated GPUs Auto exists for. High keeps 4, Ultra 8.
+  const base =
+    quality === 'medium' || quality === 'auto' ? 2 : quality === 'ultra' ? 8 : 4;
   if (pixelRatio >= 1.75) return Math.min(base, 2);
   if (pixelRatio >= 1.25) return Math.min(base, 2);
   return base;

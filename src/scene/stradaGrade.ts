@@ -170,12 +170,13 @@ export class StradaGradePipeline {
             vec2 stepUv = pc * (uSpeedBlur * 0.055 * edge);
             // Taps averaged in linear HDR, one toDisplay at the end
             // (iteration 3: was 5x ACES+pow per pixel fullscreen).
+            // 3 taps (was 4, iteration 4): same span/centroid, the
+            // peripheral streak is already edge-weighted and soft.
             vec3 radialLin = texture2D(tDiffuse, vUv).rgb;
-            radialLin += texture2D(tDiffuse, vUv - stepUv * 0.35).rgb;
-            radialLin += texture2D(tDiffuse, vUv - stepUv * 0.70).rgb;
-            radialLin += texture2D(tDiffuse, vUv - stepUv * 1.05).rgb;
-            radialLin += texture2D(tDiffuse, vUv - stepUv * 1.40).rgb;
-            c = mix(c, toDisplay(radialLin * 0.2), edge * min(1.0, uSpeedBlur * 1.15));
+            radialLin += texture2D(tDiffuse, vUv - stepUv * 0.55).rgb;
+            radialLin += texture2D(tDiffuse, vUv - stepUv * 1.10).rgb;
+            radialLin += texture2D(tDiffuse, vUv - stepUv * 1.40).rgb * 0.5;
+            c = mix(c, toDisplay(radialLin / 3.5), edge * min(1.0, uSpeedBlur * 1.15));
           }
           // NaN/Inf guard: one poisoned HDR pixel (undefined GLSL pow,
           // driver quirk) must not black out the whole world. NaN
@@ -191,12 +192,12 @@ export class StradaGradePipeline {
           // without raising exposure or bloom. Amount is small enough
           // to avoid halos on bodywork edges.
           if (uClarity > 0.003) {
+            // 2 diagonal taps (was 4 axis taps, iteration 4): same
+            // unsharp radius/amount, half the fullscreen fetches.
             vec3 blur = toDisplay((
-              texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb +
-              texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb +
-              texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb +
-              texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb
-            ) * 0.25);
+              texture2D(tDiffuse, vUv + uTexel).rgb +
+              texture2D(tDiffuse, vUv - uTexel).rgb
+            ) * 0.5);
             blur = clamp(blur, 0.0, 1.0);
             // Midtone-weighted clarity: detail without haloing sky or
             // crushing blacks (photo local contrast, not sharpening).
@@ -371,13 +372,15 @@ export class StradaGradePipeline {
       1 / Math.max(1, this.width * this.pixelRatio),
       1 / Math.max(1, this.height * this.pixelRatio)
     );
-    // Bloom at half the render resolution (its internal targets then sit
-    // at quarter render size): the halo is soft (radius 0.35, threshold
-    // 1.35 HDR), so this is invisible but cuts the bloom chain's pixel
-    // cost ~4x — the difference that makes 150% resolution viable.
+    // Bloom at quarter render resolution (iteration 4, was 0.35):
+    // threshold 1.35 / strength 0.16 / radius 0.35 unchanged — only
+    // the mip chain's working size shrinks. The halo is a soft
+    // low-frequency glow; at 0.25x its internal targets sit at
+    // ~1/16 render pixels and the composite is indistinguishable,
+    // while the chain costs ~half of the 0.35 version.
     this.bloomPass.setSize(
-      Math.max(1, Math.round(this.width * this.pixelRatio * 0.35)),
-      Math.max(1, Math.round(this.height * this.pixelRatio * 0.35))
+      Math.max(1, Math.round(this.width * this.pixelRatio * 0.25)),
+      Math.max(1, Math.round(this.height * this.pixelRatio * 0.25))
     );
   }
 
