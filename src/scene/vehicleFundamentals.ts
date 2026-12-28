@@ -1527,10 +1527,14 @@ class VFSteerLimit {
     rearSlipAngle: number,
     driftIntent: number,
     counterSteer: number,
-    dt: number
+    dt: number,
+    gripScale = 1
   ): number {
     const speedSquared = Math.max(localVelX * localVelX + localVelZ * localVelZ, MIN_SPEED_SQUARED);
-    const gripSteer = (this.peakGrip * GRAVITY * this.minTurnRadius) / speedSquared;
+    // Aero downforce raises the lateral-accel ceiling with v^2, so the
+    // steer limit no longer collapses to nothing at high speed
+    // (Hugo 2026-12-28: tires felt grip-less at high speed).
+    const gripSteer = (this.peakGrip * gripScale * GRAVITY * this.minTurnRadius) / speedSquared;
     this.updateReach(steer, gripSteer, rearSlipAngle / Math.max(this.peakSlipAngle, 0.5), dt);
 
     const maxSteer = this.reach * gripSteer;
@@ -1545,7 +1549,7 @@ class VFSteerLimit {
     limited = lerp(limited, steer, counterSteer);
     limited = lerp(limited, steer, driftIntent);
 
-    const rollSteer = (this.rollGrip * GRAVITY * this.minTurnRadius) / speedSquared;
+    const rollSteer = (this.rollGrip * gripScale * GRAVITY * this.minTurnRadius) / speedSquared;
     return clamp(limited, -rollSteer, rollSteer);
   }
 }
@@ -1812,6 +1816,16 @@ export class VehicleFundamentalsSim {
   // Vehicle Fundamentals assist & speed states
   /** Active-spoiler aero set by the controller (Hyper GT; 0 = inert). */
   spoilerDownforceN = 0;
+  /** Aero downforce (N) at speed: ClA ~ 1.1x drag area for these
+   *  sports cars, capped; ~1.3 kN at 200 km/h, ~2 kN at 250. */
+  aeroDownforceN(speedMs: number): number {
+    const clA = Math.min(1.0, this.settings.dragArea * 1.1);
+    return 0.5 * AIR_DENSITY * clA * speedMs * speedMs;
+  }
+  aeroGripScale(speedMs: number): number {
+    const weight = this.settings.mass * GRAVITY;
+    return 1 + Math.min(0.35, this.aeroDownforceN(speedMs) / weight);
+  }
   spoilerDragN = 0;
   speedForward = 0;
   travelSpeed = 0;
@@ -2240,7 +2254,8 @@ export class VehicleFundamentalsSim {
           this.rearSlipAngle(),
           this.driftIntent,
           freeCounterSteer,
-          h
+          h,
+          this.aeroGripScale(speed)
         );
         steer = fade(steer, limited, steering);
       }
@@ -2364,9 +2379,10 @@ export class VehicleFundamentalsSim {
       const staticFront = (s.mass * GRAVITY * Lr) / L;
       const staticRear = (s.mass * GRAVITY * Lf) / L;
       const longTransfer = (s.mass * this.lastLongAccel * com.y) / L;
-      const fzFrontTotal = clamp(staticFront - longTransfer, 2200, 15500);
+      const aeroN = this.aeroDownforceN(speed);
+      const fzFrontTotal = clamp(staticFront - longTransfer, 2200, 15500) + aeroN * 0.4;
       const fzRearTotal =
-        clamp(staticRear + longTransfer, 2200, 15500) + this.spoilerDownforceN;
+        clamp(staticRear + longTransfer, 2200, 15500) + this.spoilerDownforceN + aeroN * 0.6;
 
       const swayScale = clamp(suspensionTuning.swayBarStiffness, 0, 2.2);
       const latTransferF =

@@ -15,6 +15,7 @@ import {
 import { sampleSuspensionLanesHeight } from './suspensionLanes';
 import { getVehicleVFSettings, VehicleFundamentalsSim } from './vehicleFundamentals';
 import { LAGO_SPEC, sampleLagoGroundHeight, testLagoBarrierContact } from './lagoLayout';
+import { DOWNHILL_SPEC, groundHeightAt as downhillGroundHeightAt } from './buildDownhill';
 import { HIGHWAY_SPEC, testHighwayBarrierContact } from './highwayLayout';
 
 /**
@@ -901,6 +902,7 @@ export class SoftBodyCarPhysics {
   public lagoMapMode = false;
   /** When true, switches world bounds & guardrails to the Endless Divided Interstate Highway */
   public highwayMapMode = false;
+  public downhillMapMode = false;
 
   public setLagoMapMode(enabled: boolean): void {
     this.lagoMapMode = enabled;
@@ -915,6 +917,17 @@ export class SoftBodyCarPhysics {
     this.highwayMapMode = enabled;
     if (enabled) {
       this.lagoMapMode = false;
+      this.downhillMapMode = false;
+      this.enableWorldObstacles = false;
+      this.laneOffsetX = 0;
+    }
+  }
+
+  public setDownhillMapMode(enabled: boolean): void {
+    this.downhillMapMode = enabled;
+    if (enabled) {
+      this.lagoMapMode = false;
+      this.highwayMapMode = false;
       this.enableWorldObstacles = false;
       this.laneOffsetX = 0;
     }
@@ -922,6 +935,7 @@ export class SoftBodyCarPhysics {
 
   private sampleCurrentGroundY(wx: number, wz: number): number {
     if (this.lagoMapMode) return sampleLagoGroundHeight(wx, wz);
+    if (this.downhillMapMode) return downhillGroundHeightAt(wx, wz);
     if (this.highwayMapMode) return 0;
     if (this.enableWorldObstacles) return sampleWorldGroundHeight(wx, wz);
     return 0;
@@ -2918,13 +2932,17 @@ export class SoftBodyCarPhysics {
       ? LAGO_SPEC.spawnX
       : this.highwayMapMode
         ? HIGHWAY_SPEC.spawnX
-        : 0;
+        : this.downhillMapMode
+          ? DOWNHILL_SPEC.spawn.x
+          : 0;
     const sz = this.lagoMapMode
       ? LAGO_SPEC.spawnZ
       : this.highwayMapMode
         ? HIGHWAY_SPEC.spawnZ
-        : 0;
-    const sy = this.lagoMapMode ? LAGO_SPEC.spawnY : 0;
+        : this.downhillMapMode
+          ? DOWNHILL_SPEC.spawn.z
+          : 0;
+    const sy = this.lagoMapMode ? LAGO_SPEC.spawnY : this.downhillMapMode ? DOWNHILL_SPEC.spawn.y : 0;
     const sYaw = this.lagoMapMode ? LAGO_SPEC.spawnYaw : 0;
     const cosY = Math.cos(sYaw);
     const sinY = Math.sin(sYaw);
@@ -3844,7 +3862,9 @@ export class SoftBodyCarPhysics {
     const ctrl = this.drivingControls;
     const sampleGround = this.lagoMapMode
       ? (wx: number, wz: number) => sampleLagoGroundHeight(wx, wz)
-      : this.highwayMapMode
+      : this.downhillMapMode
+        ? (wx: number, wz: number) => downhillGroundHeightAt(wx, wz)
+        : this.highwayMapMode
         ? () => 0
         : this.enableWorldObstacles
           ? (wx: number, wz: number) => sampleWorldGroundHeight(wx, wz)
@@ -3855,17 +3875,23 @@ export class SoftBodyCarPhysics {
       ? LAGO_SPEC.worldHalfExtent
       : this.highwayMapMode
         ? 24
-        : 286; // Grid floor is 600 m wide; suspension zone east x=186..271 must be reachable
+        : this.downhillMapMode
+          ? 130
+          : 286; // Grid floor is 600 m wide; suspension zone east x=186..271 must be reachable
     const minBoundZ = this.lagoMapMode
       ? -LAGO_SPEC.worldHalfExtent
       : this.highwayMapMode
         ? -1e7
-        : -160;
+        : this.downhillMapMode
+          ? -70
+          : -160;
     const maxBoundZ = this.lagoMapMode
       ? LAGO_SPEC.worldHalfExtent
       : this.highwayMapMode
         ? 1e7
-        : 240;
+        : this.downhillMapMode
+          ? 360
+          : 240;
     const vf = this.vfSim.step(dt, ctrl, this.suspensionTuning, sampleGround, maxBoundX, minBoundZ, maxBoundZ, {
       // Belly-vs-heightfield constraint on the Grid proving ground
       // (suspension lanes + axle-breaker ridges). Lago/highway keep
@@ -7595,7 +7621,9 @@ export class SoftBodyCarPhysics {
       this.triggerBreakGroup('door_R_latch', nMirrorR.x, nMirrorR.y, nMirrorR.z - 0.5, 0, 0, 0, 0, 0, 0, intensity);
       this.hingedPanels.doorR.angVel = 3.0 * Math.min(1.3, intensity);
     }
-    if (!isAirborneRamp && !brokenGroups.has('trunk_latch') && impactAge > 0.08 && (rearZoneDmg > 0.34 * dmgScale || (isRearDropRamp && this.hasGroundSlamAfterRoll && (rearZoneDmg > 0.10 * dmgScale || this.maxRollDeg > 55)) || this.peakG > 95 * dmgScale)) {
+    // Localized detachment (Hugo 2026-12-28): a side hit must not pop
+    // the trunk — no global peakG trigger, only rear-zone damage.
+    if (!isAirborneRamp && !brokenGroups.has('trunk_latch') && impactAge > 0.08 && (rearZoneDmg > 0.34 * dmgScale || (isRearDropRamp && this.hasGroundSlamAfterRoll && rearZoneDmg > 0.10 * dmgScale))) {
       this.triggerBreakGroup('trunk_latch', nRearC.x, nRearC.y, nRearC.z, 0, 0, 0, 0, 0, 0, intensity);
       this.hingedPanels.trunk.angVel = 4.2 * Math.min(1.4, intensity);
     }
