@@ -3,6 +3,7 @@ import { ImpactType, StudioTheme, WeatherId } from './carConfig';
 import { ProceduralTextureSet } from './textures';
 import { MdbTrolleyState } from './softBodyPhysics';
 import { StudioRig } from './buildStudio';
+import { mergeStaticMeshes } from './instancedChunks';
 import { createCityTextureAtlas } from './cityTextures';
 import {
   createBirchCanopyGeometry,
@@ -1001,6 +1002,11 @@ export function buildHighwayMap(
       chunk.add(hill);
     }
 
+    // Structural perf (2026-12-28): merge static meshes sharing a
+    // material inside the chunk (lamp poles/heads/pools, rails,
+    // gantry) — same image, fewer draws per recycled chunk. Baked
+    // relative to the chunk so recycling keeps working.
+    mergeStaticMeshes(chunk, 140, disposables);
     chunk.position.z = computeRecycledChunkZ(c, HIGHWAY_SPEC.spawnZ);
     group.add(chunk);
     chunks.push(chunk);
@@ -1373,6 +1379,12 @@ export function buildHighwayMap(
       // Seamlessly recycle all 7 modular highway chunks ahead of the player forever!
       for (let i = 0; i < chunks.length; i++) {
         chunks[i].position.z = computeRecycledChunkZ(i, z);
+        // Structural perf (2026-12-28): chunks whose nearest edge is
+        // beyond the fully-fogged range (fog far max 490 m day,
+        // 390 night, 300 snow; chunk half-length 60 m) are invisible
+        // by construction — hide them instead of drawing ~45 meshes
+        // each. 560 m centre distance keeps a safety margin in fog.
+        chunks[i].visible = Math.abs(chunks[i].position.z - z) < 560;
       }
 
       const shadowTexelWorld = 48.0 / Math.max(512, keyLight.shadow.mapSize.width);

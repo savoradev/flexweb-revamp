@@ -9,7 +9,8 @@
  *   desaturated while saturated paint is protected in the shader.
  * - rain: strongest teal/photo, wet mirror does the rest in the road
  *   shaders.
- * - Lago daylight is permanent blue hour -> warm amber highlights.
+ * - Lago daylight is frank daylight (same neutral day grade as Grid;
+ *   the old permanent blue-hour amber read as dusk on Mac).
  * - dusk/night: lifted readable blue blacks + warm light halos.
  * - snow: gentlest, the white world must not grey out.
  */
@@ -35,7 +36,7 @@ export function photorealGradeParams(
   const isDusk = studio === 'dark';
   const isRain = weather === 'rain';
   const isSnow = weather === 'snow';
-  const lagoBlueHour = mapMode === 'lago' && isDay && !isRain && !isSnow;
+  void mapMode; // Lago day = normal daylight grade, no blue-hour special
 
   const photo = isRain
     ? isDay
@@ -48,12 +49,10 @@ export function photorealGradeParams(
       : isDay
         ? 0.68
         : 0.8;
-  const saturation = isRain ? 0.8 : isSnow ? 0.85 : lagoBlueHour ? 0.9 : 0.9;
+  const saturation = isRain ? 0.8 : isSnow ? 0.85 : 0.9;
   const warm = isRain || isSnow
     ? 0.08
-    : lagoBlueHour
-      ? 0.72
-      : isDusk
+    : isDusk
         ? 0.78
         : isDay
           ? 0.22

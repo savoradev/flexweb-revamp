@@ -1091,8 +1091,9 @@ export function patchMaterialForJBeamGpuSkinning(
         vec2 id = floor(p);
         vec2 gv = fract(p) - 0.5;
         float n = jbeamSootHash(id);
-        // Sparse organic presence (~50% of cells carry a running droplet)
-        if (n < 0.48) return vec4(0.0);
+        // Presence ~58% of cells carry a running droplet (was ~52%:
+        // windshield beads read too sparse from the cockpit at night)
+        if (n < 0.42) return vec4(0.0);
         float tDrop = t * (0.52 + n * 0.55) + n * 6.2831;
         float w = uv.y * 7.5;
         // sin^6 via multiplication, never pow(sin, 6.0): pow() of a
@@ -1150,7 +1151,7 @@ export function patchMaterialForJBeamGpuSkinning(
         vec2 bOff = vec2(bRnd - 0.5, bRnd2 - 0.5) * 0.52;
         vec2 bVec = bGv - bOff;
         float bRad = 0.085 + bRnd2 * 0.085;
-        float bPresence = step(0.62, bRnd); // only ~38% of cells -> clean, uncluttered wet bodywork!
+        float bPresence = step(0.55, bRnd); // ~45% of cells: beads visible on glass, still uncluttered
         float bMask = smoothstep(bRad, bRad * 0.25, length(bVec)) * bPresence;
         float bCrest = pow(clamp(-bVec.y / max(0.04, bRad) * 0.95 + 0.08, 0.0, 1.0), 2.6) * bMask;
 
@@ -1313,7 +1314,9 @@ export function patchMaterialForJBeamGpuSkinning(
         // Cleared sector is clearer glass from the cockpit (only the
         // windshield box can produce a non-zero mask).
         if (jbWiperClearMask > 0.01) {
-          diffuseColor.a *= 1.0 - jbWiperClearMask * 0.38;
+          // Stronger clear-sector contrast so the wiped arc reads
+          // against the beaded glass from the cockpit (rain/night).
+          diffuseColor.a *= 1.0 - jbWiperClearMask * 0.55;
         }`
       );
     }
@@ -1483,8 +1486,14 @@ export function patchMaterialForJBeamGpuSkinning(
             float dropShadow = clamp(jbRainMask * (1.0 - jbRainCrest * 0.85), 0.0, 1.0);
             outgoingLight *= (1.0 - dropShadow * 0.20);
             float pinpoint = jbRainCrest * jbRainCrest;
-            float localLit = clamp(jbGlassLuma * 0.65 + 0.05, 0.05, 0.30);
-            outgoingLight += vec3(0.84, 0.91, 0.98) * pinpoint * localLit * (0.30 + jbGlassRim * 0.55);
+            // Higher floor: at night jbGlassLuma ~0 and the old 0.05
+            // floor made beads vanish against the dark road. Headlight/
+            // dash spill always catches a bead crest a little.
+            float localLit = clamp(jbGlassLuma * 0.65 + 0.16, 0.16, 0.38);
+            outgoingLight += vec3(0.84, 0.91, 0.98) * pinpoint * localLit * (0.42 + jbGlassRim * 0.55);
+            // Faint meniscus lift over the whole bead (not just crest)
+            // so droplets read as drops, not only sparkles, at night.
+            outgoingLight += vec3(0.55, 0.62, 0.70) * jbRainMask * 0.045;
             // Cockpit readability: windshield alpha is ~0.16 head-on,
             // so the bead shading above blended to ~3% and droplets
             // were invisible from inside. On transparent glass only,
@@ -1493,7 +1502,7 @@ export function patchMaterialForJBeamGpuSkinning(
             // scaled jbRainMask down. Opaque trim is untouched.
             if (diffuseColor.a < 0.72) {
               diffuseColor.a = max(diffuseColor.a,
-                clamp(jbRainMask * 0.62 + jbRainCrest * 0.18, 0.0, 0.78));
+                clamp(jbRainMask * 0.85 + jbRainCrest * 0.20, 0.0, 0.86));
             }
           }
         }

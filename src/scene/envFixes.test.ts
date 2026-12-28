@@ -15,8 +15,8 @@ test('Lago foliage is desaturated/cooled per condition, strongest at night', () 
   const desats = [...lago.matchAll(/uLeafDesat\.value = ([\d.]+)/g)].map((m) =>
     Number(m[1])
   );
-  // night, snow, rain, blue-hour day
-  assert.deepEqual(desats, [0.55, 0.45, 0.38, 0.18]);
+  // night, snow, rain, frank daylight (was blue-hour dusk)
+  assert.deepEqual(desats, [0.55, 0.45, 0.38, 0.08]);
   assert.ok(lago.includes('uLeafTint'));
   assert.ok(lago.includes("diffuseColor.rgb =\n               mix(diffuseColor.rgb, vec3(leafLuma), uLeafDesat) * uLeafTint;"));
   // Canopy env reflection contained (was full scene env = bright at night).
@@ -69,7 +69,7 @@ test('detached panels get late settle damping, lamp head is readable', () => {
 test('Mac playtest env fixes: droplets, headlight hotspot, Lago day, gantry signs', () => {
   const skin = read('./jbeamGpuSkinning.ts');
   // Windshield droplets raise local glass alpha (were ~3% blend in cockpit).
-  assert.ok(skin.includes('jbRainMask * 0.62'), 'droplet alpha on transparent glass');
+  assert.ok(skin.includes('jbRainMask * 0.85'), 'droplet alpha on transparent glass (raised for rain/night cockpit)');
   assert.ok(skin.includes('diffuseColor.a < 0.72'), 'opaque trim untouched');
 
   const ctrl = read('./BMWSceneController.ts');
@@ -81,7 +81,7 @@ test('Mac playtest env fixes: droplets, headlight hotspot, Lago day, gantry sign
 
   const lago = read('./buildLago.ts');
   // Day lifted, road/barrier contained.
-  assert.ok(lago.includes('hemiLight.intensity = 1.05'), 'Lago day hemi lifted');
+  assert.ok(lago.includes('hemiLight.intensity = 1.15'), 'Lago frank-day hemi');
   assert.ok(lago.includes("color: '#8d97a1'"), 'rail no longer near-white');
   assert.ok(lago.includes('currentNight ? 0.68 : 0.22'), 'day road wetness contained');
 

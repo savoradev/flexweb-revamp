@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { buildTruckTrailer } from './buildTruckTrailer';
 import {
+  chunkInstancedMeshes,
+  mergeStaticMeshes,
+  registerStaticMeshes,
+  updateCullRegistry,
+} from './instancedChunks';
+import {
   BMW_DIMS,
   CRASH_EXTENSION_SPEC,
   CRASH_EXTENSION_TYPES,
@@ -3077,6 +3083,10 @@ export function buildAutomotiveStudio(
   }
   lampHaloInst.visible = false;
   lampPoolInst.visible = false;
+  // Referenced by syncLampMaterials for weather visibility: the perf
+  // chunker must not replace these two (see instancedChunks.ts).
+  lampHaloInst.userData.perfKeep = true;
+  lampPoolInst.userData.perfKeep = true;
   const lampPointLights: THREE.PointLight[] = [];
   // 2 recycled point lights (was 3): forward-renderer point lights tax
   // every fragment; pools/halos carry the rest of the night look.
@@ -3454,6 +3464,38 @@ export function buildAutomotiveStudio(
       );
   };
 
+  // Structural perf (2026-12-28): split whole-map InstancedMeshes
+  // (lamps span 400x120 m) into spatial cells so frustum/shadow
+  // culling can reject them, register static props for distance
+  // culling beyond the fully-fogged range (Grid fog far <= 300 m),
+  // and stop flat ground strips (suspension lanes, 66k+36k tris)
+  // casting shadows they cannot visibly cast (height < 16 cm).
+  mergeStaticMeshes(group, 140, disposables);
+  const cullRegistry = [
+    ...chunkInstancedMeshes(group, 90, 24),
+    ...registerStaticMeshes(group),
+  ];
+  for (const entry of cullRegistry) {
+    const obj = entry.object as THREE.InstancedMesh;
+    if (obj.isInstancedMesh) disposables.push(obj);
+  }
+  {
+    const size = new THREE.Vector3();
+    group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.castShadow) return;
+      const geo = mesh.geometry as THREE.BufferGeometry;
+      if (!geo) return;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      if (!geo.boundingBox) return;
+      geo.boundingBox.getSize(size);
+      const sy = size.y * Math.abs(mesh.getWorldScale(new THREE.Vector3()).y);
+      if (sy < 0.16 && Math.max(size.x, size.z) > 4) {
+        mesh.castShadow = false;
+      }
+    });
+  }
+
   const rig: StudioRig = {
     group,
     applyTheme(theme: StudioTheme, targetScene: THREE.Scene, renderer: THREE.WebGLRenderer) {
@@ -3536,6 +3578,7 @@ export function buildAutomotiveStudio(
       liftRatio: number,
       yawRad = 0
     ) {
+      updateCullRegistry(cullRegistry, x, z, 330);
       carShadowGroup.position.set(x, 0, z);
       carShadowGroup.rotation.y = yawRad;
       const spread = 1 + Math.min(0.45, liftRatio * 0.22);

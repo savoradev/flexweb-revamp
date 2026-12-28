@@ -16,8 +16,12 @@ test('DRFT photo grade: rain strongest, snow gentlest, values bounded', () => {
   }
 });
 
-test('Lago blue hour and dusk carry amber warmth, night lifts blacks', () => {
-  assert.ok(photorealGradeParams('daylight', 'clear', 'lago').warm > 0.6);
+test('Lago daylight is frank day (no blue-hour amber), dusk warm, night lifts blacks', () => {
+  assert.equal(
+    photorealGradeParams('daylight', 'clear', 'lago').warm,
+    photorealGradeParams('daylight', 'clear', 'grid').warm
+  );
+  assert.ok(photorealGradeParams('daylight', 'clear', 'lago').warm < 0.4);
   assert.ok(photorealGradeParams('dark', 'clear', 'grid').warm > 0.6);
   assert.equal(photorealGradeParams('daylight', 'clear', 'grid').night, 0);
   assert.equal(photorealGradeParams('midnight', 'rain', 'highway').night, 1);

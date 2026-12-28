@@ -632,6 +632,8 @@ export class BMWSceneController {
     rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0, fx: 0, fy: 0, fz: 1,
   };
   private liveUserOrbitedSnapshot = false;
+  /** Camera preset before replay forced the external default framing. */
+  private liveCameraSnapshot: CameraPresetId = 'chase';
   public onReplayStateChange?: (active: boolean, availableSec: number) => void;
   private rainElapsedSec = 0;
   // Windshield wipers: auto in rain/snow, Y cycles auto->on->off.
@@ -885,7 +887,7 @@ export class BMWSceneController {
       this.trafficManager = new SmartTrafficManager(this.mapMode, count);
       this.trafficRenderer = new TrafficCarRenderer(this.scene, this.textures.contactShadow);
       this.trafficRenderer.setNightMode(initialState.studio !== 'daylight');
-      this.trafficRenderer.sync(this.trafficManager.agents, 0);
+      this.trafficRenderer.sync(this.trafficManager.agents, 0, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
     }
     this.gpuSkin = new JBeamGpuSkinningState(
       this.physics.nodes.length,
@@ -1328,7 +1330,7 @@ export class BMWSceneController {
         agent.brakeIntensity = 0;
         this.trafficPoseFrozen = true;
         this.trafficClockSec = 0; // blink-on phase
-        this.trafficRenderer.sync(this.trafficManager.agents, 0);
+        this.trafficRenderer.sync(this.trafficManager.agents, 0, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
         this.requestRender();
         return true;
       },
@@ -2630,7 +2632,7 @@ export class BMWSceneController {
     if (this.trafficManager && this.trafficRenderer) {
       this.trafficManager.reset(sz);
       this.trafficCollisionCooldown = 0;
-      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec);
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
     }
     if (this.showJBeam) {
       this.jbeamVisualizer.update(this.physics);
@@ -2706,6 +2708,7 @@ export class BMWSceneController {
     this.liveDebrisSnapshot = this.crashEffects.snapshotReplayDebris();
     // Default framing until Hugo grabs the camera during playback.
     this.liveUserOrbitedSnapshot = this.userOrbitedDuringCrash;
+    this.liveCameraSnapshot = this.state.camera;
     this.replayCamUserControlled = false;
     this.replayCamHasPrev = false;
     this.replayActive = true;
@@ -2714,23 +2717,20 @@ export class BMWSceneController {
     this.replayTimeSec = this.replayBuffer.replayStartTimeSec(6);
     this.replayEndTimeSec = this.replayBuffer.endTimeSec();
     this.onReplayStateChange?.(true, this.replayAvailableSec());
+    // Readable EXTERNAL default framing, always (Mac playtest: replay
+    // opened in cockpit masked by hood/airbag). Even from cockpit/hood
+    // the replay starts in chase behind the car; grabbing the camera
+    // or picking a preset (incl. cockpit) during playback then takes
+    // over with the chosen angle preserved (replayCamera.ts), and an
+    // untouched playback restores the pre-replay onboard view on exit.
+    this.state.camera = 'chase';
+    this.cameraAnimating = false;
+    this.userOrbitedDuringCrash = false;
+    this.hasPrevFollow = false;
     // Show the first recorded frame immediately (intact approach pose),
     // not one frame of live wreck before the next animation tick.
     this.stepReplayPlayback(0);
-    // Readable default framing (playtest: replay opened inside/at the
-    // hood, car almost invisible): onboard presets snap onboard,
-    // everything else snaps to chase behind the replayed car. Grabbing
-    // the camera or picking a preset during playback still takes over
-    // with the chosen angle preserved (replayCamera.ts).
-    if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
-      this.updateOnboardCamera(this.state.camera, 1.0);
-    } else {
-      this.state.camera = 'chase';
-      this.cameraAnimating = false;
-      this.userOrbitedDuringCrash = false;
-      this.hasPrevFollow = false;
-      this.updateCrashChaseCamera(1.0);
-    }
+    this.updateCrashChaseCamera(1.0);
     this.requestRender();
     return true;
   }
@@ -2751,7 +2751,7 @@ export class BMWSceneController {
         a.pitchRad = snap.pitchRad; a.rollRad = snap.rollRad;
         a.hazardsOn = snap.hazardsOn;
       }
-      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec);
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
     }
     this.activeEntry?.rig.hazardLights.setState(this.state.hazardsOn);
     // Drop recorded damage/detached overrides and restore live debris,
@@ -2782,7 +2782,18 @@ export class BMWSceneController {
     // live eye point so driving away is never left with a frozen
     // world-space camera; untouched playback restores the pre-replay
     // orbit state and the live loop lerps to its default framing.
-    if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
+    if (
+      !this.replayCamUserControlled &&
+      this.state.camera === 'chase' &&
+      (this.liveCameraSnapshot === 'cockpit' ||
+        this.liveCameraSnapshot === 'hood')
+    ) {
+      // Untouched playback: hand back the onboard view Hugo was in
+      // before replay forced the external default.
+      this.state.camera = this.liveCameraSnapshot;
+      this.userOrbitedDuringCrash = false;
+      this.updateOnboardCamera(this.state.camera, 1.0);
+    } else if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
       this.userOrbitedDuringCrash = false;
       this.updateOnboardCamera(this.state.camera, 1.0);
     } else if (this.state.camera === 'chase') {
@@ -3026,7 +3037,7 @@ export class BMWSceneController {
         agent.rollRad = this.replayTrafficScratch[b + 6];
         agent.hazardsOn = this.replayTrafficScratch[b + 7] > 0.5;
       }
-      this.trafficRenderer.sync(this.trafficManager.agents, this.replayTimeSec);
+      this.trafficRenderer.sync(this.trafficManager.agents, this.replayTimeSec, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
     }
     const blinkOn = Math.floor(this.replayTimeSec * 2.6) % 2 === 0;
     this.activeEntry?.rig.hazardLights.setState(meta.hazardsOn && blinkOn);
@@ -4493,15 +4504,30 @@ export class BMWSceneController {
       // Frame taller/longer vehicles (V8 SUV) from their measured size:
       // coupe rig would sit below the SUV roofline at speed.
       const anchors = this.activeEntry?.rig.cameraAnchors;
-      const extraH = Math.max(0, (anchors?.bodyHeight ?? 1.393) - 1.393);
-      const extraL = Math.max(0, (anchors?.bodyLength ?? 4.794) - 4.794);
-      const distBack = rig.distBack + extraL * 0.85 + driftCam.distKickM;
+      const bodyH = Number.isFinite(anchors?.bodyHeight) ? anchors!.bodyHeight : 1.393;
+      const bodyL = Number.isFinite(anchors?.bodyLength) ? anchors!.bodyLength : 4.794;
+      const extraH = Math.max(0, bodyH - 1.393);
+      const extraL = Math.max(0, bodyL - 4.794);
+      // Hard clearance from the measured body box: nose is aligned at
+      // +2.397 m, so the rear overhang behind the cabin origin is
+      // bodyLength - 2.397 (Demon 2.62 m). The chase eye must stay
+      // well behind it and above the roofline for ANY model, never
+      // inside the shell / near plane.
+      const rearExtent = Math.max(2.397, bodyL - 2.397);
+      const distBack = Math.max(
+        rig.distBack + extraL * 0.85 + driftCam.distKickM,
+        rearExtent + 2.4
+      );
       // Lateral offset toward the velocity side (left vector of chase dir).
       const latX = cdz * this.driftCamOffsetM;
       const latZ = -cdx * this.driftCamOffsetM;
       _targetCamPos.set(
         cx - cdx * distBack + latX,
-        Math.max(cy + 0.72 + extraH * 0.9, cy + rig.camH - 0.65 + extraH * 0.9),
+        Math.max(
+          cy + 0.72 + extraH * 0.9,
+          cy + rig.camH - 0.65 + extraH * 0.9,
+          cy - 0.65 + bodyH + 0.42
+        ),
         cz - cdz * distBack + latZ
       );
       // Look-at blends from heading toward velocity direction in a slide.
@@ -4948,10 +4974,18 @@ export class BMWSceneController {
         ? (0.02 + tailNight * 0.12 + bokeh * 0.06) * (isBrakingNow ? 1.4 : 1)
         : 0;
     const bokehScale = 1 + bokeh * 0.85;
-    setHaloSprite(this.headlightSpriteL, hlHalo * healthL, 0.42 * bokehScale);
-    setHaloSprite(this.headlightSpriteR, hlHalo * healthR, 0.42 * bokehScale);
-    setHaloSprite(this.taillightSpriteL, tlHalo, (isBrakingNow ? 0.56 : 0.44) * bokehScale);
-    setHaloSprite(this.taillightSpriteR, tlHalo, (isBrakingNow ? 0.56 : 0.44) * bokehScale);
+    // Luxury/Demon: whole-lens emissives already read large; their
+    // fake-bloom coronas are scaled down too (bloom threshold 1.35
+    // untouched, soft optics in materials.ts do the emissive side).
+    const haloScale =
+      this.activeModelId === 'apex-luxury-sedan' ||
+      this.activeModelId === 'apex-muscle-demon'
+        ? 0.55
+        : 1;
+    setHaloSprite(this.headlightSpriteL, hlHalo * healthL * haloScale, 0.42 * bokehScale * haloScale);
+    setHaloSprite(this.headlightSpriteR, hlHalo * healthR * haloScale, 0.42 * bokehScale * haloScale);
+    setHaloSprite(this.taillightSpriteL, tlHalo * haloScale, (isBrakingNow ? 0.56 : 0.44) * bokehScale * haloScale);
+    setHaloSprite(this.taillightSpriteR, tlHalo * haloScale, (isBrakingNow ? 0.56 : 0.44) * bokehScale * haloScale);
     // Wet-road light streaks (additive ground planes, wet x night).
     const streakBase = this.atmoWetAmount * Math.min(1, nightBoost + 0.25);
     setStreakMesh(this.headlightStreak, anyHeadlightOn ? streakBase * 0.34 : 0, !!this.activeEntry);
@@ -5654,7 +5688,7 @@ export class BMWSceneController {
     this.trafficEnabled = enabled;
     this.trafficRenderer?.setVisible(enabled);
     if (enabled && this.trafficManager && this.trafficRenderer) {
-      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec);
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
     }
     this.requestRender();
   }
@@ -5757,7 +5791,7 @@ export class BMWSceneController {
         this.drainEventsFor(this.physics, this.activeEntry, true);
       }
 
-      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec);
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
       stillActive = true;
     }
 

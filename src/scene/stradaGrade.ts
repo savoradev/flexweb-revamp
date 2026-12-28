@@ -3,15 +3,18 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 /**
  * STRADA-style final grade, reimplemented from the extracted recipe
  * (~/workspace/your_files/strada-recette-graphique.md §10/§14).
  *
  * The revamp pipeline stays PBR + ACES (unlike STRADA's display-referred
- * shaders), so the grade runs AFTER OutputPass, in display space, where the
- * recipe values apply directly:
+ * shaders), so the grade works in display space, where the recipe
+ * values apply directly. ACES + sRGB conversion is fused into the
+ * grade shader (exact three.js OutputPass math, exposure read live
+ * from the renderer) instead of a separate fullscreen OutputPass:
+ * one less full-res HalfFloat read/write per frame at 125-150%
+ * (2026-12-28 perf), pixel-identical output:
  *   contrast 1.087 around 0.345, saturation 0.944, cooled shadows,
  *   soft shoulder above 0.746, vignette ~-21% in the corners, grain ±0.0037.
  * Bloom is a soft UnrealBloom restricted to true HDR sources (sun disc,
@@ -33,6 +36,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
  * (medium 2 / auto+high 4 / ultra 8, clamped to the GPU's MAX_SAMPLES).
  */
 export class StradaGradePipeline {
+  private renderer: THREE.WebGLRenderer | null = null;
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
   private readonly gradePass: ShaderPass;
@@ -73,9 +77,7 @@ export class StradaGradePipeline {
       1.35 // threshold (linear HDR, before ACES): above white diffuse
     );
     this.composer.addPass(this.bloomPass);
-
-    // ACES tone mapping + sRGB conversion (uses renderer settings).
-    this.composer.addPass(new OutputPass());
+    this.renderer = renderer;
 
     this.gradePass = new ShaderPass({
       uniforms: {
@@ -97,6 +99,7 @@ export class StradaGradePipeline {
         uClarity: { value: 0.12 },
         uGrain: { value: 0.0022 },
         uTexel: { value: new THREE.Vector2(1 / 1920, 1 / 1080) },
+        uExposure: { value: 1.02 },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -118,7 +121,37 @@ export class StradaGradePipeline {
         uniform float uClarity;
         uniform float uGrain;
         uniform vec2 uTexel;
+        uniform float uExposure;
         varying vec2 vUv;
+
+        // Exact three.js ACESFilmicToneMapping + sRGBTransferOETF
+        // (OutputPass math, fused into this pass 2026-12-28).
+        vec3 rrtAndOdtFit(vec3 v) {
+          vec3 a = v * (v + 0.0245786) - 0.000090537;
+          vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+          return a / b;
+        }
+        vec3 toDisplay(vec3 color) {
+          color = max(color, vec3(0.0));
+          color *= uExposure / 0.6;
+          color = mat3(
+            vec3(0.59719, 0.07600, 0.02840),
+            vec3(0.35458, 0.90834, 0.13383),
+            vec3(0.04823, 0.01566, 0.83777)
+          ) * color;
+          color = rrtAndOdtFit(color);
+          color = mat3(
+            vec3(1.60475, -0.10208, -0.00327),
+            vec3(-0.53108, 1.10813, -0.07276),
+            vec3(-0.07367, -0.00605, 1.07602)
+          ) * color;
+          color = clamp(color, 0.0, 1.0);
+          return mix(
+            pow(color, vec3(0.41666)) * 1.055 - vec3(0.055),
+            color * 12.92,
+            vec3(lessThanEqual(color, vec3(0.0031308)))
+          );
+        }
 
         float hash12(vec2 p) {
           vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -127,7 +160,7 @@ export class StradaGradePipeline {
         }
 
         void main() {
-          vec3 c = texture2D(tDiffuse, vUv).rgb;
+          vec3 c = toDisplay(texture2D(tDiffuse, vUv).rgb);
           // Peripheral speed blur (DRFT motion-blurred edges): 4 radial
           // taps toward frame centre, weighted to the corners only.
           // Uniform branch is coherent; zero taps when parked/slow.
@@ -136,10 +169,10 @@ export class StradaGradePipeline {
             float edge = smoothstep(0.18, 0.55, dot(pc, pc));
             vec2 stepUv = pc * (uSpeedBlur * 0.055 * edge);
             vec3 radial = c;
-            radial += texture2D(tDiffuse, vUv - stepUv * 0.35).rgb;
-            radial += texture2D(tDiffuse, vUv - stepUv * 0.70).rgb;
-            radial += texture2D(tDiffuse, vUv - stepUv * 1.05).rgb;
-            radial += texture2D(tDiffuse, vUv - stepUv * 1.40).rgb;
+            radial += toDisplay(texture2D(tDiffuse, vUv - stepUv * 0.35).rgb);
+            radial += toDisplay(texture2D(tDiffuse, vUv - stepUv * 0.70).rgb);
+            radial += toDisplay(texture2D(tDiffuse, vUv - stepUv * 1.05).rgb);
+            radial += toDisplay(texture2D(tDiffuse, vUv - stepUv * 1.40).rgb);
             c = mix(c, radial * 0.2, edge * min(1.0, uSpeedBlur * 1.15));
           }
           // NaN/Inf guard: one poisoned HDR pixel (undefined GLSL pow,
@@ -149,7 +182,7 @@ export class StradaGradePipeline {
           if (!(c.r >= 0.0)) c.r = 0.0;
           if (!(c.g >= 0.0)) c.g = 0.0;
           if (!(c.b >= 0.0)) c.b = 0.0;
-          c = min(c, vec3(64.0));
+          c = min(c, vec3(1.0));
           vec3 graded = c;
 
           // Local clarity (unsharp mask, 4 taps): real-camera detail
@@ -157,10 +190,10 @@ export class StradaGradePipeline {
           // to avoid halos on bodywork edges.
           if (uClarity > 0.003) {
             vec3 blur = (
-              texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb +
-              texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb +
-              texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb +
-              texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb
+              toDisplay(texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb) +
+              toDisplay(texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb) +
+              toDisplay(texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb) +
+              toDisplay(texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb)
             ) * 0.25;
             blur = clamp(blur, 0.0, 1.0);
             // Midtone-weighted clarity: detail without haloing sky or
@@ -389,6 +422,12 @@ export class StradaGradePipeline {
 
   public render(timeSec: number): void {
     this.gradePass.uniforms.uTime.value = timeSec;
+    // Atmosphere animates renderer.toneMappingExposure; the fused
+    // ACES in the grade shader must track it exactly (OutputPass did).
+    if (this.renderer) {
+      this.gradePass.uniforms.uExposure.value =
+        this.renderer.toneMappingExposure;
+    }
     this.composer.render();
   }
 

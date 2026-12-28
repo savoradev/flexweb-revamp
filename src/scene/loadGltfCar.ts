@@ -21,6 +21,69 @@ import {
   originalNeedleAngleRad,
 } from './dashboardCluster';
 
+/**
+ * Repair zero / non-finite vertex normals shipped in a source GLTF.
+ *
+ * Root cause of the Demon black screen in chase view (Mac playtest
+ * 2026-12-28): mus_taillight_blade carries 4 exactly-zero normals.
+ * normalize(vec3(0)) is NaN in GLSL, those rear-facing pixels poison
+ * the bloom composite and the whole world goes black (GUI stays up) —
+ * only from behind, which is why cockpit/orbit looked fine and the
+ * chase camera was blamed. Measured in the model file; Luxury/Hyper
+ * have none, but the repair is generic for every model/mesh.
+ * Bad vertices get their face normal (fallback +Y for degenerate
+ * faces). Returns how many normals were repaired; clean geometry is
+ * only scanned, never rewritten.
+ */
+export function sanitizeGeometryNormals(geom: THREE.BufferGeometry): number {
+  const normal = geom.getAttribute('normal');
+  const position = geom.getAttribute('position');
+  if (!normal || !position) return 0;
+  const bad: number[] = [];
+  for (let i = 0; i < normal.count; i++) {
+    const x = normal.getX(i);
+    const y = normal.getY(i);
+    const z = normal.getZ(i);
+    const len2 = x * x + y * y + z * z;
+    if (!Number.isFinite(len2) || len2 < 1e-12) bad.push(i);
+  }
+  if (bad.length === 0) return 0;
+  const badSet = new Set(bad);
+  const index = geom.getIndex();
+  const triCount = Math.floor((index ? index.count : position.count) / 3);
+  const vertAt = (t: number, k: number) => (index ? index.getX(t * 3 + k) : t * 3 + k);
+  const repaired = new Set<number>();
+  for (let t = 0; t < triCount; t++) {
+    const a = vertAt(t, 0);
+    const b = vertAt(t, 1);
+    const c = vertAt(t, 2);
+    if (!badSet.has(a) && !badSet.has(b) && !badSet.has(c)) continue;
+    const ax = position.getX(a), ay = position.getY(a), az = position.getZ(a);
+    const e1x = position.getX(b) - ax, e1y = position.getY(b) - ay, e1z = position.getZ(b) - az;
+    const e2x = position.getX(c) - ax, e2y = position.getY(c) - ay, e2z = position.getZ(c) - az;
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(nx, ny, nz);
+    if (Number.isFinite(len) && len > 1e-12) {
+      nx /= len; ny /= len; nz /= len;
+    } else {
+      nx = 0; ny = 1; nz = 0;
+    }
+    for (const v of [a, b, c]) {
+      if (badSet.has(v) && !repaired.has(v)) {
+        normal.setXYZ(v, nx, ny, nz);
+        repaired.add(v);
+      }
+    }
+  }
+  for (const v of bad) {
+    if (!repaired.has(v)) normal.setXYZ(v, 0, 1, 0);
+  }
+  normal.needsUpdate = true;
+  return bad.length;
+}
+
 export type GltfCarVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper';
 
 export type PanelKind =
@@ -945,13 +1008,16 @@ function createPerformanceTireMaterial(
         if (uTireSnow > 0.01) {
           // Snow packs into the tread grooves first, then dusts the
           // tread blocks and the sidewall shoulder.
+          // Slightly stronger pack (Mac playtest: snowy wheels barely
+          // read) at the SAME slow accumulation amount: tread blocks
+          // and the sidewall shoulder whiten more, grooves stay packed.
           float snowPack = uTireSnow * (
             treadCut * (1.0 - isSidewall) * 0.98 +
-            (1.0 - isSidewall) * 0.34 +
-            isSidewall * smoothstep(0.68, 0.98, tRad) * 0.38
+            (1.0 - isSidewall) * 0.55 +
+            isSidewall * smoothstep(0.60, 0.98, tRad) * 0.62
           );
           diffuseColor.rgb = mix(
-            diffuseColor.rgb, vec3(0.80, 0.84, 0.88), clamp(snowPack, 0.0, 0.94));
+            diffuseColor.rgb, vec3(0.87, 0.90, 0.93), clamp(snowPack, 0.0, 0.96));
         }`
       )
       .replace(
@@ -1335,11 +1401,12 @@ function upgradeGltfMaterial(
     }
     if (matName === 'w206_drl_L' || matName === 'w206_drl_R') {
       // No dedicated front signal optic: DRL switchback blinks amber.
-      mesh.material = materials.drlBlade;
+      // Soft optic: large lens area bloomed excessively at blade level.
+      mesh.material = materials.drlBladeSoft;
       return;
     }
     if (matName === 'w206_lowbeam' || matName === 'w206_highbeam' || matName === 'w206_lights_29') {
-      mesh.material = materials.headlightOptic;
+      mesh.material = materials.headlightOpticSoft;
       return;
     }
     if (matName === 'w206_blue' || matName === 'w206_blue2') {
@@ -1358,7 +1425,7 @@ function upgradeGltfMaterial(
     if (matName === 'w206_lights_global') {
       mesh.material = /bumper_R|trunk/.test(nodeName)
         ? materials.reflectorRed
-        : materials.taillightBlade;
+        : materials.taillightBladeSoft;
       return;
     }
     if (
@@ -1366,7 +1433,7 @@ function upgradeGltfMaterial(
       matName === 'w206_lights_13' ||
       matName === 'w206_shader_brake_0'
     ) {
-      mesh.material = materials.taillightBlade;
+      mesh.material = materials.taillightBladeSoft;
       return;
     }
     if (matName === 'w206_reverese') {
@@ -1449,18 +1516,19 @@ function upgradeGltfMaterial(
       return;
     }
     if (matName === 'lightglass') {
-      mesh.material = materials.drlBlade;
+      // Whole-lens emissive: soft optic or the bloom halo swallows it.
+      mesh.material = materials.drlBladeSoft;
       return;
     }
     if (matName === 'redglass' || matName === 'GLSS' || matName === 'Material.001') {
       mesh.material = nodeName === 'mus_reflector'
         ? materials.reflectorRed
-        : materials.taillightBlade;
+        : materials.taillightBladeSoft;
       return;
     }
     if (matName === 'clearglass') {
       mesh.material = nodeName === 'mus_taillight_bar'
-        ? materials.taillightBlade
+        ? materials.taillightBladeSoft
         : materials.headlightLens;
       return;
     }
@@ -2287,6 +2355,9 @@ export async function loadAdaptedGltfBMW(
     const rawMatNameMap = new WeakMap<THREE.Mesh, string>();
     part.traverse((o) => {
       if (o instanceof THREE.Mesh) {
+        // Zero/non-finite source normals -> NaN pixels -> black bloom
+        // composite (Demon taillight, chase view). Repair at load.
+        sanitizeGeometryNormals(o.geometry);
         const origMatName = (o.material as THREE.Material | undefined)?.name ?? '';
         rawMatNameMap.set(o, origMatName);
         o.frustumCulled = false;
@@ -3123,11 +3194,14 @@ export async function loadAdaptedGltfBMW(
       Math.min(bladeLens[0] + 0.06, slopeLen * 0.97),
       Math.min(bladeLens[1] + 0.03, slopeLen * 0.82),
     ];
+    // Night-cockpit readability (Mac playtest: blades invisible in
+    // rain/night): lighter satin finish catching dash/headlight spill
+    // + thicker sections below. Still black hardware, just readable.
     const wiperMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#14161a'),
-      roughness: 0.62,
-      metalness: 0.35,
-      envMapIntensity: 0.5,
+      color: new THREE.Color('#33383f'),
+      roughness: 0.46,
+      metalness: 0.5,
+      envMapIntensity: 1.05,
     });
     ownedMaterials.push(wiperMat);
     const pivots: THREE.Group[] = [];
@@ -3157,16 +3231,16 @@ export async function loadAdaptedGltfBMW(
       const bladeInnerR = Math.max(0.02, tipR - bladeLen);
       const bladeCenterR = bladeInnerR + bladeLen / 2;
       // Flat blade hugging the glass + aero spoiler strip on top.
-      const bladeGeo = new THREE.BoxGeometry(0.012, bladeLen, 0.009);
+      const bladeGeo = new THREE.BoxGeometry(0.019, bladeLen, 0.011);
       bladeGeo.translate(0, bladeCenterR, 0.008);
-      const spoilerGeo = new THREE.BoxGeometry(0.016, bladeLen * 0.92, 0.005);
+      const spoilerGeo = new THREE.BoxGeometry(0.026, bladeLen * 0.92, 0.007);
       spoilerGeo.translate(0, bladeCenterR, 0.017);
       // Arm: stout base from the hub, slimmer reach to the blade
       // centre clip, riding proud of the blade like a real arm.
       const armEndR = bladeInnerR + bladeLen * 0.46;
-      const armBaseGeo = new THREE.BoxGeometry(0.015, 0.2, 0.008);
+      const armBaseGeo = new THREE.BoxGeometry(0.021, 0.2, 0.01);
       armBaseGeo.translate(0, 0.08, 0.024);
-      const armGeo = new THREE.BoxGeometry(0.01, Math.max(0.05, armEndR - 0.14), 0.006);
+      const armGeo = new THREE.BoxGeometry(0.015, Math.max(0.05, armEndR - 0.14), 0.008);
       armGeo.translate(0, (0.14 + armEndR) / 2, 0.026);
       const clipGeo = new THREE.BoxGeometry(0.024, 0.045, 0.016);
       clipGeo.translate(0, armEndR, 0.018);

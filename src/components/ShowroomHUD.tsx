@@ -1418,17 +1418,40 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                   )}
                 </div>
 
-                {/* Keyboard shortcuts: icon + tooltip, no visible text wall */}
-                <div className={`flex justify-end border-t border-current/8 pt-1.5 ${mutedText}`}>
-                  <span
-                    tabIndex={0}
-                    role="note"
-                    aria-label="WASD / Arrows: Drive · Space: Handbrake · Tab: Switch Car · C: Camera · T: Slow-Mo · M: Mute · L: Lights · F: Hazards · O: Doors · R: Reset · P: Replay · G: Node Grabber (drag a node, drag elsewhere to orbit, Esc exits) · 1-5: Objet · V (maintenir): Charger + lancer · X: Effacer objets"
-                    title="WASD / Arrows: Drive · Space: Handbrake · Tab: Switch Car · C: Camera · T: Slow-Mo · M: Mute · L: Lights · F: Hazards · O: Doors · R: Reset · P: Replay · G: Node Grabber (drag a node, drag elsewhere to orbit, Esc exits) · 1-5: Objet · V (maintenir): Charger + lancer · X: Effacer objets"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-help focus-visible:outline-2 focus-visible:outline-sky-500"
-                  >
-                    <Keyboard className="h-5 w-5" aria-hidden="true" />
-                  </span>
+                {/* Controls help: written keys + actions, readable text
+                    (Hugo 2026-12-28: icons are for the main GUI only,
+                    NOT the controls panel — no icon-only help here). */}
+                <div
+                  className={`border-t border-current/8 pt-2 text-xs leading-relaxed ${mutedText}`}
+                  data-testid="controls-help"
+                >
+                  <div className="mb-1 flex items-center gap-1.5 font-semibold">
+                    <Keyboard className="h-4 w-4" aria-hidden="true" />
+                    <span>Contrôles</span>
+                  </div>
+                  <ul className="grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-2 lg:grid-cols-3">
+                    <li><strong>ZQSD / WASD / flèches</strong> : conduire</li>
+                    <li><strong>Espace</strong> : frein à main</li>
+                    <li><strong>Tab</strong> : changer de voiture</li>
+                    <li><strong>C</strong> : caméra</li>
+                    <li><strong>T</strong> : ralenti</li>
+                    <li><strong>L</strong> : phares</li>
+                    <li><strong>F</strong> : warnings</li>
+                    <li><strong>O</strong> : portes</li>
+                    <li><strong>N</strong> : capot</li>
+                    <li><strong>Y</strong> : essuie-glaces</li>
+                    <li><strong>R</strong> : réparer / reset</li>
+                    <li><strong>P</strong> : replay</li>
+                    <li><strong>G</strong> : node grabber (glisser un nœud, Échap pour sortir)</li>
+                    <li><strong>1 à 5</strong> : choisir un objet</li>
+                    <li><strong>V (maintenir)</strong> : charger puis lancer l’objet</li>
+                    <li><strong>X</strong> : effacer les objets</li>
+                    <li><strong>B</strong> : maillage physique</li>
+                    <li><strong>M</strong> : son on/off</li>
+                    <li><strong>H</strong> : ouvrir/fermer ce panneau</li>
+                    <li><strong>U</strong> : masquer/afficher le GUI</li>
+                    <li><strong>Échap</strong> : sortir du replay / grabber</li>
+                  </ul>
                 </div>
               </div>
             )}

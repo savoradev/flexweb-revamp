@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { SimplifyModifier } from 'three/addons/modifiers/SimplifyModifier.js';
+import {
+  trafficFarTier,
+  trafficLodTier,
+  TrafficLodTier,
+} from './perfCulling';
 import { CarModelId, CarModelVariant, getCarModel } from './carConfig';
 import { TrafficAgent } from './trafficAI';
 
@@ -20,6 +27,15 @@ type TrafficMatTag =
   | 'lensRed'
   | 'interior';
 
+interface TrafficFarSlot {
+  tag: TrafficMatTag;
+  side: 'L' | 'R';
+  /** Merged + meshopt-simplified geometry, mid range (~16% tris). */
+  geoMid: THREE.BufferGeometry;
+  /** Same slot at long range (~5.5% tris). */
+  geoFar: THREE.BufferGeometry;
+}
+
 interface TrafficModelPrototype {
   modelId: CarModelId;
   variant: CarModelVariant;
@@ -27,6 +43,8 @@ interface TrafficModelPrototype {
   length: number;
   width: number;
   height: number;
+  /** Filled asynchronously after load (see buildTrafficFarSlots). */
+  farSlots: TrafficFarSlot[] | null;
 }
 
 interface DeformableTrafficMesh {
@@ -59,6 +77,12 @@ interface TrafficCarVisual {
   signalLMat: THREE.MeshStandardMaterial;
   signalRMat: THREE.MeshStandardMaterial;
   loadedRealModel: boolean;
+  farHolder: THREE.Group;
+  farMeshes: Array<{ mesh: THREE.Mesh; slot: TrafficFarSlot }>;
+  farBuilt: boolean;
+  lodTier: TrafficLodTier;
+  farTier: 1 | 2;
+  deformCullingDisabled: boolean;
   deformableMeshes: DeformableTrafficMesh[];
   lastDeformSig: string;
   hasDeformedClones: boolean;
@@ -275,6 +299,96 @@ export function classifyTrafficMaterialTag(
 // Module-level prototype cache so each of the 3 user GLTF models is fetched and normalized ONCE per session!
 const prototypeCache = new Map<CarModelId, Promise<TrafficModelPrototype | null>>();
 
+
+/**
+ * Build the merged far-LOD shell for one traffic prototype
+ * (2026-12-28 perf). A detailed traffic car is 158-251 draws /
+ * 426-466k tris; at 72 m+ it covers ~30 px, so one merged mesh per
+ * material slot (~15 draws) simplified with meshoptimizer to ~16%
+ * (mid) / ~5.5% (far) of the triangles is visually identical there.
+ * Interior meshes are dropped (invisible through tinted glass at
+ * that range); paint/lamp slots keep per-car materials so colours,
+ * brake lights and indicators keep working in the far tier.
+ * Runs slot-by-slot with yields so prototype loading never gels the
+ * main thread; until it finishes, far cars keep the detailed model
+ * (frustum-culled) and swap when ready.
+ */
+async function buildTrafficFarSlots(
+  protoRoot: THREE.Group
+): Promise<TrafficFarSlot[]> {
+  protoRoot.updateMatrixWorld(true);
+  const rootInverse = new THREE.Matrix4().copy(protoRoot.matrixWorld).invert();
+  const bySlot = new Map<string, { tag: TrafficMatTag; side: 'L' | 'R'; geos: THREE.BufferGeometry[] }>();
+  const m = new THREE.Matrix4();
+  protoRoot.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
+    const tag = (obj.userData.trafficMatTag as TrafficMatTag | undefined) ?? 'interior';
+    if (tag === 'interior') return;
+    const side = (obj.userData.trafficSide as 'L' | 'R' | undefined) ?? 'L';
+    const lampSlot =
+      tag === 'drl' || tag === 'optic' || tag === 'taillight' ||
+      tag === 'signalL' || tag === 'signalR';
+    const key = lampSlot ? `${tag}:${side}` : tag;
+    const src = obj.geometry as THREE.BufferGeometry;
+    if (!src.getAttribute('position')) return;
+    const geo = src.clone();
+    for (const name of Object.keys(geo.attributes)) {
+      if (name !== 'position' && name !== 'normal' && name !== 'uv') {
+        geo.deleteAttribute(name);
+      }
+    }
+    if (!geo.getAttribute('normal')) geo.computeVertexNormals();
+    if (!geo.getAttribute('uv')) {
+      const count = geo.getAttribute('position').count;
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    }
+    if (!geo.index) {
+      const count = geo.getAttribute('position').count;
+      const idx = new Uint32Array(count);
+      for (let i = 0; i < count; i++) idx[i] = i;
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    }
+    m.multiplyMatrices(rootInverse, obj.matrixWorld);
+    geo.applyMatrix4(m);
+    let slot = bySlot.get(key);
+    if (!slot) {
+      slot = { tag, side, geos: [] };
+      bySlot.set(key, slot);
+    }
+    slot.geos.push(geo);
+  });
+
+  const modifier = new SimplifyModifier();
+  const slots: TrafficFarSlot[] = [];
+  for (const slot of bySlot.values()) {
+    const merged = mergeGeometries(slot.geos, false);
+    for (const g of slot.geos) g.dispose();
+    if (!merged) continue;
+    const verts = merged.getAttribute('position').count;
+    const simplify = async (ratio: number) => {
+      try {
+        return await modifier.modify(
+          merged,
+          Math.max(0, Math.floor(verts * (1 - ratio)))
+        );
+      } catch {
+        return merged.clone();
+      }
+    };
+    const geoMid = await simplify(0.16);
+    // Yield between slots: meshopt on a full car is ~1 s of CPU in
+    // total; spread it so loading Lago/Highway never freezes.
+    await new Promise((r) => setTimeout(r, 0));
+    const geoFar = await simplify(0.055);
+    merged.dispose();
+    geoMid.computeBoundingSphere();
+    geoFar.computeBoundingSphere();
+    slots.push({ tag: slot.tag, side: slot.side, geoMid, geoFar });
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  return slots;
+}
+
 function loadTrafficPrototype(modelId: CarModelId): Promise<TrafficModelPrototype | null> {
   const existing = prototypeCache.get(modelId);
   if (existing) return existing;
@@ -283,7 +397,18 @@ function loadTrafficPrototype(modelId: CarModelId): Promise<TrafficModelPrototyp
   const variant = spec.variant;
 
   const promise = new Promise<TrafficModelPrototype | null>((resolve) => {
-    const loader = new GLTFLoader();
+    // Traffic materials are fully replaced by shared plain PBR (see
+    // attachRealModel): the GLB's own textures are never sampled.
+    // Stub image requests to a 1px PNG so loading Lago/Highway does
+    // not download/decode/upload tens of MB of unused textures
+    // (a large part of the 23-27 s loading gel on the Mac playtest).
+    const manager = new THREE.LoadingManager();
+    manager.setURLModifier((url) =>
+      /\.(png|jpe?g|webp)(\?|$)/i.test(url)
+        ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII='
+        : url
+    );
+    const loader = new GLTFLoader(manager);
     loader.load(
       spec.modelUrl,
       (gltf) => {
@@ -402,14 +527,23 @@ function loadTrafficPrototype(modelId: CarModelId): Promise<TrafficModelPrototyp
           protoRoot.name = `TrafficProto_${modelId}`;
           protoRoot.add(rawScene);
 
-          resolve({
+          const proto: TrafficModelPrototype = {
             modelId,
             variant,
             root: protoRoot,
             length: finalBox.max.z - finalBox.min.z,
             width: finalBox.max.x - finalBox.min.x,
             height: finalBox.max.y - finalBox.min.y,
-          });
+            farSlots: null,
+          };
+          resolve(proto);
+          void buildTrafficFarSlots(protoRoot)
+            .then((slots) => {
+              proto.farSlots = slots;
+            })
+            .catch(() => {
+              proto.farSlots = [];
+            });
         } catch {
           resolve(null);
         }
@@ -559,15 +693,22 @@ export class TrafficCarRenderer {
     this.ownedGeometries.push(this.shadowGeo, this.proxyBodyGeo, this.proxyCabinGeo);
     this.ownedMaterials.push(this.shadowMat);
 
-    // Kick off async one-time loading of all 3 user vehicle models in parallel
+    // Load the 3 traffic models SEQUENTIALLY with a yield between
+    // each (2026-12-28): GLTF parsing is main-thread work, and three
+    // parallel parses stacked into one multi-second freeze on map
+    // entry. Cars show the proxy meanwhile and upgrade per model.
     const modelIds: CarModelId[] = ['bmw-m4-gltf', 'bmw-m4-f82', 'bmw-x7-m60i'];
-    for (const id of modelIds) {
-      void loadTrafficPrototype(id).then((proto) => {
-        if (this.disposed || !proto) return;
-        this.prototypes.set(id, proto);
-        this.upgradePendingVisuals(id, proto);
-      });
-    }
+    void (async () => {
+      for (const id of modelIds) {
+        const proto = await loadTrafficPrototype(id);
+        if (this.disposed) return;
+        if (proto) {
+          this.prototypes.set(id, proto);
+          this.upgradePendingVisuals(id, proto);
+        }
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    })();
   }
 
   public setVisible(visible: boolean): void {
@@ -579,7 +720,20 @@ export class TrafficCarRenderer {
     this.shadowMat.opacity = isNight ? 0.55 : 0.72;
   }
 
-  public sync(agents: readonly TrafficAgent[], timeSec: number): void {
+  /**
+   * @param viewX/viewZ camera (or player) anchor for distance LOD.
+   * Omitted = every car detailed (tests, audits).
+   * @param hideDistanceM fully-fogged range of the map (Highway
+   * 520 m; Lago Infinity — exponential fog never fully closes, far
+   * cars remain merged silhouettes across the lake).
+   */
+  public sync(
+    agents: readonly TrafficAgent[],
+    timeSec: number,
+    viewX?: number,
+    viewZ?: number,
+    hideDistanceM = 520
+  ): void {
     if (!this.container.visible) return;
     const blinkOn = Math.floor(timeSec * 4.2) % 2 === 0;
     const activeIds = new Set<number>();
@@ -599,6 +753,54 @@ export class TrafficCarRenderer {
       vis.root.rotation.y = a.yaw;
       vis.bodyTiltGroup.rotation.x = a.pitchRad;
       vis.bodyTiltGroup.rotation.z = a.rollRad;
+
+      // Distance LOD / culling (2026-12-28): detailed model near,
+      // merged simplified shell far, hidden past the fog. This is
+      // the single biggest draw/tris lever on Lago/Highway (each
+      // detailed car is 158-251 draws / 426-466k tris).
+      if (viewX !== undefined && viewZ !== undefined && vis.loadedRealModel) {
+        const dist = Math.hypot(a.x - viewX, a.z - viewZ);
+        const tier = trafficLodTier(
+          dist,
+          vis.lodTier,
+          hideDistanceM,
+          a.impacts.length > 0
+        );
+        vis.lodTier = tier;
+        vis.root.visible = tier !== 'hidden';
+        if (tier === 'far') {
+          const proto = this.prototypes.get(vis.modelId);
+          if (proto?.farSlots && proto.farSlots.length > 0) {
+            if (!vis.farBuilt) this.buildFarShell(vis, proto);
+            const ft = trafficFarTier(dist, vis.farTier);
+            if (ft !== vis.farTier) {
+              vis.farTier = ft;
+              for (const fm of vis.farMeshes) {
+                fm.mesh.geometry = ft === 1 ? fm.slot.geoMid : fm.slot.geoFar;
+              }
+            }
+            vis.modelHolder.visible = false;
+            vis.farHolder.visible = true;
+          } else {
+            // Far shell still building: detailed model, frustum-culled.
+            vis.modelHolder.visible = true;
+            vis.farHolder.visible = false;
+          }
+        } else {
+          vis.modelHolder.visible = true;
+          vis.farHolder.visible = false;
+        }
+      } else {
+        vis.root.visible = true;
+        vis.modelHolder.visible = true;
+        vis.farHolder.visible = false;
+      }
+      if (a.impacts.length > 0 && !vis.deformCullingDisabled) {
+        // Deformation rewrites vertices in place; stale bounding
+        // spheres would cull crushed panels (transparent-car bug).
+        vis.deformCullingDisabled = true;
+        for (const rec of vis.deformableMeshes) rec.mesh.frustumCulled = false;
+      }
 
       // Wheels really roll and the front pair really steers (Hugo
       // 2026-12-27: "sa roue doit bouger" during a lane change).
@@ -892,6 +1094,10 @@ export class TrafficCarRenderer {
     const modelHolder = new THREE.Group();
     bodyTiltGroup.add(modelHolder);
 
+    const farHolder = new THREE.Group();
+    farHolder.visible = false;
+    bodyTiltGroup.add(farHolder);
+
     // Ground contact shadow disc
     const shadowMesh = new THREE.Mesh(this.shadowGeo, this.shadowMat);
     shadowMesh.scale.set(agent.width * 1.48, 1, agent.length * 1.24);
@@ -974,6 +1180,12 @@ export class TrafficCarRenderer {
       signalLMat,
       signalRMat,
       loadedRealModel: false,
+      farHolder,
+      farMeshes: [],
+      farBuilt: false,
+      lodTier: 'near',
+      farTier: 1,
+      deformCullingDisabled: false,
       deformableMeshes: [],
       lastDeformSig: '',
       hasDeformedClones: false,
@@ -988,6 +1200,54 @@ export class TrafficCarRenderer {
 
     this.container.add(root);
     return visual;
+  }
+
+  /** One merged mesh per material slot, sharing the car's own
+   * paint/lamp materials so colour, brake and indicator state are
+   * identical to the detailed tier. Geometries are shared across
+   * every car of the model (built once per prototype). */
+  private buildFarShell(
+    visual: TrafficCarVisual,
+    proto: TrafficModelPrototype
+  ): void {
+    visual.farHolder.clear();
+    visual.farMeshes = [];
+    for (const slot of proto.farSlots ?? []) {
+      let mat: THREE.Material;
+      switch (slot.tag) {
+        case 'paint':
+          mat = visual.paintMat;
+          break;
+        case 'drl':
+          mat = slot.side === 'L' ? visual.drlLMat : visual.drlRMat;
+          break;
+        case 'optic':
+          mat = slot.side === 'L' ? visual.opticLMat : visual.opticRMat;
+          break;
+        case 'taillight':
+          mat = slot.side === 'L' ? visual.taillightLMat : visual.taillightRMat;
+          break;
+        case 'signalL':
+          mat = visual.signalLMat;
+          break;
+        case 'signalR':
+          mat = visual.signalRMat;
+          break;
+        default:
+          mat = this.sharedMats[slot.tag];
+          break;
+      }
+      const mesh = new THREE.Mesh(
+        visual.farTier === 1 ? slot.geoMid : slot.geoFar,
+        mat
+      );
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.matrixAutoUpdate = false;
+      visual.farHolder.add(mesh);
+      visual.farMeshes.push({ mesh, slot });
+    }
+    visual.farBuilt = true;
   }
 
   private attachProxyModel(visual: TrafficCarVisual, agent: TrafficAgent): void {
@@ -1013,6 +1273,10 @@ export class TrafficCarRenderer {
     this.restorePristineGeometry(visual);
     visual.deformableMeshes.length = 0;
     visual.modelHolder.clear();
+    visual.farHolder.clear();
+    visual.farMeshes = [];
+    visual.farBuilt = false;
+    visual.deformCullingDisabled = false;
 
     // Clone scene graph while SHARING all BufferGeometries across instances!
     const clone = proto.root.clone(true);
@@ -1051,9 +1315,12 @@ export class TrafficCarRenderer {
       }
       obj.castShadow = false;
       obj.receiveShadow = false;
-      // Deformation rewrites vertices in place; stale bounding spheres
-      // would cull crushed panels and make the car look transparent.
-      obj.frustumCulled = false;
+      // Frustum culling ON (2026-12-28): it was off for every traffic
+      // mesh, so all 10-12 cars drew in full behind the camera too
+      // (~2100 wasted draws on Lago). Geometry bounding spheres are
+      // correct for the pristine model; sync() disables culling for
+      // a car once crash deformation rewrites its vertices.
+      obj.frustumCulled = true;
 
       if (tag === 'tire' || tag === 'wheel') wheelMeshes.push({ mesh: obj, tag });
       // Register exterior body/glass/trim/lamp meshes (skip tires & alloy wheels) for on-demand 3D crash deformation!

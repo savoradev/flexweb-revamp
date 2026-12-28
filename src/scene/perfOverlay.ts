@@ -90,7 +90,10 @@ export class PerfStatsTracker {
 const DOM_UPDATE_INTERVAL_MS = 250; // 4 Hz: readout never costs a frame
 
 /**
- * Discreet monospace overlay, top-left, pointer-events none. DOM text
+ * Discreet monospace overlay, left side UNDER the Lago minimap/badge
+ * (top-left corner is the map icons: radar 74px + location badge ends
+ * ~124px down, so the readout starts at 132px and never covers them;
+ * on other maps that corner is empty). pointer-events none. DOM text
  * is rewritten at most 4x/s and only while visible; the extra-stats
  * callback runs at that same cadence, never per frame.
  */
@@ -113,8 +116,8 @@ export class PerfOverlay {
     this.el.setAttribute('data-testid', 'perf-overlay');
     const s = this.el.style;
     s.position = 'fixed';
-    s.top = '8px';
-    s.left = '8px';
+    s.top = '132px';
+    s.left = '16px';
     s.zIndex = '9999';
     s.pointerEvents = 'none';
     s.font = '11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';

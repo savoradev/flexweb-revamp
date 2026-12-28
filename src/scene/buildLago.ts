@@ -4,6 +4,12 @@ import { ProceduralTextureSet } from './textures';
 import { MdbTrolleyState } from './softBodyPhysics';
 import { StudioRig } from './buildStudio';
 import {
+  chunkInstancedMeshes,
+  mergeStaticMeshes,
+  registerStaticMeshes,
+  updateCullRegistry,
+} from './instancedChunks';
+import {
   ATMOSPHERE_TRANSITION_SEC,
   AtmosphereBlender,
 } from './atmosphereTransition';
@@ -1914,7 +1920,7 @@ export function buildLagoMap(
         ? 0.94
         : currentWeather === 'snow'
           ? 0.98
-          : 1.14; // blue-hour dusk, lifted: day read very dark on Mac
+          : 1.08; // frank daylight, normal exposure (was blue-hour dusk)
   let lastSnapX = Number.NaN;
   let lastSnapZ = Number.NaN;
   let skyElapsed = 0;
@@ -1925,7 +1931,7 @@ export function buildLagoMap(
   const bgColor = new THREE.Color('#c2d0da');
   const fogObj = new THREE.FogExp2('#c2d0da', 0.00165);
   const atmosphere = new AtmosphereBlender();
-  let displayedExposure = 1.14;
+  let displayedExposure = 1.08;
   let displayedEnvBase = 1.05;
   let envQualityFactor = 1;
   const setDisplayedExposure = (v: number) => {
@@ -2145,55 +2151,55 @@ export function buildLagoMap(
       blobBaseOpacity = 0.58;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.32;
     } else {
-      // Blue-hour dusk forest (Hugo's Shorts reference): overcast cyan-grey
-      // sky, diffuse cold light, no hard sun; warm lanterns/lights carry
-      // the amber side. Day stays readable and transitions to Night/Rain
-      // through the same blender values.
-      skyUniforms.uZenith.value.set('#38607c');
-      skyUniforms.uMidSky.value.set('#6f95a8');
-      skyUniforms.uHorizon.value.set('#c3d6d8');
-      skyUniforms.uGround.value.set('#22302c');
-      skyUniforms.uCloudLit.value.set('#cfdde0');
-      skyUniforms.uCloudShade.value.set('#465e6a');
-      skyUniforms.uSunColor.value.set('#ffd9a8');
-      skyUniforms.uSunStrength.value = 0.45;
+      // Frank daylight (Mac playtest 2026-12-28: clear Day read as dark
+      // blue-hour dusk). Bright blue sky, real sun, neutral-white key,
+      // lanterns/point lights OFF in daytime, lighter aerial fog.
+      // Exposure stays normal (1.08, exposureFor) and the bloom
+      // threshold (1.35) is untouched, so highlights do not blow out.
+      skyUniforms.uZenith.value.set('#2e6db4');
+      skyUniforms.uMidSky.value.set('#7db3dd');
+      skyUniforms.uHorizon.value.set('#dcecf2');
+      skyUniforms.uGround.value.set('#3d5548');
+      skyUniforms.uCloudLit.value.set('#ffffff');
+      skyUniforms.uCloudShade.value.set('#9db4c4');
+      skyUniforms.uSunColor.value.set('#fff3d9');
+      skyUniforms.uSunStrength.value = 0.85;
       skyUniforms.uStarStrength.value = 0.0;
-      skyUniforms.uCloudCoverage.value = 0.64;
+      skyUniforms.uCloudCoverage.value = 0.38;
 
-      roadUniforms.uSkyHorizon.value.set('#c3d6d8');
-      roadUniforms.uSkyZenith.value.set('#33504e');
-      waterUniforms.uDeepColor.value.set('#0e323c');
-      waterUniforms.uShallowColor.value.set('#1d4f52');
-      waterUniforms.uSkyColor.value.set('#7d9aa8');
-      waterUniforms.uSunColor.value.set('#e8c898');
-      waterUniforms.uFogColor.value.set('#93aeb6');
-      waterUniforms.uFogDensity.value = 0.0026;
+      roadUniforms.uSkyHorizon.value.set('#dcecf2');
+      roadUniforms.uSkyZenith.value.set('#4a7ca8');
+      waterUniforms.uDeepColor.value.set('#14424e');
+      waterUniforms.uShallowColor.value.set('#2e6b6e');
+      waterUniforms.uSkyColor.value.set('#a8c8dc');
+      waterUniforms.uSunColor.value.set('#fff0d0');
+      waterUniforms.uFogColor.value.set('#bcd2de');
+      waterUniforms.uFogDensity.value = 0.0016;
 
-      bgColor.set('#93aeb6');
-      fogObj.color.set('#93aeb6');
-      fogObj.density = 0.0026; // aerial perspective, blue-grey distance (deepened: forest layers separate)
+      bgColor.set('#bcd2de');
+      fogObj.color.set('#bcd2de');
+      fogObj.density = 0.0016; // light daytime aerial perspective
       scene.background = bgColor;
       scene.fog = fogObj;
 
-      // Diffuse cold key (overcast dusk): soft shadows, no hard sun disc
-      // glare; hemi sky fill carries the blue-grey ambient.
-      keyLight.color.set('#cfe0ea');
-      keyLight.intensity = 2.6;
-      hemiLight.color.set('#8ba7ba');
-      hemiLight.groundColor.set('#2e3d31');
-      hemiLight.intensity = 1.05;
-      rimLight.color.set('#a8c8d8');
-      rimLight.intensity = 0.24;
+      // Daylight sun key + bright sky/ground hemisphere fill.
+      keyLight.color.set('#fff1dc');
+      keyLight.intensity = 3.1;
+      hemiLight.color.set('#bcd6ea');
+      hemiLight.groundColor.set('#5a6b52');
+      hemiLight.intensity = 1.15;
+      rimLight.color.set('#cfe4f4');
+      rimLight.intensity = 0.28;
 
-      warmLanternMat.emissiveIntensity = 2.6; // amber lanterns already on at dusk
-      leafUniforms.uLeafStrength.value = 0.16;
-      leafUniforms.uLeafTint.value.setRGB(0.88, 1.0, 0.94);
-      leafUniforms.uLeafDesat.value = 0.18;
+      warmLanternMat.emissiveIntensity = 0.25; // lanterns off by day
+      leafUniforms.uLeafStrength.value = 0.22;
+      leafUniforms.uLeafTint.value.setRGB(0.92, 1.0, 0.94);
+      leafUniforms.uLeafDesat.value = 0.08;
       leafUniforms.uLeafSnow.value = 0.0;
-      wheelPatchMat.opacity = 0.72;
-      godRayMat.opacity = 0.04;
-      for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 7.0;
-      blobBaseOpacity = 0.64;
+      wheelPatchMat.opacity = 0.60;
+      godRayMat.opacity = 0.02;
+      for (const pl of lakePointLights) pl.intensity = 0;
+      blobBaseOpacity = 0.58;
       if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.05;
     }
   };
@@ -2217,6 +2223,23 @@ export function buildLagoMap(
     sh.m.scale.set(1, 1, Math.max(0.65, scaleZ));
     sh.sMat.opacity = Math.max(0.12, blobBaseOpacity * (1 - liftRatio * 0.7));
   };
+
+  // Structural perf (2026-12-28): forest/posts/lamps are whole-map
+  // InstancedMeshes (500x650 m spans) whose bounding sphere defeats
+  // frustum culling in BOTH the main pass and the +-22 m shadow pass
+  // (~203k tree tris submitted to the shadow map every frame).
+  // Spatial cells render identically and cull properly. Distance
+  // hide at 720 m only removes the far side of the lake (exponential
+  // fog there is >92% closed; camera far plane is 650 m).
+  mergeStaticMeshes(group, 120, disposables);
+  const cullRegistry = [
+    ...chunkInstancedMeshes(group, 100, 32),
+    ...registerStaticMeshes(group),
+  ];
+  for (const entry of cullRegistry) {
+    const obj = entry.object as THREE.InstancedMesh;
+    if (obj.isInstancedMesh) disposables.push(obj);
+  }
 
   return {
     group,
@@ -2287,6 +2310,7 @@ export function buildLagoMap(
       liftRatio = 0,
       yawRad = 0
     ) => {
+      updateCullRegistry(cullRegistry, centerX, centerZ, 720);
       const roadY = queryLagoRoad(centerX, centerZ).roadY;
       updateSingleShadow(primaryShadow, true, centerX, centerZ, scaleZ, liftRatio, yawRad);
 

@@ -373,11 +373,11 @@ function buildMaterials(
 
   return {
     // Engine bay
-    bayDark: std({ color: '#282d34', roughness: 0.82, metalness: 0.25, envMapIntensity: 0.45 }),
-    blockIron: std({ color: '#454b54', roughness: 0.58, metalness: 0.72, envMapIntensity: 0.8 }),
+    bayDark: std({ color: '#343b44', roughness: 0.82, metalness: 0.25, envMapIntensity: 0.7 }),
+    blockIron: std({ color: '#565f6a', roughness: 0.58, metalness: 0.72, envMapIntensity: 1.0 }),
     castAlu: std({ color: '#9aa3ad', roughness: 0.42, metalness: 0.88, envMapIntensity: 1.0 }),
     machinedAlu: std({ color: '#c9d1da', roughness: 0.24, metalness: 0.94, envMapIntensity: 1.2 }),
-    blowerBlack: std({ color: '#31363e', roughness: 0.38, metalness: 0.65, envMapIntensity: 0.95 }),
+    blowerBlack: std({ color: '#424954', roughness: 0.38, metalness: 0.65, envMapIntensity: 1.1 }),
     coverOrange: phys({ color: '#c85518', roughness: 0.34, metalness: 0.25, clearcoat: 0.7, clearcoatRoughness: 0.25, envMapIntensity: 1.0 }),
     headerSteel: std({ color: '#6d6a72', roughness: 0.36, metalness: 0.92, envMapIntensity: 1.1 }),
     rubber: std({ color: '#101114', roughness: 0.94, metalness: 0.0, envMapIntensity: 0.3 }),

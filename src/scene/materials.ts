@@ -59,6 +59,17 @@ export interface CarMaterials {
   headlightCavity: THREE.MeshStandardMaterial;
   drlBlade: THREE.MeshStandardMaterial;
   headlightOptic: THREE.MeshStandardMaterial;
+  /**
+   * Soft (dimmer) light optics for models whose emissive meshes are
+   * whole lenses / full-width bars (Luxury Sedan, Muscle Demon): the
+   * shared blade intensities on that much emissive area blew past the
+   * 1.35 bloom threshold into a halo (Mac playtest). Same colours and
+   * mode/brake/switchback behaviour, scaled emissive (see
+   * SOFT_LIGHT_SCALE in syncLightIntensities). Bloom threshold intact.
+   */
+  drlBladeSoft: THREE.MeshStandardMaterial;
+  headlightOpticSoft: THREE.MeshStandardMaterial;
+  taillightBladeSoft: THREE.MeshStandardMaterial;
   turnSignalAmber: THREE.MeshStandardMaterial;
   taillightLens: THREE.MeshPhysicalMaterial;
   taillightBlade: THREE.MeshStandardMaterial;
@@ -318,6 +329,13 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     toneMapped: false,
   });
 
+  const drlBladeSoft = drlBlade.clone();
+  const headlightOpticSoft = headlightOptic.clone();
+  const taillightBladeSoft = taillightBlade.clone();
+  drlBladeSoft.emissiveIntensity *= 0.38;
+  headlightOpticSoft.emissiveIntensity *= 0.38;
+  taillightBladeSoft.emissiveIntensity *= 0.38;
+
   const reverseLight = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#dce4ee'),
     emissive: new THREE.Color('#e2e8f0'),
@@ -521,6 +539,9 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     headlightCavity,
     drlBlade,
     headlightOptic,
+    drlBladeSoft,
+    headlightOpticSoft,
+    taillightBladeSoft,
     turnSignalAmber,
     taillightLens,
     taillightBlade,
@@ -591,6 +612,17 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       headlightOptic.emissiveIntensity = 5.5 * alive;
     }
     reverseLight.emissiveIntensity = isReversing ? 6.5 : 0.08;
+    // Soft optics mirror the shared ones at reduced emissive so large
+    // Luxury/Demon lens/bar meshes stay contained under bloom.
+    const SOFT_LIGHT_SCALE = 0.38;
+    drlBladeSoft.emissive.copy(drlBlade.emissive);
+    drlBladeSoft.emissiveIntensity = drlBlade.emissiveIntensity * SOFT_LIGHT_SCALE;
+    headlightOpticSoft.emissive.copy(headlightOptic.emissive);
+    headlightOpticSoft.emissiveIntensity =
+      headlightOptic.emissiveIntensity * SOFT_LIGHT_SCALE;
+    taillightBladeSoft.emissive.copy(taillightBlade.emissive);
+    taillightBladeSoft.emissiveIntensity =
+      taillightBlade.emissiveIntensity * SOFT_LIGHT_SCALE;
     headlightLens.opacity = headlightDamage > 0.3 ? Math.min(0.62, 0.20 + headlightDamage * 0.36) : 0.16;
     headlightLens.roughness = headlightDamage > 0.3 ? 0.02 + headlightDamage * 0.42 : 0.015;
   };
@@ -632,6 +664,9 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     headlightCavity,
     drlBlade,
     headlightOptic,
+    drlBladeSoft,
+    headlightOpticSoft,
+    taillightBladeSoft,
     turnSignalAmber,
     taillightLens,
     taillightBlade,
@@ -756,10 +791,10 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       tireTread.roughness = 0.92 + a * 0.05;
       tireSidewall.roughness = 0.88 + a * 0.08;
       // Rims: snow packed in the spokes = pale, matte, less metallic.
-      alloyMachined.color.copy(ALLOY_MACHINED_BASE).lerp(SNOW_TINT, a * 0.55);
+      alloyMachined.color.copy(ALLOY_MACHINED_BASE).lerp(SNOW_TINT, a * 0.72);
       alloyMachined.roughness = 0.21 + a * 0.42;
       alloyMachined.metalness = 0.94 - a * 0.45;
-      alloyForgedDark.color.copy(ALLOY_DARK_BASE).lerp(SNOW_TINT, a * 0.62);
+      alloyForgedDark.color.copy(ALLOY_DARK_BASE).lerp(SNOW_TINT, a * 0.78);
       alloyForgedDark.roughness = 0.28 + a * 0.4;
       alloyForgedDark.metalness = 0.88 - a * 0.42;
       brakeRotor.color.copy(ROTOR_BASE).lerp(SLUSH_TINT, Math.max(a * 0.35, d * 0.4));
