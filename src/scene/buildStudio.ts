@@ -1,12 +1,6 @@
 import * as THREE from 'three';
 import { buildTruckTrailer } from './buildTruckTrailer';
 import {
-  type RealisticGraphicsConfig,
-  type RealisticSharedUniforms,
-  type RealisticTextureBundle,
-  patchMaterialForRealism,
-} from './realisticGraphics';
-import {
   BMW_DIMS,
   CRASH_EXTENSION_SPEC,
   CRASH_EXTENSION_TYPES,
@@ -114,16 +108,6 @@ export interface StudioRig {
     yawRad?: number
   ) => void;
   updateMdbTrolley: (mdb: MdbTrolleyState | null) => void;
-  setSoftShadows?: (soft: boolean) => void;
-  setContactAoEnabled?: (enabled: boolean) => void;
-  setRealisticGraphics?: (
-    config: RealisticGraphicsConfig,
-    bundle: RealisticTextureBundle,
-    sharedUniforms: RealisticSharedUniforms
-  ) => void;
-  getSunDirection?: () => THREE.Vector3;
-  getSunColor?: () => THREE.Color;
-  getFogColor?: () => THREE.Color;
   dispose: () => void;
 }
 
@@ -340,10 +324,13 @@ export function createAutomotiveStudioEnvironment(
       uGroundFar: {
         value: new THREE.Color(isDay ? '#22272f' : isDark ? '#0a0f16' : '#020306'),
       },
-      // Strong high-contrast HDR sky & horizon beltline for liquid-glass automotive reflections
-      uCloudBoost: { value: isDay ? (isLago ? 2.15 : 2.55) : isDark ? 0.75 : 0.34 },
-      uHorizonBoost: { value: isDay ? (isLago ? 1.65 : 1.90) : isDark ? 0.55 : 0.24 },
-      uSunBoost: { value: isDay ? (isLago ? 14.0 : 16.0) : isDark ? 0.35 : 0.14 },
+      // Contained HDR boosts: the env sun is a reflection of the sky sun,
+      // never a light source sitting on the car (Hugo, 2026-12-23: the
+      // Grid glare read as the source itself). Was cloud 2.65 / horizon
+      // 1.48 / sun 18 on Grid, sun 12 on Lago.
+      uCloudBoost: { value: isDay ? (isLago ? 1.25 : 1.65) : isDark ? 0.40 : 0.16 },
+      uHorizonBoost: { value: isDay ? (isLago ? 1.0 : 1.15) : isDark ? 0.30 : 0.12 },
+      uSunBoost: { value: isDay ? (isLago ? 4.5 : 7.0) : isDark ? 0.15 : 0.05 }, // diffuse dusk: no hard sun blob, broad sky streak
       uSunDir: {
         value: isLago
           ? new THREE.Vector3(-24, 15, 48).normalize()
@@ -403,42 +390,43 @@ export function createAutomotiveStudioEnvironment(
           vec3 cloudCol = mix(uCloudShade, uCloudLit * uCloudBoost, lit);
 
           // High-altitude bright wispy cirrus streaks
-          float cirrus = smoothstep(0.56, 0.78, cSample.b) * 0.52;
+          float cirrus = smoothstep(0.56, 0.78, cSample.b) * 0.44;
 
           float horizonMask = smoothstep(0.012, 0.15, y);
           col = mix(col, cloudCol, clamp(density * horizonMask, 0.0, 0.98));
-          col = mix(col, uCloudLit * (uCloudBoost * 0.98), cirrus * horizonMask * (1.0 - density * 0.65));
+          col = mix(col, uCloudLit * (uCloudBoost * 0.92), cirrus * horizonMask * (1.0 - density * 0.65));
 
-          // Crisp automotive horizon reflection strip (bright-over-dark band across doors & fenders!)
-          float hBand = exp(-abs(y - 0.015) * 44.0);
+          // Horizon reflection strip: full bright beltline on Grid; on Lago it
+          // dims toward the forest side and stays bright over the lake.
+          float hBand = exp(-abs(y - 0.018) * 42.0);
           float hSide = 1.0;
           if (uIsLago > 0.5) {
             vec2 hFlat = normalize(d.xz + vec2(1e-5));
-            hSide = mix(0.28, 1.0, smoothstep(-0.25, 0.75, dot(hFlat, normalize(vec2(0.61, 0.79)))));
+            hSide = mix(0.32, 1.0, smoothstep(-0.25, 0.75, dot(hFlat, normalize(vec2(0.61, 0.79)))));
           }
-          col += uHorizon * (1.65 * uHorizonBoost) * hBand * hSide;
+          col += uHorizon * (0.95 * uHorizonBoost) * hBand * hSide;
 
-          // Tight high-energy HDR solar glint (sharp specular pinpoints without washing out panels)
-          col += vec3(1.0, 0.96, 0.88) * pow(sunDot, 420.0) * uSunBoost;
-          col += vec3(1.0, 0.90, 0.76) * pow(sunDot, 32.0) * (uSunBoost * 0.10);
+          // Compact high-energy HDR golden solar disc & warm Mie glow (lights up hood creases & arches!)
+          col += vec3(1.0, 0.94, 0.82) * pow(sunDot, 320.0) * uSunBoost;
+          col += vec3(1.0, 0.88, 0.72) * pow(sunDot, 22.0) * (uSunBoost * 0.11);
         } else if (uIsLago > 0.5) {
           // Lago lower hemisphere: bright lake reflection sector toward the water
           // (+x/+z quadrant) against a dark forest sector opposite, so clearcoat
           // reflections read as lake-on-one-side / trees-on-the-other like the map.
           vec2 flatDir = normalize(d.xz + vec2(1e-5));
           float lakeSide = smoothstep(-0.25, 0.75, dot(flatDir, normalize(vec2(0.61, 0.79))));
-          vec3 forestCol = mix(vec3(0.008, 0.018, 0.012), vec3(0.022, 0.042, 0.026), smoothstep(0.0, 0.35, -y));
-          vec3 lakeCol = mix(vec3(0.45, 0.62, 0.74), vec3(0.12, 0.25, 0.34), smoothstep(0.0, 0.30, -y));
+          vec3 forestCol = mix(vec3(0.020, 0.038, 0.024), vec3(0.045, 0.075, 0.048), smoothstep(0.0, 0.35, -y));
+          vec3 lakeCol = mix(vec3(0.30, 0.42, 0.50), vec3(0.10, 0.20, 0.26), smoothstep(0.0, 0.30, -y));
           col = mix(forestCol, lakeCol, lakeSide);
-          col *= mix(1.0, 0.18, 1.0 - clamp(uSunBoost / 12.0, 0.0, 1.0));
+          col *= mix(1.0, 0.16, 1.0 - clamp(uSunBoost / 12.0, 0.0, 1.0));
         } else {
-          // Razor-sharp horizon-to-dark-tarmac break below y = 0 (key to photorealistic automotive reflections!)
-          float gt = smoothstep(0.0, 0.12, -y);
-          col = mix(uGroundFar * 0.85, uGroundNear * 0.65, gt);
+          // Razor-sharp horizon-to-dark-tarmac break below y = 0 (key to UE5 photorealistic automotive reflections!)
+          float gt = smoothstep(0.0, 0.18, -y);
+          col = mix(uGroundFar, uGroundNear, gt);
           vec2 gUv = d.xz / max(0.04, -y);
           vec2 gridCell = abs(fract(gUv * 0.22 - 0.5) - 0.5) / 0.5;
           float gridLine = smoothstep(0.92, 1.0, max(gridCell.x, gridCell.y)) * exp(-(-y) * 5.0);
-          col += vec3(0.24, 0.27, 0.32) * gridLine * 0.45;
+          col += vec3(0.16, 0.18, 0.22) * gridLine * 0.40;
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -448,9 +436,10 @@ export function createAutomotiveStudioEnvironment(
   const dome = new THREE.Mesh(domeGeo, domeMat);
   envScene.add(dome);
 
-  // Tight sigma keeps clearcoat reflections mirror-sharp instead of hazy satin fog
-  // (baked once at startup -> ZERO runtime FPS cost).
-  const rt = pmrem.fromScene(envScene, isLago ? 0.010 : 0.008);
+  // Soft sigma on both: real clearcoat reflections are broadened by orange
+  // peel. Grid was 0.006 (razor mirror), which turned the env sun into a
+  // hard white blob on the bodywork; 0.020 keeps a sun glint, not a lamp.
+  const rt = pmrem.fromScene(envScene, isLago ? 0.055 : 0.030); // blurred elongated sky streaks on clearcoat
 
   domeGeo.dispose();
   domeMat.dispose();
@@ -1438,6 +1427,14 @@ export function buildAutomotiveStudio(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+         // Photoreal concrete: large-scale tonal drift + fine aggregate
+         // variation so the pad never reads as one flat CG slab. Two
+         // noise octaves on floor pixels only, no extra pass/texture.
+         float gridMacro = gridNoise(vGridWorldPos.xz * 0.035);
+         float gridMicro = gridNoise(vGridWorldPos.xz * 1.9 + vec2(3.7, 8.1));
+         diffuseColor.rgb *= 0.93 + gridMacro * 0.11 + gridMicro * 0.045;
+         diffuseColor.rgb = mix(diffuseColor.rgb,
+           diffuseColor.rgb * vec3(1.03, 1.0, 0.96), gridMacro * 0.5);
          float gridSnow = 0.0;
          if (uSnowAmount > 0.01) {
            float sn1 = gridNoise(vGridWorldPos.xz * 0.045);
@@ -1447,7 +1444,16 @@ export function buildAutomotiveStudio(
            // Patchy first, then a full blanket: grid paint disappears
            // under the cover as accumulation completes.
            gridSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
+           // Deep phase: drift mounds shade blue in the hollows and
+           // brighten on the crests, so the layer reads THICK once it
+           // has built up (early dusting stays flat, paint/lines read).
+           float snDepth = smoothstep(0.45, 1.0, uSnowAmount);
+           float snDrift = gridNoise(vGridWorldPos.xz * 0.14 + vec2(6.3, 1.9));
            vec3 snowAlbedo = mix(vec3(0.68, 0.73, 0.80), vec3(0.84, 0.87, 0.91), sn3);
+           snowAlbedo = mix(snowAlbedo,
+             mix(vec3(0.52, 0.60, 0.71), vec3(0.90, 0.92, 0.95),
+                 clamp(sn3 * 0.45 + snDrift * 0.65, 0.0, 1.0)), snDepth);
+           snowAlbedo *= 1.0 + (snDrift - 0.5) * 0.30 * snDepth;
            diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, gridSnow * 0.97);
          }`
       )
@@ -1485,8 +1491,8 @@ export function buildAutomotiveStudio(
            // the sky mirror inside the puddle reads clearly against it.
            gl_FragColor.rgb *= mix(1.0, 0.66, gridDamp * (1.0 - gridPuddle));
            // DRFT wet mirror: stronger puddle sky + grazing sheen.
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.36 - 0.50 * uIsNight), gridPuddle * (0.40 + 0.60 * fres));
-           gl_FragColor.rgb += skyRefl * fres * gridDamp * (1.0 - gridPuddle) * 0.13;
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.46 - 0.52 * uIsNight), gridPuddle * (0.40 + 0.60 * fres));
+           gl_FragColor.rgb += skyRefl * fres * gridDamp * (1.0 - gridPuddle) * 0.16;
          }
          if (gridSnow > 0.01) {
            // Sparse crystal sparkle in the snow blanket (hash cells,
@@ -1499,7 +1505,7 @@ export function buildAutomotiveStudio(
          }`
       );
   };
-  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-snow-v4';
+  floorMat.customProgramCacheKey = () => 'grid-rain-puddles-snow-v6';
 
   const floorGeo = new THREE.PlaneGeometry(GRID_MAP_SPEC.floorSize, GRID_MAP_SPEC.floorSize);
   floorGeo.rotateX(-Math.PI / 2);
@@ -2920,11 +2926,6 @@ export function buildAutomotiveStudio(
   scene.add(rimLight);
 
   let shadowsAllowed = true;
-  let contactAoEnabled = true;
-  let realisticRoughnessOn = true;
-  let realisticFloorPatched = false;
-  let floorOriginalBumpScale = floorMat.bumpScale;
-  const keyLightDir = keyLightOffset.clone().normalize();
   let currentThemeId: StudioId = 'daylight';
   let currentWeather: WeatherId = 'clear';
   let lastTheme: StudioTheme | null = null;
@@ -2939,12 +2940,12 @@ export function buildAutomotiveStudio(
   const envBaseFor = (theme: StudioTheme): number =>
     theme.id === 'daylight'
       ? currentWeather === 'rain'
-        ? 1.25
+        ? 0.55
         : currentWeather === 'snow'
-          ? 1.45
-          : 1.95
-      : Math.max(0.55, theme.envIntensity * 1.8) *
-        (currentWeather === 'rain' ? 0.85 : currentWeather === 'snow' ? 1.5 : 1.0);
+          ? 0.85 // bright diffuse snowfield bounce, no hard sky mirror
+          : 1.35
+      : theme.envIntensity *
+        (currentWeather === 'rain' ? 0.7 : currentWeather === 'snow' ? 1.5 : 1.0);
 
   // 6B. Night lampadaires (Hugo: Grid at night was too dark). Instanced
   // furniture in the buffers BETWEEN crash lanes (lanes at x=0,±22,±40,
@@ -2999,12 +3000,12 @@ export function buildAutomotiveStudio(
     });
   }
   const lampPoleMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#2b323c'),
+    color: new THREE.Color('#343d47'),
     roughness: 0.5,
     metalness: 0.7,
   });
   const lampHeadMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#3a3f45'),
+    color: new THREE.Color('#4b545f'),
     emissive: new THREE.Color('#ffb45c'),
     emissiveIntensity: 0.02,
     roughness: 0.35,
@@ -3039,8 +3040,8 @@ export function buildAutomotiveStudio(
   });
   const lampPoleGeo = new THREE.CylinderGeometry(0.055, 0.085, 5.6, 10);
   lampPoleGeo.translate(0, 2.8, 0);
-  const lampHeadGeo = new THREE.BoxGeometry(0.66, 0.13, 0.3);
-  lampHeadGeo.translate(0, 5.66, 0);
+  const lampHeadGeo = new THREE.BoxGeometry(0.8, 0.17, 0.36);
+  lampHeadGeo.translate(0, 5.68, 0);
   const lampHaloGeo = new THREE.SphereGeometry(0.52, 16, 12);
   lampHaloGeo.translate(0, 5.66, 0);
   const lampPoolGeo = new THREE.CircleGeometry(7.6, 28);
@@ -3089,7 +3090,7 @@ export function buildAutomotiveStudio(
   // lamp material/light derives from it in one place.
   let lampLevel = 0;
   const syncLampMaterials = () => {
-    lampHeadMat.emissiveIntensity = 0.02 + lampLevel * 3.4;
+    lampHeadMat.emissiveIntensity = 0.10 + lampLevel * 3.3;
     lampHaloMat.opacity = lampLevel * 0.16;
     lampPoolMat.opacity = lampLevel * 0.32;
     const glowVisible = lampLevel > 0.01;
@@ -3214,8 +3215,8 @@ export function buildAutomotiveStudio(
       targetScene.background = bgColor;
       // Seamless horizon haze that completes before the 300m floor edge (mutated in-place -> zero recompile!)
       // Rain: grey fog, closer in, so the map reads overcast not washed white.
-      const fogNear = isSnow ? 65 : isRain ? 90 : theme.id === 'daylight' ? 180 : 85;
-      const fogFar = isSnow ? 225 : isRain ? 240 : theme.id === 'daylight' ? 320 : 245;
+      const fogNear = isSnow ? 65 : isRain ? 90 : theme.id === 'daylight' ? 150 : 85;
+      const fogFar = isSnow ? 225 : isRain ? 240 : theme.id === 'daylight' ? 300 : 245;
       const fogHex = isSnow
         ? theme.id === 'daylight'
           ? '#c3ccd4'
@@ -3233,9 +3234,9 @@ export function buildAutomotiveStudio(
       if (theme.id === 'daylight') {
         // Pale blue sky whitening at the horizon, near cloudless,
         // like the reference test-pad footage (sun disc still visible).
-        skyUniforms.uZenith.value.set('#35648f');
-        skyUniforms.uMidSky.value.set('#74a3c4');
-        skyUniforms.uHorizon.value.set('#e8f0ee');
+        skyUniforms.uZenith.value.set('#2a5a8c');
+        skyUniforms.uMidSky.value.set('#6a9cc0');
+        skyUniforms.uHorizon.value.set('#d7e5e8');
         skyUniforms.uGround.value.set('#a6b0ba');
         skyUniforms.uCloudLit.value.set('#fffdf8');
         skyUniforms.uCloudShade.value.set('#7c93b2');
@@ -3336,7 +3337,7 @@ export function buildAutomotiveStudio(
         swapMaps();
       }
       // Keep roughnessMap permanently bound (never toggle null <-> texture) so floor shader NEVER recompiles on Day/Night!
-      if (!floorMat.roughnessMap && realisticRoughnessOn) {
+      if (!floorMat.roughnessMap) {
         floorMat.roughnessMap = textures.floorRoughnessMap;
       }
       // Wet concrete in rain: darker, smoother, sheen from the dimmed env.
@@ -3381,8 +3382,8 @@ export function buildAutomotiveStudio(
       }
 
       // Day: sun shadow does the work, blob is only contact AO. Night: blob anchors the car.
-      baseMainShadowOpacity = isSnow ? 0.42 : isRain ? 0.46 : theme.isLightUI ? 0.68 : theme.id === 'dark' ? 0.65 : 0.55; // diffuse precip light = softer contact shadow
-      baseWheelShadowOpacity = isSnow ? 0.52 : isRain ? 0.56 : theme.isLightUI ? 0.80 : theme.id === 'dark' ? 0.74 : 0.66;
+      baseMainShadowOpacity = isSnow ? 0.50 : isRain ? 0.54 : theme.isLightUI ? 0.68 : theme.id === 'dark' ? 0.65 : 0.55; // diffuse precip light = softer contact shadow
+      baseWheelShadowOpacity = isSnow ? 0.60 : isRain ? 0.64 : theme.isLightUI ? 0.80 : theme.id === 'dark' ? 0.74 : 0.66;
       mainShadowMat.color.set('#000000');
       wheelShadowMat.color.set('#000000');
       secondMainShadowMat.color.set('#000000');
@@ -3540,9 +3541,9 @@ export function buildAutomotiveStudio(
         footprintScaleZ * Math.max(0.64, Math.min(1.25, crushScaleZ * spread))
       );
       const fade = Math.max(0.12, 1 - liftRatio * 0.78);
-      mainShadowMat.opacity = contactAoEnabled ? baseMainShadowOpacity * fade : 0;
+      mainShadowMat.opacity = baseMainShadowOpacity * fade;
       const wheelFade = Math.max(0, 1 - liftRatio * 1.35);
-      wheelShadowMat.opacity = contactAoEnabled ? baseWheelShadowOpacity * wheelFade : 0;
+      wheelShadowMat.opacity = baseWheelShadowOpacity * wheelFade;
 
       // Texel-snapped shadow frustum eliminates sub-texel shadow edge shimmer/flicker while driving!
       const shadowTexelWorld = 14.8 / Math.max(512, keyLight.shadow.mapSize.width);
@@ -3577,7 +3578,7 @@ export function buildAutomotiveStudio(
       for (let i = 0; i < wheelShadowMeshes.length; i++) {
         const wm = wheelShadowMeshes[i];
         const w = wheels[i];
-        if (!w || !w.grounded || !contactAoEnabled) {
+        if (!w || !w.grounded) {
           wm.visible = false;
           continue;
         }
@@ -3603,7 +3604,7 @@ export function buildAutomotiveStudio(
       const spread = 1 + Math.min(0.45, liftRatio * 0.22);
       secondCarShadowGroup.scale.set(spread, 1, Math.max(0.64, Math.min(1.25, crushScaleZ * spread)));
       const fade = Math.max(0.12, 1 - liftRatio * 0.78);
-      secondMainShadowMat.opacity = contactAoEnabled ? baseMainShadowOpacity * fade : 0;
+      secondMainShadowMat.opacity = baseMainShadowOpacity * fade;
     },
     updateExtraVehicleShadow(
       slotIdx: number,
@@ -3624,7 +3625,7 @@ export function buildAutomotiveStudio(
       const spread = 1 + Math.min(0.45, liftRatio * 0.22);
       sg.scale.set(spread, 1, Math.max(0.64, Math.min(1.25, crushScaleZ * spread)));
       const fade = Math.max(0.12, 1 - liftRatio * 0.78);
-      smat.opacity = contactAoEnabled ? baseMainShadowOpacity * fade : 0;
+      smat.opacity = baseMainShadowOpacity * fade;
     },
     updateMdbTrolley(mdb: MdbTrolleyState | null) {
       if (!mdb || !mdb.active) {
@@ -3639,43 +3640,6 @@ export function buildAutomotiveStudio(
         mdbWheels[i].rotation.z = mdb.wheelSpinRad;
       }
     },
-    setSoftShadows(soft: boolean) {
-      keyLight.shadow.radius = soft ? 2.6 : 0;
-    },
-    setContactAoEnabled(enabled: boolean) {
-      contactAoEnabled = enabled;
-      mainShadow.visible = enabled;
-      if (!enabled) {
-        for (const wm of wheelShadowMeshes) wm.visible = false;
-      }
-    },
-    setRealisticGraphics(config, bundle, sharedUniforms) {
-      realisticRoughnessOn = config.roughnessMaps;
-      if (!realisticFloorPatched) {
-        realisticFloorPatched = true;
-        floorOriginalBumpScale = floorMat.bumpScale || 0.014;
-        patchMaterialForRealism(floorMat, sharedUniforms, {
-          key: 'grid-floor',
-          noiseScale: 0.12,
-          noiseAmp: 0.18,
-          cavityAmp: 0.44,
-          rimAmp: 0.14,
-          rimPower: 3.4,
-        });
-      }
-      floorMat.bumpScale = config.normalMapping ? floorOriginalBumpScale : 0;
-      const desiredRough = config.roughnessMaps
-        ? textures.floorRoughnessMap
-        : bundle.neutralRoughnessMap;
-      if (floorMat.roughnessMap !== desiredRough) {
-        floorMat.roughnessMap = desiredRough;
-      }
-    },
-    getSunDirection: () => keyLightDir,
-    getSunColor: () => keyLight.color,
-    getFogColor: () =>
-      (lastScene?.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
-      keyLight.color,
     dispose() {
       for (const pl of lampPointLights) scene.remove(pl);
       for (const d of disposables) {

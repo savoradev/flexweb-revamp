@@ -4,7 +4,6 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { VolumetricSunShaftsShader } from './realisticGraphics';
 
 /**
  * STRADA-style final grade, reimplemented from the extracted recipe
@@ -36,10 +35,8 @@ import { VolumetricSunShaftsShader } from './realisticGraphics';
 export class StradaGradePipeline {
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
-  private readonly sunShaftsPass: ShaderPass;
   private readonly gradePass: ShaderPass;
   private bloomEnabled = true;
-  private sunShaftsEnabled = false;
   private width: number;
   private height: number;
   private pixelRatio: number;
@@ -71,16 +68,11 @@ export class StradaGradePipeline {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.22, // strength: crisp HDR emissive glow (headlights/taillights/sun)
-      0.38, // radius: tight, no wash over bright maps
+      0.16, // strength: gentle halo, HDR sources only
+      0.35, // radius: tight, no wide wash over bright maps
       1.35 // threshold (linear HDR, before ACES): above white diffuse
     );
     this.composer.addPass(this.bloomPass);
-
-    // Volumetric fog haze + screen-space sun shafts (runs in linear HDR before ACES)
-    this.sunShaftsPass = new ShaderPass(VolumetricSunShaftsShader);
-    this.sunShaftsPass.enabled = false;
-    this.composer.addPass(this.sunShaftsPass);
 
     // ACES tone mapping + sRGB conversion (uses renderer settings).
     this.composer.addPass(new OutputPass());
@@ -98,8 +90,12 @@ export class StradaGradePipeline {
         uPhoto: { value: 0.5 },
         // Peripheral speed blur 0..1 (radial taps, same pass).
         uSpeedBlur: { value: 0 },
-        // Screen-space micro crevice AO 0..1 (reuses blur taps, zero extra cost).
-        uScreenAo: { value: 1.0 },
+        // Photoreal condition grade (photorealGrade.ts): amber sunset
+        // highlights, lifted night blacks, quality-gated clarity, grain.
+        uWarm: { value: 0.2 },
+        uNight: { value: 0 },
+        uClarity: { value: 0.12 },
+        uGrain: { value: 0.0022 },
         uTexel: { value: new THREE.Vector2(1 / 1920, 1 / 1080) },
       },
       vertexShader: /* glsl */ `
@@ -117,7 +113,10 @@ export class StradaGradePipeline {
         uniform float uDrift;
         uniform float uPhoto;
         uniform float uSpeedBlur;
-        uniform float uScreenAo;
+        uniform float uWarm;
+        uniform float uNight;
+        uniform float uClarity;
+        uniform float uGrain;
         uniform vec2 uTexel;
         varying vec2 vUv;
 
@@ -156,17 +155,19 @@ export class StradaGradePipeline {
           // Local clarity (unsharp mask, 4 taps): real-camera detail
           // without raising exposure or bloom. Amount is small enough
           // to avoid halos on bodywork edges.
-          vec3 blur = (
-            texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb +
-            texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb +
-            texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb +
-            texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb
-          ) * 0.25;
-          blur = clamp(blur, 0.0, 1.0);
-          graded += (graded - blur) * 0.16;
-          // Screen-space micro crevice AO reusing the 4-tap blur (zero extra taps)
-          float localCrevice = max(dot(blur - c, vec3(0.2126, 0.7152, 0.0722)), 0.0);
-          graded *= 1.0 - clamp(localCrevice * 1.45, 0.0, 0.22) * uScreenAo;
+          if (uClarity > 0.003) {
+            vec3 blur = (
+              texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb +
+              texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb +
+              texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb +
+              texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb
+            ) * 0.25;
+            blur = clamp(blur, 0.0, 1.0);
+            // Midtone-weighted clarity: detail without haloing sky or
+            // crushing blacks (photo local contrast, not sharpening).
+            float midW = 1.0 - abs(dot(graded, vec3(0.2126, 0.7152, 0.0722)) - 0.42) * 1.35;
+            graded += (graded - blur) * uClarity * clamp(midW, 0.25, 1.0);
+          }
 
           // Teal-and-amber split tone (Hugo's dusk-forest reference,
           // 2026-12-25): teal/blue-night shadows, warm amber highlights,
@@ -178,6 +179,13 @@ export class StradaGradePipeline {
 
           float highW = smoothstep(0.50, 1.0, luma0);
           graded += vec3(0.020, 0.008, -0.014) * highW;
+          // Sunset / blue-hour amber: highlights warm toward orange,
+          // strongest where the pixel is already warm (sun, lamps,
+          // lit bodywork) so teal shadows stay teal — DRFT split.
+          float warmPix = clamp((graded.r - graded.b) * 3.2, 0.0, 1.0);
+          graded += vec3(0.045, 0.016, -0.030) * highW * uWarm * (0.35 + 0.65 * warmPix);
+          graded = mix(graded, graded * vec3(1.10, 0.99, 0.86),
+            highW * uWarm * warmPix * 0.55);
 
           // DRFT photo look: colder teal shadows + sky highlights a
           // touch hotter (photo exposure). Sky lift only on bright,
@@ -190,25 +198,31 @@ export class StradaGradePipeline {
           float skyW = smoothstep(0.70, 0.96, luma0)
                      * (1.0 - smoothstep(0.05, 0.18, chroma0))
                      * clamp((graded.b - graded.r) * 7.0, 0.0, 1.0);
-          graded += vec3(0.030, 0.034, 0.038) * skyW * uPhoto;
+          graded += vec3(0.042, 0.047, 0.052) * skyW * uPhoto * (1.0 - uWarm * 0.55);
 
           // Greens pulled down toward dark blue-green (forest at dusk):
           // only pixels where green clearly dominates are shifted, so
           // paint/amber/reds keep their hue.
           float greenness = clamp(graded.g - max(graded.r, graded.b), 0.0, 1.0);
-          float greenW = clamp(greenness * 2.4, 0.0, 0.55);
+          float greenW = clamp(greenness * 2.8, 0.0, 0.68);
           graded = mix(graded,
-            vec3(graded.r * 0.90, graded.g * 0.93, graded.b * 1.05 + greenness * 0.30),
+            vec3(graded.r * 0.88, graded.g * 0.90, graded.b * 1.08 + greenness * 0.34),
             greenW);
 
-          // Contrast around the 0.34 pivot + clean filmic S-curve:
-          // deep readable blacks and punchy specular separation.
-          graded = (graded - 0.340) * 1.12 + 0.345;
+          // Contrast around the 0.345 pivot + gentle filmic S-curve:
+          // deep but readable blacks, contained highlights.
+          graded = (graded - 0.345) * 1.10 + 0.349;
           vec3 sCurve = graded * graded * (3.0 - 2.0 * graded);
-          graded = mix(graded, sCurve, 0.24);
-          // Subtle toe lift so the deepest blacks stay readable, not crushed.
-          float toeW = 1.0 - smoothstep(0.0, 0.18, luma0);
-          graded += vec3(0.002, 0.005, 0.008) * toeW;
+          graded = mix(graded, sCurve, 0.20);
+          // Teal toe lift so the deepest blacks stay readable, not crushed.
+          float toeW = 1.0 - smoothstep(0.0, 0.20, luma0);
+          graded += vec3(0.002, 0.007, 0.011) * toeW;
+          // Night: lifted readable blue blacks (DRFT night), never a
+          // grey wash — toe + low-mid lift only, highlights untouched.
+          float nightLiftW = (1.0 - smoothstep(0.0, 0.42, luma0));
+          graded += vec3(0.004, 0.009, 0.018) * nightLiftW * uNight;
+          graded = mix(graded, graded * vec3(0.94, 1.0, 1.10),
+            nightLiftW * uNight * 0.5);
 
           // Saturation: decor contained at uSaturation (0.944 clear,
           // lowered under rain by caller) while already-saturated
@@ -219,13 +233,14 @@ export class StradaGradePipeline {
           float chroma = max(graded.r, max(graded.g, graded.b))
                        - min(graded.r, min(graded.g, graded.b));
           float satProtect = smoothstep(0.10, 0.38, chroma);
-          float satAmount = mix(uSaturation, 1.0, satProtect * 0.88) + uDrift * 0.05;
+          float satAmount = mix(uSaturation, 1.0, satProtect * 0.85) + uDrift * 0.05;
           graded = mix(vec3(luma), graded, satAmount);
 
-          // Soft shoulder raised to 0.86 (0.78 slope) so crisp car clearcoat
-          // highlights and sky reflections sparkle cleanly without flat clipping.
-          vec3 over = max(graded - 0.860, 0.0);
-          graded = graded - over * 0.22;
+          // Soft shoulder above 0.746 (0.65 slope). ACES already rolled
+          // highlights off, but the first version's 0.85 slope let the
+          // contrast push white paint and bright ground to clipping.
+          vec3 over = max(graded - 0.746, 0.0);
+          graded = graded - over * 0.35;
 
           // Vignette: 1.0 - 0.42 * d² (≈ -21% in the corners, centre
           // untouched — the recipe's 1.033 base brightened the centre
@@ -235,7 +250,7 @@ export class StradaGradePipeline {
 
           // Fine grain ±0.0037, animated per frame.
           float grain = hash12(vUv * vec2(1920.0, 1080.0) + fract(uTime) * 271.0) - 0.5;
-          graded += grain * 0.002; // minimal grain
+          graded += grain * uGrain;
 
           gl_FragColor = vec4(clamp(mix(c, graded, uStrength), 0.0, 1.0), 1.0);
         }
@@ -254,43 +269,6 @@ export class StradaGradePipeline {
     return this.bloomEnabled;
   }
 
-  /** Volumetric fog haze + screen-space sun shafts on/off. */
-  public setSunShaftsEnabled(enabled: boolean): void {
-    this.sunShaftsEnabled = enabled;
-    this.sunShaftsPass.enabled = enabled;
-  }
-
-  public get isSunShaftsEnabled(): boolean {
-    return this.sunShaftsEnabled;
-  }
-
-  public setSunShaftsParams(
-    x: number,
-    y: number,
-    visibility: number,
-    sunColor: THREE.Color,
-    fogColor: THREE.Color,
-    hazeStrength: number,
-    timeSec: number
-  ): void {
-    const active =
-      this.sunShaftsEnabled && (visibility > 0.01 || hazeStrength > 0.005);
-    this.sunShaftsPass.enabled = active;
-    if (!active) return;
-    const u = this.sunShaftsPass.uniforms;
-    (u.uSunScreenPos.value as THREE.Vector2).set(x, y);
-    u.uSunVisibility.value = visibility;
-    (u.uSunColor.value as THREE.Color).copy(sunColor);
-    (u.uFogColor.value as THREE.Color).copy(fogColor);
-    u.uHazeStrength.value = hazeStrength;
-    u.uTime.value = timeSec;
-  }
-
-  /** Screen-space micro crevice AO on/off. */
-  public setScreenAoEnabled(enabled: boolean): void {
-    this.gradePass.uniforms.uScreenAo.value = enabled ? 1.0 : 0.0;
-  }
-
   /** 1 = full day grade, lower at night so blacks stay black. */
   public setStrength(strength: number): void {
     this.gradePass.uniforms.uStrength.value = strength;
@@ -304,6 +282,18 @@ export class StradaGradePipeline {
   /** DRFT photo-grade amount 0..1 (caller animates with weather). */
   public setPhoto(photo: number): void {
     this.gradePass.uniforms.uPhoto.value = Math.max(0, Math.min(1, photo));
+  }
+
+  /** Photoreal condition grade (caller animates with weather). */
+  public setPhotoreal(warm: number, night: number, grain: number): void {
+    this.gradePass.uniforms.uWarm.value = Math.max(0, Math.min(1, warm));
+    this.gradePass.uniforms.uNight.value = Math.max(0, Math.min(1, night));
+    this.gradePass.uniforms.uGrain.value = Math.max(0, Math.min(0.01, grain));
+  }
+
+  /** Quality-gated local contrast amount. */
+  public setClarity(clarity: number): void {
+    this.gradePass.uniforms.uClarity.value = Math.max(0, Math.min(0.3, clarity));
   }
 
   /** Peripheral speed blur 0..1 (caller gates camera/quality). */
@@ -345,10 +335,6 @@ export class StradaGradePipeline {
     (this.gradePass.uniforms.uTexel.value as THREE.Vector2).set(
       1 / Math.max(1, this.width * this.pixelRatio),
       1 / Math.max(1, this.height * this.pixelRatio)
-    );
-    (this.sunShaftsPass.uniforms.uResolution.value as THREE.Vector2).set(
-      Math.max(1, this.width * this.pixelRatio),
-      Math.max(1, this.height * this.pixelRatio)
     );
     // Bloom at half the render resolution (its internal targets then sit
     // at quarter render size): the halo is soft (radius 0.35, threshold
@@ -408,7 +394,6 @@ export class StradaGradePipeline {
 
   public dispose(): void {
     this.bloomPass.dispose();
-    this.sunShaftsPass.dispose();
     this.gradePass.dispose();
     this.composer.dispose();
   }

@@ -11,7 +11,8 @@ type TrafficMatTag =
   | 'trimBlack'
   | 'carbon'
   | 'chrome'
-  | 'headlight'
+  | 'drl'
+  | 'optic'
   | 'taillight'
   | 'signalL'
   | 'signalR'
@@ -47,8 +48,12 @@ interface TrafficCarVisual {
   modelHolder: THREE.Group;
   shadowMesh: THREE.Mesh;
   paintMat: THREE.MeshStandardMaterial;
-  headlightLMat: THREE.MeshStandardMaterial;
-  headlightRMat: THREE.MeshStandardMaterial;
+  drlLMat: THREE.MeshStandardMaterial;
+  drlRMat: THREE.MeshStandardMaterial;
+  opticLMat: THREE.MeshStandardMaterial;
+  opticRMat: THREE.MeshStandardMaterial;
+  wheelPivots: Array<{ pivot: THREE.Group; front: boolean }>;
+  opticCounts: { signalL: number; signalR: number; drl: number; optic: number };
   taillightLMat: THREE.MeshStandardMaterial;
   taillightRMat: THREE.MeshStandardMaterial;
   signalLMat: THREE.MeshStandardMaterial;
@@ -60,6 +65,10 @@ interface TrafficCarVisual {
 }
 
 const SKIP_TRAFFIC_G82 = [
+  // Stacked colour variants in the GLB (player loader strips these too):
+  // keeping red+yellow+white LED sets tripled the signal optics.
+  /^M4_2024_LED_[LR]_(red|yellow)$/,
+  /^M4_2024_tire_michelin(\.\d+)?$/,
   /^M4_2024_bumper_F_2021$/,
   /^M4_2024_bumper_F_CSL$/,
   /^M4_2024_grille_2021$/,
@@ -134,7 +143,19 @@ function shouldSkipTrafficNode(name: string, variant: CarModelVariant): boolean 
   return SKIP_TRAFFIC_G82.some((rx) => rx.test(name));
 }
 
-function classifyTrafficMaterialTag(
+/** Front indicator switchback per traffic model (same as player cars):
+ * F82 has a dedicated front signal optic; X7 blinks its DRL bars amber;
+ * G82 blinks its projector optic amber. Rear/mirror model optics always blink. */
+export const TRAFFIC_SWITCHBACK: Record<CarModelId, 'drl' | 'optic' | null> = {
+  'bmw-m4-gltf': 'optic',
+  'bmw-m4-f82': null,
+  'bmw-x7-m60i': 'drl',
+  'apex-luxury-sedan': 'drl',
+  'apex-muscle-demon': null,
+  'apex-hyper-gt': 'drl',
+};
+
+export function classifyTrafficMaterialTag(
   mesh: THREE.Mesh,
   nodeName: string,
   variant: CarModelVariant,
@@ -154,12 +175,11 @@ function classifyTrafficMaterialTag(
     if (nodeName === 'ARm4_roof' || matName === 'ARm4_common_carbon' || matName === 'ARm4_forged_carbon') {
       return 'carbon';
     }
-    if (matName === 'ARm4_runninglight' || matName === 'ARm4_lowbeam' || matName === 'ARm4_highbeam') {
-      return 'headlight';
-    }
+    if (matName === 'ARm4_runninglight') return 'drl';
+    if (matName === 'ARm4_lowbeam' || matName === 'ARm4_highbeam') return 'optic';
     if (/signal/i.test(matName)) {
-      if (/_R\b/i.test(matName)) return 'signalR';
-      if (/_L\b/i.test(matName)) return 'signalL';
+      // Material names lie (headsignal_L exists in BOTH headlights):
+      // side comes from the mesh position in the model.
       return sideTag;
     }
     if (matName === 'ARm4_taillight_alt.001' || matName === 'ARm4_chmsl') return 'taillight';
@@ -186,18 +206,20 @@ function classifyTrafficMaterialTag(
       return 'wheel';
     }
     if (matName === 'inmx7m60i_body') return 'paint';
+    if (matName === 'inmx7m60i_running_l' || matName === 'inmx7m60i_running_r') {
+      return 'drl'; // switchback: DRL bars blink amber as front indicator
+    }
     if (
-      matName === 'inmx7m60i_running_l' ||
-      matName === 'inmx7m60i_running_r' ||
       matName === 'inmx7m60i_highbeam' ||
       matName === 'inmx7m60i_headlight' ||
       matName === 'inmx7m60i_headlight2' ||
       matName === 'inmx7m60i_fog'
     ) {
-      return 'headlight';
+      return 'optic';
     }
-    if (matName === 'inmx7m60i_signalL') return 'signalL';
-    if (matName === 'inmx7m60i_signalR') return 'signalR';
+    if (matName === 'inmx7m60i_signalL' || matName === 'inmx7m60i_signalR') {
+      return sideTag;
+    }
     if (
       matName === 'inmx7m60i_taillight' ||
       matName === 'inmx7m60i_taillight2' ||
@@ -222,6 +244,7 @@ function classifyTrafficMaterialTag(
   }
 
   // Default G82 GT Coupe
+  if (/intsignal/i.test(matName) || /intsignal/i.test(mesh.name)) return 'interior';
   if (matName === 'M4_2024_paint') return 'paint';
   if (nodeName === 'M4_2024_roof_carbon') return 'carbon';
   if (
@@ -235,12 +258,9 @@ function classifyTrafficMaterialTag(
   if (/signal/i.test(matName) || (/^M4_2024_LED_/.test(nodeName) && /signal/i.test(mesh.name))) {
     return sideTag;
   }
-  if (
-    /lowhighbeam/i.test(mesh.name) ||
-    /^M4_2024_LED_/.test(nodeName) ||
-    /running/i.test(matName)
-  ) {
-    return 'headlight';
+  if (/lowhighbeam/i.test(mesh.name)) return 'optic'; // switchback front indicator
+  if (/^M4_2024_LED_/.test(nodeName) || /running/i.test(matName)) {
+    return 'drl';
   }
   if (/^M4_2024_headlightglass/.test(nodeName)) return 'lensClear';
   if (matName === 'M4_2024_glass_red') return 'lensRed';
@@ -417,14 +437,13 @@ export class TrafficCarRenderer {
   private readonly ownedMaterials: THREE.Material[] = [];
   private readonly ownedGeometries: THREE.BufferGeometry[] = [];
   private readonly sharedMats: Record<
-    Exclude<TrafficMatTag, 'paint' | 'headlight' | 'taillight' | 'signalL' | 'signalR'>,
+    Exclude<TrafficMatTag, 'paint' | 'drl' | 'optic' | 'taillight' | 'signalL' | 'signalR'>,
     THREE.MeshStandardMaterial
   >;
   private readonly shadowGeo: THREE.PlaneGeometry;
   private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly proxyBodyGeo: THREE.BoxGeometry;
   private readonly proxyCabinGeo: THREE.BoxGeometry;
-  private readonly signalDotGeo: THREE.BoxGeometry;
   private isNight = false;
   private disposed = false;
 
@@ -537,13 +556,7 @@ export class TrafficCarRenderer {
     });
     this.proxyBodyGeo = new THREE.BoxGeometry(1, 1, 1);
     this.proxyCabinGeo = new THREE.BoxGeometry(1, 1, 1);
-    this.signalDotGeo = new THREE.BoxGeometry(0.18, 0.065, 0.08);
-    this.ownedGeometries.push(
-      this.shadowGeo,
-      this.proxyBodyGeo,
-      this.proxyCabinGeo,
-      this.signalDotGeo
-    );
+    this.ownedGeometries.push(this.shadowGeo, this.proxyBodyGeo, this.proxyCabinGeo);
     this.ownedMaterials.push(this.shadowMat);
 
     // Kick off async one-time loading of all 3 user vehicle models in parallel
@@ -587,23 +600,71 @@ export class TrafficCarRenderer {
       vis.bodyTiltGroup.rotation.x = a.pitchRad;
       vis.bodyTiltGroup.rotation.z = a.rollRad;
 
-      // Live headlight brightness (daytime crisp DRL vs nighttime bright LED, dims/shatters on impacted corner!)
-      const hlIntensity = this.isNight ? 4.4 : 1.15;
-      vis.headlightLMat.emissiveIntensity = a.brokenHeadlightL ? 0.02 : hlIntensity;
-      vis.headlightRMat.emissiveIntensity = a.brokenHeadlightR ? 0.02 : hlIntensity;
+      // Wheels really roll and the front pair really steers (Hugo
+      // 2026-12-27: "sa roue doit bouger" during a lane change).
+      for (const w of vis.wheelPivots) {
+        w.pivot.rotation.y = w.front ? a.steerAngleRad : 0;
+        w.pivot.rotation.x = a.wheelSpinRad;
+      }
 
       // Live vivid ruby-red brake & running taillights (independent L/R so smashed corner goes dark!)
       const baseTail = this.isNight ? 1.85 : 0.35;
       const brakeBoost = a.brakeIntensity * (this.isNight ? 5.6 : 4.2);
       const tlIntensity = baseTail + brakeBoost;
-      vis.taillightLMat.emissiveIntensity = a.brokenTaillightL ? 0.02 : tlIntensity;
-      vis.taillightRMat.emissiveIntensity = a.brokenTaillightR ? 0.02 : tlIntensity;
+      // G82 model has no rear signal optic: its taillight blade switchbacks
+      // amber on the signaling side (inside the model lamp, no rectangle).
+      const rearSwitchback = a.modelId === 'bmw-m4-gltf';
+      const applyTail = (
+        mat: THREE.MeshStandardMaterial,
+        signalOn: boolean,
+        broken: boolean
+      ) => {
+        if (rearSwitchback && signalOn && !broken) {
+          mat.emissive.set('#ff8c00');
+          mat.emissiveIntensity = 6.2;
+        } else {
+          mat.emissive.set('#ff141c');
+          mat.emissiveIntensity = broken ? 0.02 : tlIntensity;
+        }
+      };
 
-      // Live crisp amber Left/Right turn signals & post-crash hazard flashers
+      // Indicators are the MODEL's own optics only (no external rectangle
+      // blades — Hugo 2026-12-27). Dedicated signal optics blink amber;
+      // models without a front signal optic switchback inside the headlight
+      // (X7 DRL bars, G82 projector), exactly like the player cars.
       const leftOn = (a.signalLeft || a.hazardsOn) && blinkOn;
       const rightOn = (a.signalRight || a.hazardsOn) && blinkOn;
       vis.signalLMat.emissiveIntensity = leftOn ? 6.2 : 0.04;
       vis.signalRMat.emissiveIntensity = rightOn ? 6.2 : 0.04;
+      applyTail(vis.taillightLMat, leftOn, a.brokenTaillightL);
+      applyTail(vis.taillightRMat, rightOn, a.brokenTaillightR);
+      const switchback = TRAFFIC_SWITCHBACK[a.modelId];
+      const drlIntensity = this.isNight ? 4.4 : 1.6;
+      const opticIntensity = this.isNight ? 5.2 : 1.15;
+      const applyFront = (
+        drlMat: THREE.MeshStandardMaterial,
+        opticMat: THREE.MeshStandardMaterial,
+        signalOn: boolean,
+        broken: boolean
+      ) => {
+        const alive = broken ? 0.02 : 1;
+        if (switchback === 'drl' && signalOn) {
+          drlMat.emissive.set('#ff8c00');
+          drlMat.emissiveIntensity = 6.2 * alive;
+        } else {
+          drlMat.emissive.set('#eef5ff');
+          drlMat.emissiveIntensity = drlIntensity * alive;
+        }
+        if (switchback === 'optic' && signalOn) {
+          opticMat.emissive.set('#ff8c00');
+          opticMat.emissiveIntensity = 6.2 * alive;
+        } else {
+          opticMat.emissive.set('#eef5ff');
+          opticMat.emissiveIntensity = opticIntensity * alive;
+        }
+      };
+      applyFront(vis.drlLMat, vis.opticLMat, leftOn, a.brokenHeadlightL);
+      applyFront(vis.drlRMat, vis.opticRMat, rightOn, a.brokenHeadlightR);
 
       // On-demand progressive 3D crash deformation (0 CPU cost on undamaged traffic!)
       if (a.impacts.length > 0) {
@@ -847,14 +908,18 @@ export class TrafficCarRenderer {
       // as transparent/hollow once the deformation caves it in.
       side: THREE.DoubleSide,
     });
-    const headlightLMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#f4f8ff'),
-      emissive: new THREE.Color('#eef5ff'),
-      emissiveIntensity: this.isNight ? 4.4 : 1.15,
-      roughness: 0.15,
-      metalness: 0.1,
-    });
-    const headlightRMat = headlightLMat.clone();
+    const makeFrontMat = () =>
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#f4f8ff'),
+        emissive: new THREE.Color('#eef5ff'),
+        emissiveIntensity: this.isNight ? 4.4 : 1.15,
+        roughness: 0.15,
+        metalness: 0.1,
+      });
+    const drlLMat = makeFrontMat();
+    const drlRMat = makeFrontMat();
+    const opticLMat = makeFrontMat();
+    const opticRMat = makeFrontMat();
     const taillightLMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#4d080c'),
       emissive: new THREE.Color('#ff141c'),
@@ -880,8 +945,10 @@ export class TrafficCarRenderer {
 
     this.ownedMaterials.push(
       paintMat,
-      headlightLMat,
-      headlightRMat,
+      drlLMat,
+      drlRMat,
+      opticLMat,
+      opticRMat,
       taillightLMat,
       taillightRMat,
       signalLMat,
@@ -896,8 +963,12 @@ export class TrafficCarRenderer {
       modelHolder,
       shadowMesh,
       paintMat,
-      headlightLMat,
-      headlightRMat,
+      drlLMat,
+      drlRMat,
+      opticLMat,
+      opticRMat,
+      wheelPivots: [],
+      opticCounts: { signalL: 0, signalR: 0, drl: 0, optic: 0 },
       taillightLMat,
       taillightRMat,
       signalLMat,
@@ -933,27 +1004,8 @@ export class TrafficCarRenderer {
     cabin.position.set(0, 0.28 + bodyH + cabinH * 0.44, isSuv ? -0.25 : -0.18);
     visual.modelHolder.add(cabin);
 
-    const tailY = isSuv ? 0.96 : 0.78;
-    const tailZ = -agent.length * 0.485;
-    const headZ = agent.length * 0.485;
-
-    for (const side of [-1, 1] as const) {
-      const hl = new THREE.Mesh(
-        this.signalDotGeo,
-        side > 0 ? visual.headlightLMat : visual.headlightRMat
-      );
-      hl.scale.set(1.8, 1.1, 0.8);
-      hl.position.set(side * agent.width * 0.34, tailY - 0.08, headZ);
-      visual.modelHolder.add(hl);
-
-      const tl = new THREE.Mesh(
-        this.signalDotGeo,
-        side > 0 ? visual.taillightLMat : visual.taillightRMat
-      );
-      tl.scale.set(2.0, 1.1, 0.8);
-      tl.position.set(side * agent.width * 0.34, tailY, tailZ);
-      visual.modelHolder.add(tl);
-    }
+    // Loading placeholder only: NO lamp rectangles — indicators appear with
+    // the real model's own optics (never an external box, Hugo 2026-12-27).
   }
 
   private attachRealModel(visual: TrafficCarVisual, proto: TrafficModelPrototype): void {
@@ -964,6 +1016,8 @@ export class TrafficCarRenderer {
 
     // Clone scene graph while SHARING all BufferGeometries across instances!
     const clone = proto.root.clone(true);
+    visual.opticCounts = { signalL: 0, signalR: 0, drl: 0, optic: 0 };
+    const wheelMeshes: Array<{ mesh: THREE.Mesh; tag: TrafficMatTag }> = [];
     clone.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const tag = (obj.userData.trafficMatTag as TrafficMatTag | undefined) ?? 'interior';
@@ -972,17 +1026,24 @@ export class TrafficCarRenderer {
         case 'paint':
           obj.material = visual.paintMat;
           break;
-        case 'headlight':
-          obj.material = side === 'L' ? visual.headlightLMat : visual.headlightRMat;
+        case 'drl':
+          obj.material = side === 'L' ? visual.drlLMat : visual.drlRMat;
+          visual.opticCounts.drl++;
+          break;
+        case 'optic':
+          obj.material = side === 'L' ? visual.opticLMat : visual.opticRMat;
+          visual.opticCounts.optic++;
           break;
         case 'taillight':
           obj.material = side === 'L' ? visual.taillightLMat : visual.taillightRMat;
           break;
         case 'signalL':
           obj.material = visual.signalLMat;
+          visual.opticCounts.signalL++;
           break;
         case 'signalR':
           obj.material = visual.signalRMat;
+          visual.opticCounts.signalR++;
           break;
         default:
           obj.material = this.sharedMats[tag];
@@ -994,6 +1055,7 @@ export class TrafficCarRenderer {
       // would cull crushed panels and make the car look transparent.
       obj.frustumCulled = false;
 
+      if (tag === 'tire' || tag === 'wheel') wheelMeshes.push({ mesh: obj, tag });
       // Register exterior body/glass/trim/lamp meshes (skip tires & alloy wheels) for on-demand 3D crash deformation!
       if (tag !== 'tire' && tag !== 'wheel' && obj.geometry instanceof THREE.BufferGeometry) {
         visual.deformableMeshes.push({
@@ -1009,28 +1071,49 @@ export class TrafficCarRenderer {
       }
     });
 
-    // Subtle crisp corner turn-signal accent blades at exact model corners so Left/Right lane-change
-    // indicators are unmistakably readable even from 70m behind on the highway!
-    const halfW = proto.width * 0.40;
-    const rearZ = -proto.length * 0.485;
-    const frontZ = proto.length * 0.475;
-    const lampY = proto.variant === 'x7' ? 0.98 : 0.78;
+    // NO external indicator rectangles: the model's own signal optics +
+    // headlight switchback above are the only indicators (Hugo 2026-12-27).
 
-    const rearSigL = new THREE.Mesh(this.signalDotGeo, visual.signalLMat);
-    rearSigL.position.set(halfW, lampY, rearZ);
-    clone.add(rearSigL);
+    // Wheel pivots per corner so traffic wheels roll and front wheels
+    // visibly steer during lane changes. Meshes keep their world transform.
+    visual.wheelPivots = [];
+    clone.updateMatrixWorld(true);
+    const corners = new Map<string, { meshes: THREE.Mesh[]; center: THREE.Vector3; n: number }>();
+    const tmpBox = new THREE.Box3();
+    const tmpCenter = new THREE.Vector3();
+    for (const { mesh, tag } of wheelMeshes) {
+      tmpBox.setFromObject(mesh);
+      if (tmpBox.isEmpty()) continue;
+      tmpBox.getCenter(tmpCenter);
+      const key = `${tmpCenter.x >= 0 ? 'L' : 'R'}${tmpCenter.z >= 0 ? 'F' : 'R'}`;
+      let corner = corners.get(key);
+      if (!corner) {
+        corner = { meshes: [], center: new THREE.Vector3(), n: 0 };
+        corners.set(key, corner);
+      }
+      corner.meshes.push(mesh);
+      // Pivot centre from the tyre only (rim/disc/caliper centres are offset).
+      if (tag === 'tire') {
+        corner.center.add(tmpCenter);
+        corner.n++;
+      }
+    }
+    for (const [key, corner] of corners) {
+      if (corner.n === 0) continue;
+      corner.center.divideScalar(corner.n);
+      const pivot = new THREE.Group();
+      pivot.name = `TrafficWheelPivot_${key}`;
+      pivot.rotation.order = 'YXZ'; // steer (Y) then roll (X)
+      pivot.position.copy(corner.center);
+      clone.add(pivot);
+      clone.updateMatrixWorld(true);
+      for (const mesh of corner.meshes) {
+        pivot.attach(mesh);
+        mesh.matrixAutoUpdate = true;
+      }
+      visual.wheelPivots.push({ pivot, front: key.endsWith('F') });
+    }
 
-    const rearSigR = new THREE.Mesh(this.signalDotGeo, visual.signalRMat);
-    rearSigR.position.set(-halfW, lampY, rearZ);
-    clone.add(rearSigR);
-
-    const frontSigL = new THREE.Mesh(this.signalDotGeo, visual.signalLMat);
-    frontSigL.position.set(halfW, lampY - 0.08, frontZ);
-    clone.add(frontSigL);
-
-    const frontSigR = new THREE.Mesh(this.signalDotGeo, visual.signalRMat);
-    frontSigR.position.set(-halfW, lampY - 0.08, frontZ);
-    clone.add(frontSigR);
 
     visual.modelHolder.add(clone);
     visual.loadedRealModel = true;
@@ -1049,13 +1132,46 @@ export class TrafficCarRenderer {
     this.restorePristineGeometry(vis);
     this.container.remove(vis.root);
     vis.paintMat.dispose();
-    vis.headlightLMat.dispose();
-    vis.headlightRMat.dispose();
+    vis.drlLMat.dispose();
+    vis.drlRMat.dispose();
+    vis.opticLMat.dispose();
+    vis.opticRMat.dispose();
     vis.taillightLMat.dispose();
     vis.taillightRMat.dispose();
     vis.signalLMat.dispose();
     vis.signalRMat.dispose();
     this.visuals.delete(id);
+  }
+
+  /** Verification audit: model-optic indicators, wheel pivots, opacity. */
+  public getAudit(): Array<{
+    agentId: number;
+    modelId: CarModelId;
+    loadedRealModel: boolean;
+    switchback: 'drl' | 'optic' | null;
+    signalL: number;
+    signalR: number;
+    drl: number;
+    optic: number;
+    wheelPivots: number;
+    frontWheelPivots: number;
+    paintTransparent: boolean;
+    paintOpacity: number;
+  }> {
+    return [...this.visuals.values()].map((vis) => ({
+      agentId: vis.agentId,
+      modelId: vis.modelId,
+      loadedRealModel: vis.loadedRealModel,
+      switchback: TRAFFIC_SWITCHBACK[vis.modelId],
+      signalL: vis.opticCounts.signalL,
+      signalR: vis.opticCounts.signalR,
+      drl: vis.opticCounts.drl,
+      optic: vis.opticCounts.optic,
+      wheelPivots: vis.wheelPivots.length,
+      frontWheelPivots: vis.wheelPivots.filter((w) => w.front).length,
+      paintTransparent: vis.paintMat.transparent,
+      paintOpacity: vis.paintMat.opacity,
+    }));
   }
 
   public dispose(): void {
@@ -1064,8 +1180,10 @@ export class TrafficCarRenderer {
     for (const vis of this.visuals.values()) {
       this.restorePristineGeometry(vis);
       vis.paintMat.dispose();
-      vis.headlightLMat.dispose();
-      vis.headlightRMat.dispose();
+      vis.drlLMat.dispose();
+      vis.drlRMat.dispose();
+      vis.opticLMat.dispose();
+      vis.opticRMat.dispose();
       vis.taillightLMat.dispose();
       vis.taillightRMat.dispose();
       vis.signalLMat.dispose();

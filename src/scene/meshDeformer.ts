@@ -93,6 +93,7 @@ interface DetachedPartState {
   extY: number;
   extZ: number;
   hullPts: Float32Array;
+  ageSec: number;
 }
 
 const PANEL_BODY = 0;
@@ -679,6 +680,7 @@ export class CarMeshDeformer {
         extY: Math.min(0.45, maxAbsY),
         extZ: Math.min(0.45, maxAbsZ),
         hullPts,
+        ageSec: 0,
       };
       this.detachedStates.set(ev.group, detState);
 
@@ -742,7 +744,23 @@ export class CarMeshDeformer {
     for (const [groupId, st] of this.detachedStates.entries()) {
       if (!st.active) continue;
 
-      st.vy -= 9.81 * clampedDt;
+      st.ageSec += clampedDt;
+      // Late settle damping: a panel still airborne seconds after the
+      // crash is usually trapped in a hull push-out / bounce loop against
+      // the wreck (seen hovering at 7 s after a 160). Extra gravity +
+      // velocity/angular damping after 2.5 s kills the loop so it lands
+      // and flattens; the first seconds of flight are untouched.
+      const lateSettle = st.ageSec > 2.5;
+      st.vy -= 9.81 * (lateSettle ? 1.6 : 1.0) * clampedDt;
+      if (lateSettle) {
+        const damp = Math.exp(-2.2 * clampedDt);
+        st.vx *= damp;
+        st.vz *= damp;
+        if (st.vy > 0) st.vy *= damp;
+        st.vrx *= damp;
+        st.vry *= damp;
+        st.vrz *= damp;
+      }
       st.vx *= airDrag;
       st.vz *= airDrag;
       st.cx += st.vx * clampedDt;

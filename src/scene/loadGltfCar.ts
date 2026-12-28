@@ -2,14 +2,26 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BMW_DIMS } from './carConfig';
+import { wiperBladeDeg } from './wiperSystem';
+import {
+  ActiveSpoilerRig,
+  buildActiveSpoilerRig,
+  SPOILER_ANCHOR_REST,
+  splitGeometryByRegion,
+} from './activeSpoiler';
 import { applyAutomotiveGlassFresnel, CarMaterials, TIRE_SNOW_UNIFORM } from './materials';
+import {
+  buildMuscleDemonDetail,
+  MuscleDetailStats,
+} from './muscleDemonDetail';
 import {
   createAirbagTextileTextures,
   createLiveDashboardCluster,
   LiveDashboardCluster,
+  originalNeedleAngleRad,
 } from './dashboardCluster';
 
-export type GltfCarVariant = 'g82' | 'f82' | 'x7';
+export type GltfCarVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper';
 
 export type PanelKind =
   | 'hood'
@@ -39,7 +51,13 @@ export type PanelKind =
   | 'interior'
   | 'other';
 
-export type RigidAnchorZone = 'cabin' | 'headlightL' | 'headlightR' | 'mirrorL' | 'mirrorR';
+export type RigidAnchorZone =
+  | 'cabin'
+  | 'headlightL'
+  | 'headlightR'
+  | 'mirrorL'
+  | 'mirrorR'
+  | 'spoiler';
 
 export interface WheelAssemblyRecord {
   pivot: THREE.Group;
@@ -109,8 +127,10 @@ export interface WiperRig {
   sweeps: THREE.Group[];
   /** 0 = parked along the cowl, 1 = full sweep. */
   setAngle: (angle01: number) => void;
-  /** Pivot |x| in car-local metres (shader clearing sector). */
-  pivotX: number;
+  /** Pivot x per blade [driver, passenger], car-local metres (shader sector). */
+  pivotXs: [number, number];
+  /** Blade tip radius per blade [driver, passenger], metres (shader sector). */
+  tipRadii: [number, number];
   /** Measured windshield bbox, car-local metres (null if not found). */
   bounds: {
     minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number;
@@ -129,6 +149,12 @@ export interface AdaptedCarRig {
   rightDoorPivots: THREE.Group[];
   steeringWheel: THREE.Object3D | null;
   wipers: WiperRig;
+  /** Active rear wing (Hyper GT only, null on every other car). */
+  spoiler: ActiveSpoilerRig | null;
+  /** Procedural engine/interior detail stats (Muscle Demon only). */
+  detailStats: MuscleDetailStats | null;
+  /** Measured hood hinge line (car-local), null when no hood panel. */
+  hoodHinge: { y: number; z: number } | null;
   airbags: AirbagRig;
   hazardLights: HazardLightRig;
   dashboard: LiveDashboardCluster;
@@ -409,12 +435,13 @@ const SKIP_PATTERNS_F82: RegExp[] = [
   /^ARm4_header_i6$/,
   /^ARm4_gts_pad$/,
   // Debadged (Hugo 2026-12-24): nose/trunk logo nodes incl. their black
-  // backing plates, rear badge, model gauge needles behind the live
-  // cluster plane.
+  // backing plates and rear badge. The model gauge needles are NOT
+  // skipped: Hugo 2026-12-27, the F82 has a complete original cluster
+  // (dial faces + 4 needle nodes), so no speedometer is added and the
+  // original speedo/tacho needles are animated instead.
   /^ARm4_F_logo_M$/,
   /^ARm4_R_logo_M$/,
   /^ARm4_m4_badge_black$/,
-  /^ARm4_needle_/,
 ];
 
 const SKIP_PATTERNS_X7: RegExp[] = [
@@ -422,9 +449,20 @@ const SKIP_PATTERNS_X7: RegExp[] = [
   /^inmx7m60i_lettering$/,
 ];
 
+// New garage cars are pre-cleaned offline (tools/prepare_new_cars.py:
+// duplicates, badges, lettering and branded textures already removed);
+// these patterns are a safety net only.
+const SKIP_PATTERNS_NEW: RegExp[] = [/badge/i, /logo/i, /lettering/i, /emblem/i];
+
 function shouldSkipNode(name: string, variant: GltfCarVariant): boolean {
   const list =
-    variant === 'f82' ? SKIP_PATTERNS_F82 : variant === 'x7' ? SKIP_PATTERNS_X7 : SKIP_PATTERNS_G82;
+    variant === 'f82'
+      ? SKIP_PATTERNS_F82
+      : variant === 'x7'
+        ? SKIP_PATTERNS_X7
+        : variant === 'g82'
+          ? SKIP_PATTERNS_G82
+          : SKIP_PATTERNS_NEW;
   return list.some((rx) => rx.test(name));
 }
 
@@ -447,12 +485,15 @@ function isBadgeMesh(mesh: THREE.Mesh, variant: GltfCarVariant): boolean {
   if (variant === 'g82') {
     return /badge/i.test(mesh.name) || /badge/i.test(matName);
   }
-  return /badge|logo|lettering/i.test(mesh.name) || /badge|logo/i.test(matName);
+  return /badge|logo|lettering|emblem/i.test(mesh.name) || /badge|logo|emblem/i.test(matName);
 }
 
 function isTireNode(name: string, variant: GltfCarVariant): boolean {
   if (variant === 'f82') return /^Object_4(\.?\d+)?$/.test(name);
   if (variant === 'x7') return /^m_m_tire_f(\.?\d+)?$/.test(name);
+  if (variant === 'lux') return /^w206_tire18/.test(name);
+  if (variant === 'muscle') return /^mus_tire_/.test(name);
+  if (variant === 'hyper') return /^hyp_tire_/.test(name);
   return /^M4_2024_tire_pzero/.test(name);
 }
 
@@ -462,6 +503,15 @@ function isBodyMeasureNode(name: string, variant: GltfCarVariant): boolean {
   }
   if (variant === 'x7') {
     return /^inmx7m60i_(bodyshell|f_bump1|r_bump1|fender_l|fender_r|hood|tailgate|misc_a)$/.test(name);
+  }
+  if (variant === 'lux') {
+    return /^w206_(body_sedan|bumper_F|bumper_R|fender_L|fender_R|hood|trunk_sedan)$/.test(name);
+  }
+  if (variant === 'muscle') {
+    return /^mus_(body|body_side|bumper_F|bumper_R|hood|trunk|roof)$/.test(name);
+  }
+  if (variant === 'hyper') {
+    return /^hyp_(body_front|body_shell|body_side|body_fender|body_carbon|body_base|body_metal)$/.test(name);
   }
   return /^M4_2024_(body|bumper_F|bumper_R|fender_|hood|roof_carbon)/.test(name);
 }
@@ -543,6 +593,67 @@ function classifyPanel(nodeName: string, variant: GltfCarVariant, centerX = 0): 
     return 'interior';
   }
 
+  if (variant === 'lux') {
+    if (/^w206_hood$/.test(nodeName)) return 'hood';
+    if (/^w206_fender_L$/.test(nodeName)) return 'fenderL';
+    if (/^w206_fender_R$/.test(nodeName)) return 'fenderR';
+    if (/^w206_bumper_F$/.test(nodeName)) return 'bumperF';
+    if (/^w206_(radiator|radsupport|intercooler|bumperbar_F)/.test(nodeName)) return 'radSupport';
+    if (/^w206_(engine|header|intake|icpipe|radtube|strut_F|subframe_F|steeringbox|swaybar_F|lowerarm_F|tierod_F|hub_F|halfshaft_F|diff_F|driveshaft_F|transfercase|transmission)/.test(nodeName)) return 'engine';
+    if (/^w206_headlight_L/.test(nodeName)) return 'headlightL';
+    if (/^w206_headlight_R/.test(nodeName)) return 'headlightR';
+    if (/^w206_mirror_L$/.test(nodeName)) return 'mirrorL';
+    if (/^w206_mirror_R$/.test(nodeName)) return 'mirrorR';
+    if (/^w206_doorglass_FL$/.test(nodeName)) return 'doorGlassL';
+    if (/^w206_doorglass_FR$/.test(nodeName)) return 'doorGlassR';
+    if (/^w206_(door_FL|doorpanel_FL)$/.test(nodeName)) return 'doorL';
+    if (/^w206_(door_FR|doorpanel_FR)$/.test(nodeName)) return 'doorR';
+    if (/^w206_(door_RL_sedan|doorpanel_RL|doorglass_RL_sedan)$/.test(nodeName)) return 'doorRL';
+    if (/^w206_(door_RR_sedan|doorpanel_RR|doorglass_RR_sedan)$/.test(nodeName)) return 'doorRR';
+    if (/^w206_windshield$/.test(nodeName)) return 'windshield';
+    if (/^w206_rearglass_sedan$/.test(nodeName)) return 'rearGlass';
+    if (/^w206_roof_panoramic$/.test(nodeName)) return 'roof';
+    if (/^w206_(trunk_sedan|tailgatelight_|tailgatelightglass_|chmsl_sedan)/.test(nodeName)) return 'trunk';
+    if (/^w206_bumper_R$/.test(nodeName)) return 'bumperR';
+    if (/^w206_(body_sedan|sideskirts|underbody|tubs)/.test(nodeName)) return 'body';
+    if (/^w206_(taillight|exhaust|subframe_R|shock_R|spring_R|lowerarm_R|upperarm_R|halfshaft_R|diff$|heatshield|fueltank|swaybar_R|tierod_R|hub_R|driveshaft$)/.test(nodeName)) return 'rear';
+    return 'interior';
+  }
+
+  if (variant === 'muscle') {
+    if (/^mus_hood$/.test(nodeName)) return 'hood';
+    if (/^mus_bumper_F/.test(nodeName)) return 'bumperF';
+    if (/^mus_grille/.test(nodeName)) return 'grilleF';
+    if (/^mus_(headlight|signal_F)_L$/.test(nodeName)) return 'headlightL';
+    if (/^mus_(headlight|signal_F)_R$/.test(nodeName)) return 'headlightR';
+    if (/^mus_mirror(_glass)?_L$/.test(nodeName)) return 'mirrorL';
+    if (/^mus_mirror(_glass)?_R$/.test(nodeName)) return 'mirrorR';
+    if (/^mus_door_L$/.test(nodeName)) return 'doorL';
+    if (/^mus_door_R$/.test(nodeName)) return 'doorR';
+    if (/^mus_windshield$/.test(nodeName)) return 'windshield';
+    if (/^mus_(sideglass|rearglass)/.test(nodeName)) return 'rearGlass';
+    if (/^mus_roof$/.test(nodeName)) return 'roof';
+    if (/^mus_(trunk|spoiler)/.test(nodeName)) return 'trunk';
+    if (/^mus_bumper_R$/.test(nodeName)) return 'bumperR';
+    if (/^mus_(body|body_side|underbody|floor)/.test(nodeName)) return 'body';
+    if (/^mus_(taillight|reflector|exhaust|rear_panel)/.test(nodeName)) return 'rear';
+    return 'interior';
+  }
+
+  if (variant === 'hyper') {
+    if (/^hyp_grille_F$/.test(nodeName)) return 'grilleF';
+    if (/^hyp_(headlightglass_L|light_optic_FL|light_low_FL)$/.test(nodeName)) return 'headlightL';
+    if (/^hyp_(headlightglass_R|light_optic_FR|light_low_FR)$/.test(nodeName)) return 'headlightR';
+    if (/^hyp_mirror_L$/.test(nodeName)) return 'mirrorL';
+    if (/^hyp_mirror_R$/.test(nodeName)) return 'mirrorR';
+    if (/^hyp_windshield$/.test(nodeName)) return 'windshield';
+    if (/^hyp_sideglass/.test(nodeName)) return 'rearGlass';
+    if (/^hyp_spoiler$/.test(nodeName)) return 'trunk';
+    if (/^hyp_(body|underbody|sill|trim)/.test(nodeName)) return 'body';
+    if (/^hyp_(taillight|light_optic_R|light_low_R|exhaust)/.test(nodeName)) return 'rear';
+    return 'interior';
+  }
+
   // Default: 2024 BMW M4 G82
   if (/^M4_2024_hood$/.test(nodeName)) return 'hood';
   if (/^M4_2024_fender_L/.test(nodeName) || /^M4_2024_fender_lettering_L/.test(nodeName)) return 'fenderL';
@@ -602,6 +713,28 @@ function classifyAttachmentRole(nodeName: string, variant: GltfCarVariant): Atta
     if (/^inmx7m60i_doorrl$/.test(nodeName)) return 'doorRL';
     if (/^inmx7m60i_doorrr$/.test(nodeName)) return 'doorRR';
     if (/^inmx7m60i_steeringwheel$/.test(nodeName)) return 'steer';
+    return 'body';
+  }
+  if (variant === 'lux') {
+    if (/^w206_(tire18|wheel_18x9)/.test(nodeName)) return 'wheelSpin';
+    if (/^w206_(door_FL|doorpanel_FL|doorglass_FL)$/.test(nodeName)) return 'doorL';
+    if (/^w206_(door_FR|doorpanel_FR|doorglass_FR)$/.test(nodeName)) return 'doorR';
+    if (/^w206_(door_RL_sedan|doorpanel_RL|doorglass_RL_sedan)$/.test(nodeName)) return 'doorRL';
+    if (/^w206_(door_RR_sedan|doorpanel_RR|doorglass_RR_sedan)$/.test(nodeName)) return 'doorRR';
+    if (/^w206_steer$/.test(nodeName)) return 'steer';
+    return 'body';
+  }
+  if (variant === 'muscle') {
+    if (/^mus_(tire|wheel|brakedisk)_/.test(nodeName)) return 'wheelSpin';
+    if (/^mus_caliper_/.test(nodeName)) return 'wheelCaliper';
+    if (/^mus_door_L$/.test(nodeName)) return 'doorL';
+    if (/^mus_door_R$/.test(nodeName)) return 'doorR';
+    return 'body';
+  }
+  if (variant === 'hyper') {
+    if (/^hyp_(tire|wheel|hub|brakedisk)/.test(nodeName)) return 'wheelSpin';
+    if (/^hyp_caliper_/.test(nodeName)) return 'wheelCaliper';
+    if (/^hyp_steer$/.test(nodeName)) return 'steer';
     return 'body';
   }
   if (/^M4_2024_(wheels_m_black|tire_pzero|brakedisc_F)/.test(nodeName)) return 'wheelSpin';
@@ -871,9 +1004,9 @@ function upgradeGltfMaterial(
       return;
     }
     if (matName === 'etkc_screen' || /etkc_screen/i.test(mesh.name)) {
-      // Hugo 2026-12-25: needle speedometer behind the wheel + ONE
-      // screen in the middle. This original centre screen is that one
-      // live infotainment display; the needle cluster is separate.
+      // Hugo 2026-12-27: the original needle cluster behind the wheel
+      // stays (no added speedometer); this original centre screen is
+      // the ONE live infotainment display in the middle.
       mesh.material = centerScreenMat;
       dashboardMeshes.add(mesh);
       return;
@@ -1020,10 +1153,13 @@ function upgradeGltfMaterial(
       return;
     }
     if (matName === 'inmx7m60i_dashscreen' || /dashscreen/i.test(mesh.name)) {
-      // Wide curved surface: needle cluster driver-side + one centre
-      // screen drawn on it (navscreen subset stays hidden, no double).
-      mesh.material = combinedDashMat;
-      dashboardMeshes.add(mesh);
+      // Hugo 2026-12-27: this model screen already carries the
+      // original instrument texture (digital speedo/tacho), so NO
+      // added speedometer is drawn over it and its UVs are left
+      // untouched (not in dashboardMeshes). The centre speed digit is
+      // composited live onto the model's own texture after the bake
+      // (see the original-cluster wiring below); the navscreen subset
+      // stays hidden so it cannot cover/z-fight the original.
       return;
     }
     // 1. Sculpted performance tires & bi-color forged alloy wheels
@@ -1136,6 +1272,307 @@ function upgradeGltfMaterial(
       mesh.material = mechMat;
       return;
     }
+  } else if (variant === 'lux') {
+    // Luxury Sedan (BeamNG-style named parts, pre-debadged offline).
+    if (matName === 'mirror.001' || /_mirror_0$/i.test(mesh.name)) {
+      mesh.material = materials.mirrorGlass;
+      return;
+    }
+    if (nodeName === 'w206_gauges_screen') {
+      // Needle cluster behind the wheel (live), centre screen separate.
+      mesh.material = dashboardMat;
+      dashboardMeshes.add(mesh);
+      return;
+    }
+    if (nodeName === 'w206_screen') {
+      mesh.material = centerScreenMat;
+      dashboardMeshes.add(mesh);
+      return;
+    }
+    if (role === 'wheelSpin') {
+      if (/^w206_tire18/.test(nodeName) || matName === 'w206_tyr1_base') {
+        mesh.material = sharedTireMat;
+      } else if (matName === 'w206_chrome') {
+        mesh.material = materials.chrome;
+      } else {
+        mesh.material = materials.alloyForgedDark;
+      }
+      return;
+    }
+    if (matName === 'w206_paint') {
+      mesh.material = materials.paint;
+      return;
+    }
+    if (nodeName === 'w206_windshield') {
+      applyPlanarWindshieldUVs(mesh);
+      mesh.material = materials.windshieldGlass;
+      return;
+    }
+    if (matName === 'w206_glass') {
+      mesh.material = sharedSideGlassMat;
+      return;
+    }
+    if (matName === 'w206_glass_F') {
+      mesh.material = materials.headlightLens;
+      return;
+    }
+    if (matName === 'w206_glass_head') {
+      mesh.material = materials.taillightLens;
+      return;
+    }
+    if (matName === 'w206_drl_L' || matName === 'w206_drl_R') {
+      // No dedicated front signal optic: DRL switchback blinks amber.
+      mesh.material = materials.drlBlade;
+      return;
+    }
+    if (matName === 'w206_lowbeam' || matName === 'w206_highbeam' || matName === 'w206_lights_29') {
+      mesh.material = materials.headlightOptic;
+      return;
+    }
+    if (matName === 'w206_blue' || matName === 'w206_blue2') {
+      mesh.material = sharedLaserBlueMat;
+      return;
+    }
+    if (matName === 'w206_headlight') {
+      mesh.material = materials.headlightCavity;
+      return;
+    }
+    if (matName === 'w206_leftflash' || matName === 'w206_rightflash') {
+      // Model's own mirror + rear turn-signal optics.
+      mesh.material = materials.turnSignalAmber;
+      return;
+    }
+    if (matName === 'w206_lights_global') {
+      mesh.material = /bumper_R|trunk/.test(nodeName)
+        ? materials.reflectorRed
+        : materials.taillightBlade;
+      return;
+    }
+    if (
+      matName === 'w206_vehiclelights128' ||
+      matName === 'w206_lights_13' ||
+      matName === 'w206_shader_brake_0'
+    ) {
+      mesh.material = materials.taillightBlade;
+      return;
+    }
+    if (matName === 'w206_reverese') {
+      mesh.material = materials.reverseLight;
+      return;
+    }
+    if (matName === 'w206_chrome' || matName === 'w206_trim') {
+      mesh.material = materials.chrome;
+      return;
+    }
+    if (matName === 'w206_grille_center') {
+      // Blank sensor plate where the grille emblem was removed:
+      // body-colour sensor plate, not a black hole.
+      mesh.material = materials.paint;
+      return;
+    }
+    if (matName === 'w206_grill_w206_d' || matName === 'w206_grille8_d') {
+      mesh.material = materials.radiatorDepth;
+      return;
+    }
+    if (matName === 'w206_metallic' || matName === 'w206_gray_glossy') {
+      mesh.material = sharedAlumMat;
+      return;
+    }
+    if (matName === 'w206_red') {
+      mesh.material = materials.reflectorRed;
+      return;
+    }
+    if (matName === 'w206_color1' || matName === 'w206_color2') {
+      const isExt = /bumper|body|door_|fender|mirror|trunk|hood|roof|headlight|taillight|sideskirt/.test(nodeName);
+      mesh.material = isExt ? materials.satinBlackTrim : materials.interiorTrim;
+      return;
+    }
+    if (matName === 'w206_plast_rgb' || matName === 'w206_simbs' || matName === 'w206_bonnetback_5') {
+      mesh.material = materials.interiorDark;
+      return;
+    }
+    if (/^etk/.test(matName)) {
+      mesh.material = materials.panelGapDark;
+      return;
+    }
+    // Textured interior (leather, metallic atlas, symbols, speaker
+    // grille) falls through and keeps its neutralised texture.
+  } else if (variant === 'muscle') {
+    // Muscle Demon (material-merged shells renamed offline).
+    if (nodeName === 'mus_windshield') {
+      applyPlanarWindshieldUVs(mesh);
+      mesh.material = materials.windshieldGlass;
+      return;
+    }
+    if (role === 'wheelSpin') {
+      if (matName === 'tire') mesh.material = sharedTireMat;
+      else if (matName === 'brakedisk') mesh.material = materials.brakeRotor;
+      else mesh.material = materials.alloyForgedDark;
+      return;
+    }
+    if (role === 'wheelCaliper') {
+      mesh.material = materials.brakeCaliper;
+      return;
+    }
+    if (matName === 'CARS') {
+      mesh.material = materials.paint;
+      return;
+    }
+    if (matName === 'Carbone') {
+      mesh.material = materials.carbon;
+      return;
+    }
+    if (matName === 'carpaint_second') {
+      mesh.material = materials.glossBlackTrim;
+      return;
+    }
+    if (matName === 'mirror') {
+      mesh.material = materials.mirrorGlass;
+      return;
+    }
+    if (matName === 'orangeglass' || nodeName.startsWith('mus_signal')) {
+      // Dedicated front indicator optics (split L/R offline).
+      mesh.material = materials.turnSignalAmber;
+      return;
+    }
+    if (matName === 'lightglass') {
+      mesh.material = materials.drlBlade;
+      return;
+    }
+    if (matName === 'redglass' || matName === 'GLSS' || matName === 'Material.001') {
+      mesh.material = nodeName === 'mus_reflector'
+        ? materials.reflectorRed
+        : materials.taillightBlade;
+      return;
+    }
+    if (matName === 'clearglass') {
+      mesh.material = nodeName === 'mus_taillight_bar'
+        ? materials.taillightBlade
+        : materials.headlightLens;
+      return;
+    }
+    if (matName === 'GLASS') {
+      if (/sideglass|rearglass|glass_frame/.test(nodeName)) mesh.material = sharedSideGlassMat;
+      else if (/taillight/.test(nodeName)) mesh.material = materials.taillightLens;
+      else mesh.material = materials.headlightLens;
+      return;
+    }
+    if (matName === 'interior') {
+      mesh.material = materials.interiorDark;
+      return;
+    }
+    if (matName === 'mattemetal') {
+      mesh.material = materials.exhaustSoot;
+      return;
+    }
+    if (/^mus_(sideglass|rearglass2)$/.test(nodeName)) {
+      // Source side glass is an opaque shell; transparent fresnel
+      // glass renders it as black/white facets from the cockpit.
+      mesh.material = materials.interiorDark;
+      return;
+    }
+    if (matName === 'black' || matName === 'material') {
+      const isExt = /bumper|grille|spoiler|rear_panel|cowl|mirror|door|glass_frame/.test(nodeName);
+      mesh.material = isExt ? materials.glossBlackTrim : materials.interiorTrim;
+      return;
+    }
+  } else if (variant === 'hyper') {
+    // Hyper GT (material-merged shells renamed offline, emblem removed).
+    if (nodeName === 'hyp_windshield') {
+      applyPlanarWindshieldUVs(mesh);
+      mesh.material = materials.windshieldGlass;
+      return;
+    }
+    if (role === 'wheelSpin') {
+      if (matName === 'Tyre') mesh.material = sharedTireMat;
+      else if (/Brake_Disk/.test(matName)) mesh.material = materials.brakeRotor;
+      else if (matName === 'disc_hub_metal') mesh.material = sharedAlumMat;
+      else mesh.material = materials.alloyForgedDark;
+      return;
+    }
+    if (role === 'wheelCaliper') {
+      mesh.material = materials.brakeCaliper;
+      return;
+    }
+    if (matName === 'body') {
+      mesh.material = materials.paint;
+      return;
+    }
+    if (matName === 'Carbon1_Material' || matName === 'spoiler_down') {
+      mesh.material = materials.carbon;
+      return;
+    }
+    if (
+      matName === 'Coloured_Material' ||
+      matName === 'body2' ||
+      matName === 'Base_Material' ||
+      matName === 'Details' ||
+      matName === 'hyp_trim_mat'
+    ) {
+      mesh.material = materials.glossBlackTrim;
+      return;
+    }
+    if (matName === 'mirrors') {
+      mesh.material = materials.mirrorGlass;
+      return;
+    }
+    if (matName === 'Glass_frontlights') {
+      mesh.material = materials.headlightLens;
+      return;
+    }
+    if (matName === 'Light_Material') {
+      // Front optic = DRL signature (switchback amber), rear = tail bar.
+      mesh.material = /_F/.test(nodeName) ? materials.drlBlade : materials.taillightBlade;
+      return;
+    }
+    if (matName === 'light_niz_rear') {
+      mesh.material = /_F/.test(nodeName) ? materials.headlightOptic : materials.taillightBlade;
+      return;
+    }
+    if (matName === 'rear_glass') {
+      mesh.material = materials.taillightBlade;
+      return;
+    }
+    if (matName === 'Window_Material' || matName === 'Glass_Material') {
+      mesh.material = sharedSideGlassMat;
+      return;
+    }
+    if (matName === 'Grille2_Material' || matName === 'Grille3_Material') {
+      mesh.material = materials.radiatorDepth;
+      return;
+    }
+    if (matName === 'chrome3') {
+      mesh.material = materials.chrome;
+      return;
+    }
+    if (matName === 'undercarriage') {
+      mesh.material = materials.panelGapDark;
+      return;
+    }
+    if (
+      matName === 'Interior_Material' ||
+      matName === 'leather' ||
+      matName === 'carpet' ||
+      matName === 'carbon_int' ||
+      matName === 'black2' ||
+      matName === 'black' ||
+      matName === 'SeatBelt_Material' ||
+      matName === 'strelka'
+    ) {
+      mesh.material = materials.interiorDark;
+      return;
+    }
+    if (matName === 'metal_int') {
+      mesh.material = nodeName === 'hyp_body_metal'
+        ? materials.blackChrome
+        : materials.interiorTrim;
+      return;
+    }
+    if (matName === 'int_circle') {
+      mesh.material = sharedAlumMat;
+      return;
+    }
+    // Grille1 / cluster-surround carbon textures fall through.
   } else {
     // Default G82 2024 BMW M4 LCI
     // 0. Reflective side & interior mirrors + live curved iDrive cockpit screen
@@ -1330,12 +1767,38 @@ export async function loadAdaptedGltfBMW(
   variant: GltfCarVariant = 'g82'
 ): Promise<AdaptedCarRig> {
   const loader = new GLTFLoader();
-  const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-    loader.load(url, (res) => resolve(res as unknown as { scene: THREE.Group }), undefined, reject);
-  });
+  // Apex models ship as text parts (scene.gltf.partN + scene.gltf.parts.json)
+  // because the full data-URI glTF exceeds the GitHub push body limit.
+  // Reassemble the exact original text, then parse it in place.
+  const gltf = await (async (): Promise<{ scene: THREE.Group }> => {
+    if (variant === 'lux' || variant === 'muscle' || variant === 'hyper') {
+      const manifestRes = await fetch(`${url}.parts.json`);
+      if (!manifestRes.ok) throw new Error(`Missing parts manifest for ${url}`);
+      const manifest = (await manifestRes.json()) as { parts: string[] };
+      const base = url.slice(0, url.lastIndexOf('/') + 1);
+      const texts = await Promise.all(
+        manifest.parts.map(async (part) => {
+          const res = await fetch(base + part);
+          if (!res.ok) throw new Error(`Missing model part ${part}`);
+          return res.text();
+        })
+      );
+      return new Promise((resolve, reject) => {
+        loader.parse(
+          texts.join(''),
+          base,
+          (res) => resolve(res as unknown as { scene: THREE.Group }),
+          reject
+        );
+      });
+    }
+    return new Promise((resolve, reject) => {
+      loader.load(url, (res) => resolve(res as unknown as { scene: THREE.Group }), undefined, reject);
+    });
+  })();
 
   const root = new THREE.Group();
-  root.name = `BMW_${variant.toUpperCase()}_GLTF_Adapted`;
+  root.name = `Car_${variant.toUpperCase()}_GLTF_Adapted`;
 
   const ownedMaterials: THREE.Material[] = [];
   const ownedGeometries: THREE.BufferGeometry[] = [];
@@ -1400,7 +1863,18 @@ export async function loadAdaptedGltfBMW(
     bodyBox.setFromObject(rootNode);
   }
 
-  const targetLengthM = variant === 'x7' ? 5.15 : variant === 'f82' ? 4.68 : BMW_DIMS.length;
+  const targetLengthM =
+    variant === 'x7'
+      ? 5.15
+      : variant === 'f82'
+        ? 4.68
+        : variant === 'lux'
+          ? 4.75
+          : variant === 'muscle'
+            ? 5.02
+            : variant === 'hyper'
+              ? 4.54
+              : BMW_DIMS.length;
   const rawLenZ = Math.max(0.1, bodyBox.max.z - bodyBox.min.z);
   const uniformScale = targetLengthM / rawLenZ;
   const rawCenterX = (bodyBox.min.x + bodyBox.max.x) * 0.5;
@@ -1437,7 +1911,10 @@ export async function loadAdaptedGltfBMW(
     if (rolePre === 'doorRL') doorRLBox.union(tmpBox);
     if (rolePre === 'doorRR') doorRRBox.union(tmpBox);
     if (/headlight/i.test(child.name)) frontLightBox.union(tmpBox);
-    if (/^(M4_2024_taillight|ARm4_taillight|inmx7m60i_[lr]taillight)/i.test(child.name)) {
+    if (
+      /^(M4_2024_taillight|ARm4_taillight|inmx7m60i_[lr]taillight)/i.test(child.name) ||
+      /^(w206_taillight|mus_taillight|hyp_taillight)/i.test(child.name)
+    ) {
       rearLightBox.union(tmpBox);
     }
   }
@@ -1452,7 +1929,15 @@ export async function loadAdaptedGltfBMW(
           sy: Math.min(1.0, BMW_DIMS.height / normH),
           sz: Math.min(1.0, BMW_DIMS.length / normL),
         }
-      : { sx: 1, sy: 1, sz: 1 };
+      : variant === 'lux' || variant === 'muscle' || variant === 'hyper'
+        ? {
+            // Map the shared JBeam cage onto each car's real footprint
+            // (wider/longer/taller than the coupe cage compresses in).
+            sx: Math.min(1.0, BMW_DIMS.width / normW),
+            sy: Math.min(1.0, BMW_DIMS.height / normH),
+            sz: Math.min(1.0, BMW_DIMS.length / normL),
+          }
+        : { sx: 1, sy: 1, sz: 1 };
 
   // Step 3: Build structured rig containers — 100% of non-wheel parts live inside bodyAssembly & deform on GPU!
   const bodyAssembly = new THREE.Group();
@@ -1531,8 +2016,18 @@ export async function loadAdaptedGltfBMW(
 
   const anchorHL = makeCornerAnchor('headlightL', hlX, hlY, hlZ);
   const anchorHR = makeCornerAnchor('headlightR', -hlX, hlY, hlZ);
-  const anchorML = makeCornerAnchor('mirrorL', 0.94, variant === 'x7' ? 1.24 : 0.96, 0.56);
-  const anchorMR = makeCornerAnchor('mirrorR', -0.94, variant === 'x7' ? 1.24 : 0.96, 0.56);
+  const mirrorAnchor =
+    variant === 'x7'
+      ? { x: 0.94, y: 1.24, z: 0.56 }
+      : variant === 'lux'
+        ? { x: 0.94, y: 1.03, z: 0.67 }
+        : variant === 'muscle'
+          ? { x: 1.02, y: 1.07, z: 0.31 }
+          : variant === 'hyper'
+            ? { x: 1.02, y: 0.94, z: 0.66 }
+            : { x: 0.94, y: 0.96, z: 0.56 };
+  const anchorML = makeCornerAnchor('mirrorL', mirrorAnchor.x, mirrorAnchor.y, mirrorAnchor.z);
+  const anchorMR = makeCornerAnchor('mirrorR', -mirrorAnchor.x, mirrorAnchor.y, mirrorAnchor.z);
 
   const rigidAnchors: RigidAnchorRecord[] = [
     {
@@ -1658,11 +2153,17 @@ export async function loadAdaptedGltfBMW(
 
   // Step 4: Bake & re-parent 100% of cleaned non-wheel parts into deformableMeshes for GPU skinning!
   const deformableMeshes: Array<{ mesh: THREE.Mesh; panel: PanelKind }> = [];
+  // Hyper GT active wing: blade/lip meshes extracted by region below.
+  const spoilerWingMeshes: THREE.Mesh[] = [];
   const usedGeometries = new Set<THREE.BufferGeometry>();
   const bakeMat = new THREE.Matrix4();
   const invParentMat = new THREE.Matrix4();
   let steeringWheel: THREE.Object3D | null = null;
+  // F82 original gauge needles on pivot groups (animated live, Hugo
+  // 2026-12-27); fuel/temp needles stay baked/static as modelled.
+  const originalNeedles: { speedo?: THREE.Group; tacho?: THREE.Group } = {};
   let measuredSteerPos: THREE.Vector3 | undefined;
+  let muscleDetailStats: MuscleDetailStats | null = null;
   let measuredDashPos: THREE.Vector3 | undefined;
   const windshieldBox = new THREE.Box3();
 
@@ -1700,7 +2201,7 @@ export async function loadAdaptedGltfBMW(
       if (dashboardMeshes.has(m)) {
         // G82/X7 dashboard meshes are the curved combined screens;
         // the F82 etkc centre screen keeps the flat y-v mapping.
-        applyDriverFacingDashboardUVs(m, variant !== 'f82');
+        applyDriverFacingDashboardUVs(m, variant === 'g82' || variant === 'x7');
       }
 
       m.position.set(0, 0, 0);
@@ -1737,7 +2238,10 @@ export async function loadAdaptedGltfBMW(
     const panel = classifyPanel(name, variant, partCenter.x);
     const role = classifyAttachmentRole(name, variant);
 
-    if (/^(M4_2024_dash|inmx7m60i_dash|ARm4_interior)$/i.test(name) && !tmpBox.isEmpty()) {
+    if (
+      /^(M4_2024_dash|inmx7m60i_dash|ARm4_interior|w206_dash|mus_dash_top|hyp_dash)$/i.test(name) &&
+      !tmpBox.isEmpty()
+    ) {
       measuredDashPos = partCenter.clone();
     }
     if (panel === 'windshield' && !tmpBox.isEmpty()) {
@@ -1830,7 +2334,70 @@ export async function loadAdaptedGltfBMW(
       }
     });
 
-    if (role === 'wheelSpin') {
+    // Hyper GT active wing (Hugo 2026-12-27): the blade is merged into
+    // hyp_body_shell, its chrome stanchions into hyp_exhaust and
+    // hyp_spoiler is a small central lip (measured, see activeSpoiler.ts).
+    // Cut blade + lip out by region into the animated rig and drop the
+    // baked stanchions (procedural telescopic pistons replace them).
+    // The wing region is separated from the deck by an empty band, so
+    // the kept bodywork is untouched.
+    if (
+      variant === 'hyper' &&
+      /^(hyp_body_shell|hyp_exhaust|hyp_spoiler)$/.test(name)
+    ) {
+      part.updateMatrixWorld(true);
+      const extractPred =
+        name === 'hyp_body_shell'
+          ? (_cx: number, cy: number, cz: number) => cy > 1.12 && cz < -2.05
+          : name === 'hyp_exhaust'
+            ? (_cx: number, cy: number, cz: number) => cy > 0.95 && cz < -2.0
+            : () => true;
+      const partMeshes: THREE.Mesh[] = [];
+      part.traverse((o) => {
+        if (o instanceof THREE.Mesh && o.visible) partMeshes.push(o);
+      });
+      for (const m of partMeshes) {
+        const { kept, extracted, extractedTris } = splitGeometryByRegion(
+          m.geometry,
+          extractPred
+        );
+        if (extractedTris === 0) {
+          kept.dispose();
+          extracted.dispose();
+          continue;
+        }
+        m.geometry = kept;
+        ownedGeometries.push(kept);
+        if (kept.getAttribute('position').count === 0) m.visible = false;
+        if (name === 'hyp_exhaust') {
+          extracted.dispose(); // baked stanchions -> procedural pistons
+        } else {
+          extracted.applyMatrix4(m.matrixWorld);
+          ownedGeometries.push(extracted);
+          const wingMesh = new THREE.Mesh(extracted, m.material);
+          wingMesh.name = `HyperGT_Spoiler_${name}`;
+          spoilerWingMeshes.push(wingMesh);
+        }
+      }
+    }
+
+    if (variant === 'f82' && /^ARm4_needle_(speedo|tacho)$/.test(name)) {
+      // Original needle: its group origin is the dial pivot (measured
+      // speedo/tacho pivots in the model), so keep it rigid on the
+      // cabin anchor like the steering wheel and rotate the pivot
+      // live instead of baking it into the deformable skin.
+      part.updateMatrixWorld(true);
+      const pivotPos = part.getWorldPosition(new THREE.Vector3());
+      const needlePivot = new THREE.Group();
+      needlePivot.name = `${name}_pivot`;
+      needlePivot.position.copy(pivotPos).sub(cabinGroup.position);
+      cabinGroup.add(needlePivot);
+      cabinGroup.updateMatrixWorld(true);
+      needlePivot.updateMatrixWorld(true);
+      needlePivot.attach(part);
+      if (name === 'ARm4_needle_speedo') originalNeedles.speedo = needlePivot;
+      else originalNeedles.tacho = needlePivot;
+    } else if (role === 'wheelSpin') {
       const corner = findNearestWheelCorner(part);
       if (corner) {
         corner.spinGroup.attach(part);
@@ -2055,10 +2622,11 @@ export async function loadAdaptedGltfBMW(
     }
   }
 
-  // Performance CS (F82):
-  // 1) Add solid sculpted CNC/carbon rear spoiler mounting stanchions + trunk base plates & under-lip gasket
-  //    baked into deformableGroup with panel='trunk' so the spoiler NEVER floats and deforms with the trunk!
-  // 2) Add a crisp recessed digital instrument cluster directly behind the steering wheel for cockpit readability.
+  // Performance CS (F82): add solid sculpted CNC/carbon rear spoiler
+  // mounting stanchions + trunk base plates & under-lip gasket baked
+  // into deformableGroup with panel='trunk' so the spoiler NEVER
+  // floats and deforms with the trunk. (No added instrument cluster:
+  // the F82 model cluster is original and complete, Hugo 2026-12-27.)
   if (variant === 'f82') {
     const lipMeshes = deformableMeshes.filter((d) => /lip_carbon/i.test(d.mesh.name));
     const trunkMeshes = deformableMeshes.filter(
@@ -2228,54 +2796,13 @@ export async function loadAdaptedGltfBMW(
       }
     }
 
-    // Recessed ORIGINAL-style needle cluster behind the F82 steering
-    // wheel (model needles have no dial faces/pivots to animate, so the
-    // dials are rebuilt at the original binnacle; centre screen is the
-    // model's own etkc_screen, live infotainment).
-    if (measuredSteerPos) {
-      const screenW = 0.258;
-      const screenH = 0.098;
-      const clusterGeo = new THREE.PlaneGeometry(screenW, screenH, 4, 2);
-      // Orient plane to face the driver (-Z) tucked neatly inside the F82 instrument binnacle
-      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.14, Math.PI, 0));
-      const m = new THREE.Matrix4().compose(
-        new THREE.Vector3(measuredSteerPos.x, measuredSteerPos.y + 0.058, measuredSteerPos.z + 0.185),
-        q,
-        new THREE.Vector3(1, 1, 1)
-      );
-      clusterGeo.applyMatrix4(m);
-      clusterGeo.computeBoundingSphere();
-      ownedGeometries.push(clusterGeo);
-
-      const clusterMesh = new THREE.Mesh(clusterGeo, dashboard.material);
-      clusterMesh.name = 'ARm4_driver_needle_cluster';
-      clusterMesh.frustumCulled = false;
-      applyDriverFacingDashboardUVs(clusterMesh);
-      deformableGroup.add(clusterMesh);
-      deformableMeshes.push({ mesh: clusterMesh, panel: 'interior' });
-
-      // Slim dark aluminum cluster housing frame behind screen
-      const frameGeo = new THREE.BoxGeometry(screenW + 0.014, screenH + 0.012, 0.012);
-      const fm = new THREE.Matrix4().compose(
-        new THREE.Vector3(measuredSteerPos.x, measuredSteerPos.y + 0.058, measuredSteerPos.z + 0.193),
-        q,
-        new THREE.Vector3(1, 1, 1)
-      );
-      frameGeo.applyMatrix4(fm);
-      frameGeo.computeBoundingSphere();
-      ownedGeometries.push(frameGeo);
-      const frameMesh = new THREE.Mesh(frameGeo, materials.interiorTrim);
-      frameMesh.name = 'ARm4_driver_cluster_bezel';
-      frameMesh.frustumCulled = false;
-      deformableGroup.add(frameMesh);
-      deformableMeshes.push({ mesh: frameMesh, panel: 'interior' });
-    }
   }
 
-  // X7: the curved dashscreen's centre span is occluded by the dash
-  // brow trim, so the ONE centre screen is a separate unit mounted at
-  // the dash centre (needle cluster stays on the dashscreen driver
-  // side, drawn in the combined layout's left span only visually).
+  // X7: the original dashscreen cluster stays visible driver-side
+  // (Hugo 2026-12-27, no added speedometer over it); its centre span
+  // is occluded by the dash brow trim, so the ONE centre infotainment
+  // screen is a separate unit at the dash centre, clear of the
+  // original cluster.
   if (variant === 'x7' && measuredSteerPos) {
     const screenW = 0.34;
     const screenH = 0.13;
@@ -2314,10 +2841,215 @@ export async function loadAdaptedGltfBMW(
   }
 
 
+  // New-car cockpit completion (2026-12-27): none of these models has
+  // an exploitable original cluster (Muscle: no dash/seats/wheel at
+  // all; Hyper: carbon cluster surround only; Luxury Sedan: blank
+  // binnacle, no gauges_screen node, centre screen a real full mesh
+  // that stays), so the needle cluster + ONE centre screen are added
+  // at the measured dash positions; Muscle also gets a simple dash,
+  // console, seats and a steering wheel on the rigid cabin anchor.
+  if (variant === 'lux' || variant === 'muscle' || variant === 'hyper') {
+    const isMuscle = variant === 'muscle';
+    const isLux = variant === 'lux';
+    const steerPos = isMuscle
+      ? new THREE.Vector3(0.38, 0.86, 0.52)
+      : isLux
+        ? (measuredSteerPos ?? new THREE.Vector3(0.4, 0.9, 0.45))
+        : (measuredSteerPos ?? new THREE.Vector3(0.39, 0.74, 0.64));
+    if (isMuscle) measuredSteerPos = steerPos.clone();
+
+    const addInteriorBox = (
+      w: number, h: number, d: number,
+      x: number, y: number, z: number,
+      mat: THREE.Material, rx = 0
+    ) => {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      geo.applyMatrix4(
+        new THREE.Matrix4().compose(
+          new THREE.Vector3(x, y, z),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, 0, 0)),
+          new THREE.Vector3(1, 1, 1)
+        )
+      );
+      geo.computeBoundingSphere();
+      ownedGeometries.push(geo);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = isMuscle ? 'mus_procedural_interior' : isLux ? 'lux_procedural_interior' : 'hyp_procedural_interior';
+      mesh.frustumCulled = false;
+      mesh.receiveShadow = true;
+      deformableGroup.add(mesh);
+      deformableMeshes.push({ mesh, panel: 'interior' });
+      return mesh;
+    };
+
+    if (isMuscle) {
+      // Detailed supercharged V8 engine bay + sculpted interior
+      // (Hugo 2026-12-28), merged per material, deformable panels.
+      const detail = buildMuscleDemonDetail(
+        ownedGeometries,
+        ownedMaterials,
+        ownedTextures,
+        leftDoorPivot.position.clone(),
+        rightDoorPivot.position.clone()
+      );
+      muscleDetailStats = detail.stats;
+      for (const entry of detail.entries) {
+        const parent =
+          entry.parent === 'doorL'
+            ? leftDoorPivot
+            : entry.parent === 'doorR'
+              ? rightDoorPivot
+              : deformableGroup;
+        parent.add(entry.mesh);
+        deformableMeshes.push({ mesh: entry.mesh, panel: entry.panel });
+      }
+      const steerPivot = detail.steeringWheel;
+      steerPivot.position.set(steerPos.x, steerPos.y - 0.65, steerPos.z);
+      steerPivot.rotation.x = -0.32;
+      cabinGroup.add(steerPivot);
+      steeringWheel = steerPivot;
+    }
+
+    // Needle cluster behind the wheel (+ one centre screen, except
+    // Luxury Sedan whose model centre screen is kept as-is).
+    const clusterW = isLux ? 0.21 : 0.26;
+    const clusterH = 0.1;
+    const clusterPos = isLux
+      ? new THREE.Vector3(steerPos.x - 0.054, steerPos.y + 0.045, steerPos.z + 0.17)
+      : isMuscle
+        ? new THREE.Vector3(steerPos.x, steerPos.y + 0.09, steerPos.z + 0.05)
+        : new THREE.Vector3(steerPos.x, steerPos.y + 0.04, steerPos.z + 0.15);
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.14, Math.PI, 0));
+    const clusterGeo = new THREE.PlaneGeometry(clusterW, clusterH, 4, 2);
+    clusterGeo.applyMatrix4(
+      new THREE.Matrix4().compose(clusterPos, q, new THREE.Vector3(1, 1, 1))
+    );
+    clusterGeo.computeBoundingSphere();
+    ownedGeometries.push(clusterGeo);
+    const clusterMesh = new THREE.Mesh(clusterGeo, dashboard.material);
+    clusterMesh.name = isMuscle ? 'mus_needle_cluster' : isLux ? 'lux_needle_cluster' : 'hyp_needle_cluster';
+    clusterMesh.frustumCulled = false;
+    applyDriverFacingDashboardUVs(clusterMesh);
+    deformableGroup.add(clusterMesh);
+    deformableMeshes.push({ mesh: clusterMesh, panel: 'interior' });
+    addInteriorBox(clusterW + 0.02, clusterH + 0.02, 0.014,
+      clusterPos.x, clusterPos.y, clusterPos.z + 0.01, materials.interiorTrim, -0.14);
+
+    if (!isLux) {
+    const centerPos = isMuscle
+      ? new THREE.Vector3(0, 1.0, 0.6)
+      : new THREE.Vector3(0.02, 0.84, 0.92);
+    const centerW = 0.3;
+    const centerH = 0.15;
+    const centerGeo = new THREE.PlaneGeometry(centerW, centerH, 4, 2);
+    centerGeo.applyMatrix4(
+      new THREE.Matrix4().compose(centerPos, q, new THREE.Vector3(1, 1, 1))
+    );
+    centerGeo.computeBoundingSphere();
+    ownedGeometries.push(centerGeo);
+    const centerMesh = new THREE.Mesh(centerGeo, dashboard.centerMaterial);
+    centerMesh.name = isMuscle ? 'mus_center_screen' : 'hyp_center_screen';
+    centerMesh.frustumCulled = false;
+    applyDriverFacingDashboardUVs(centerMesh);
+    deformableGroup.add(centerMesh);
+    deformableMeshes.push({ mesh: centerMesh, panel: 'interior' });
+    addInteriorBox(centerW + 0.02, centerH + 0.02, 0.014,
+      centerPos.x, centerPos.y, centerPos.z + 0.01, materials.interiorTrim, -0.14);
+    }
+  }
+
+  // Original-cluster live animation (Hugo 2026-12-27: no added
+  // speedometer where the model already has one).
+  //  - F82: rotate the model's own speedo/tacho needle pivots.
+  //  - X7: composite the live centre speed digit onto the model's
+  //    own dashscreen texture (artwork unchanged otherwise; the
+  //    side bar gauges are baked in the texture and stay static).
+  // Other variants keep the added/rebuilt cluster drawn by
+  // dashboard.update as before.
+  if (variant === 'f82' || variant === 'x7') {
+    let drawOriginalX7Speed: ((speedKmh: number) => void) | null = null;
+    if (variant === 'x7' && typeof document !== 'undefined') {
+      const dashEntry = deformableMeshes.find((d) => /dashscreen/i.test(d.mesh.name));
+      const srcMat = dashEntry?.mesh.material as THREE.MeshStandardMaterial | undefined;
+      const srcImage = srcMat?.map?.image as CanvasImageSource | undefined;
+      if (dashEntry && srcMat && srcImage) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1024;
+        canvas.height = 1024;
+        const ctx = canvas.getContext('2d');
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = Math.min(4, maxAniso);
+        tex.flipY = false; // match the GLTF texture orientation
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.generateMipmaps = false;
+        srcMat.map = tex;
+        srcMat.emissive = new THREE.Color('#ffffff');
+        srcMat.emissiveMap = tex;
+        srcMat.emissiveIntensity = 0.95;
+        srcMat.roughness = 0.25;
+        srcMat.metalness = 0;
+        srcMat.needsUpdate = true;
+        ownedMaterials.push(srcMat);
+        ownedTextures.push(tex);
+        let lastShown = -1;
+        drawOriginalX7Speed = (speedKmh: number) => {
+          const shown = Math.max(0, Math.min(399, Math.round(speedKmh)));
+          if (!ctx || shown === lastShown) return;
+          lastShown = shown;
+          ctx.drawImage(srcImage, 0, 0, 1024, 1024);
+          // Erase the baked centre "0" (measured digit bbox in the
+          // 1024px model texture: x 506-539, y 495-565) and draw the
+          // live value in its place, drawn normally: verified in
+          // cockpit captures that it reads correctly on screen.
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(448, 488, 150, 84);
+          ctx.font = '300 68px Inter, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(String(shown), 523, 532);
+          tex.needsUpdate = true;
+        };
+        drawOriginalX7Speed(0);
+      }
+    }
+    const baseDashboardUpdate = dashboard.update;
+    // Dial-face plane measured from the model interior geometry
+    // (z ~= 0.01x + 0.223y + 0.207 at the cluster): rotate the
+    // needles around its driver-facing normal so the tip stays in
+    // front of the raked dial face through the whole sweep.
+    const needleAxis = new THREE.Vector3(0.01, 0.223, -1).normalize();
+    dashboard.update = (speedKmh, rpm, gear, nowMs, force) => {
+      baseDashboardUpdate(speedKmh, rpm, gear, nowMs, force);
+      if (originalNeedles.speedo) {
+        originalNeedles.speedo.quaternion.setFromAxisAngle(
+          needleAxis,
+          originalNeedleAngleRad(speedKmh / 280)
+        );
+      }
+      if (originalNeedles.tacho) {
+        originalNeedles.tacho.quaternion.setFromAxisAngle(
+          needleAxis,
+          originalNeedleAngleRad(rpm / 8000)
+        );
+      }
+      drawOriginalX7Speed?.(speedKmh);
+    };
+    // Park the original needles / digit at rest immediately.
+    dashboard.update(0, 820, 'N', 0, true);
+  }
+
   // Procedural windshield wipers (no wiper meshes in any GLTF model):
-  // two opposed pivots at the cowl under cabinGroup (like the steering
-  // pivot, so the rigid anchor carries pose/crash), sweep plane tilted
-  // to the measured glass rake, arm+blade merged into 1 geometry each
+  // TANDEM layout like the real cars (Hugo 2026-12-26: the old opposed
+  // pair parked crossed in the middle and opened like scissors). Both
+  // blades park pointing at the passenger side (-X) stacked along the
+  // cowl and sweep together toward the driver A-pillar (+X); driver
+  // blade longer and reaching further, passenger shorter (real sizes:
+  // G82 600/475 mm, F82 600/450, X7 650/500). Pivots under cabinGroup
+  // (rigid anchor carries pose/crash), sweep plane tilted to the
+  // measured glass rake, arm+blade merged into 1 geometry each
   // (2 draw calls/car), NOT in deformableMeshes (no GPU skinning).
   const wipers: WiperRig = (() => {
     const hasGlass = !windshieldBox.isEmpty();
@@ -2331,13 +3063,37 @@ export async function loadAdaptedGltfBMW(
     // Fallback glass ~1.35x0.65 m raked ~28 deg if a model hides it.
     const minX = bounds?.minX ?? -0.67;
     const maxX = bounds?.maxX ?? 0.67;
-    const cowlY = (bounds?.minY ?? 0.92) + 0.02;
+    const halfW = Math.max(0.45, (maxX - minX) / 2);
+    const cowlY = (bounds?.minY ?? 0.92) + 0.01;
     const topY = bounds?.maxY ?? 1.42;
-    const cowlZ = (bounds?.maxZ ?? 0.78) - 0.03;
+    const cowlZ = (bounds?.maxZ ?? 0.78) - 0.02;
     const rakeDz = Math.max(0.05, (bounds?.maxZ ?? 0.78) - (bounds?.minZ ?? 0.42));
     const rakeDy = Math.max(0.1, topY - (bounds?.minY ?? 0.92));
     const rake = Math.atan2(rakeDz, rakeDy);
-    const pivotX = Math.min(0.35, (maxX - minX) * 0.26);
+    const slopeLen = Math.hypot(rakeDy, rakeDz);
+    // Asymmetric tandem pivots: driver pivot left-of-centre, passenger
+    // pivot just right of centre, so both parked blades lie along the
+    // cowl pointing passenger-side without leaving the glass.
+    const pivotXs: [number, number] = [
+      Math.min(0.32, Math.max(0.2, halfW * 0.39)),
+      -Math.min(0.22, Math.max(0.13, halfW * 0.24)),
+    ];
+    const bladeLens: [number, number] =
+      variant === 'x7'
+        ? [0.65, 0.5]
+        : variant === 'f82' || variant === 'lux'
+          ? [0.6, 0.475]
+          : variant === 'muscle'
+            ? [0.56, 0.56]
+            : variant === 'hyper'
+              ? [0.65, 0.55]
+              : [0.6, 0.475];
+    // Tip radius = arm reach to blade centre + half the blade; capped
+    // by the measured glass slope so the tip stays on the glass.
+    const tipRadii: [number, number] = [
+      Math.min(bladeLens[0] + 0.06, slopeLen * 0.97),
+      Math.min(bladeLens[1] + 0.03, slopeLen * 0.82),
+    ];
     const wiperMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#14161a'),
       roughness: 0.62,
@@ -2347,35 +3103,52 @@ export async function loadAdaptedGltfBMW(
     ownedMaterials.push(wiperMat);
     const pivots: THREE.Group[] = [];
     const sweeps: THREE.Group[] = [];
-    // Blade 0.60 m along the arm axis, inner end near the pivot so the
-    // parked blade lies along the cowl without overhanging the glass.
-    const bladeLen = variant === 'x7' ? 0.65 : 0.6;
-    for (const side of [1, -1] as const) {
+    const bladeMeshes: THREE.Mesh[] = [];
+    for (let i = 0; i < 2; i++) {
       const tilt = new THREE.Group();
-      tilt.name = side > 0 ? 'GLTF_Wiper_Pivot_L' : 'GLTF_Wiper_Pivot_R';
-      // Offset off the glass along its normal; passenger blade rides
-      // 2 cm proud so the opposed blades pass without clipping.
-      const proud = side > 0 ? 0.028 : 0.048;
+      tilt.name = i === 0 ? 'GLTF_Wiper_Pivot_L' : 'GLTF_Wiper_Pivot_R';
+      // Blade rides ~8 mm off the glass (inner face), arm proud of it;
+      // the stacked park angles keep the overlapping parked blades
+      // apart in the glass plane, so no extra offset is needed.
+      // Pivot sits 35 mm DOWN-slope of the glass bottom edge, on the
+      // cowl like the real shaft (Hugo 2026-12-27: parked blades must
+      // lie at the very bottom of the glass, not float up it).
+      const proud = 0.006;
+      const pivotDrop = 0.035;
       tilt.position.set(
-        side * pivotX,
-        cowlY - 0.65 + Math.sin(rake) * proud,
-        cowlZ + Math.cos(rake) * proud
+        pivotXs[i],
+        cowlY - 0.65 - Math.cos(rake) * pivotDrop + Math.sin(rake) * proud,
+        cowlZ + Math.sin(rake) * pivotDrop + Math.cos(rake) * proud
       );
       tilt.rotation.x = -rake;
       const sweep = new THREE.Group();
       tilt.add(sweep);
-      const armGeo = new THREE.BoxGeometry(0.016, 0.38, 0.007);
-      armGeo.translate(0, 0.2, 0.004);
-      const bridgeGeo = new THREE.BoxGeometry(0.026, 0.3, 0.01);
-      bridgeGeo.translate(0, 0.36, 0.01);
-      const bladeGeo = new THREE.BoxGeometry(0.02, bladeLen, 0.013);
-      bladeGeo.translate(0, 0.05 + bladeLen / 2, 0.016);
-      const hubGeo = new THREE.CylinderGeometry(0.026, 0.03, 0.03, 12);
+      const bladeLen = bladeLens[i];
+      const tipR = tipRadii[i];
+      const bladeInnerR = Math.max(0.02, tipR - bladeLen);
+      const bladeCenterR = bladeInnerR + bladeLen / 2;
+      // Flat blade hugging the glass + aero spoiler strip on top.
+      const bladeGeo = new THREE.BoxGeometry(0.012, bladeLen, 0.009);
+      bladeGeo.translate(0, bladeCenterR, 0.008);
+      const spoilerGeo = new THREE.BoxGeometry(0.016, bladeLen * 0.92, 0.005);
+      spoilerGeo.translate(0, bladeCenterR, 0.017);
+      // Arm: stout base from the hub, slimmer reach to the blade
+      // centre clip, riding proud of the blade like a real arm.
+      const armEndR = bladeInnerR + bladeLen * 0.46;
+      const armBaseGeo = new THREE.BoxGeometry(0.015, 0.2, 0.008);
+      armBaseGeo.translate(0, 0.08, 0.024);
+      const armGeo = new THREE.BoxGeometry(0.01, Math.max(0.05, armEndR - 0.14), 0.006);
+      armGeo.translate(0, (0.14 + armEndR) / 2, 0.026);
+      const clipGeo = new THREE.BoxGeometry(0.024, 0.045, 0.016);
+      clipGeo.translate(0, armEndR, 0.018);
+      const hubGeo = new THREE.CylinderGeometry(0.02, 0.024, 0.028, 12);
       hubGeo.rotateX(Math.PI / 2);
-      const geo = mergeGeometries([armGeo, bridgeGeo, bladeGeo, hubGeo]) ?? bladeGeo;
+      hubGeo.translate(0, 0, 0.012);
+      const geo =
+        mergeGeometries([bladeGeo, spoilerGeo, armBaseGeo, armGeo, clipGeo, hubGeo]) ?? bladeGeo;
       ownedGeometries.push(geo);
       const mesh = new THREE.Mesh(geo, wiperMat);
-      mesh.name = side > 0 ? 'GLTF_Wiper_L' : 'GLTF_Wiper_R';
+      mesh.name = i === 0 ? 'GLTF_Wiper_L' : 'GLTF_Wiper_R';
       mesh.castShadow = false;
       mesh.receiveShadow = false;
       mesh.frustumCulled = false;
@@ -2383,18 +3156,33 @@ export async function loadAdaptedGltfBMW(
       cabinGroup.add(tilt);
       pivots.push(tilt);
       sweeps.push(sweep);
+      bladeMeshes.push(mesh);
     }
-    const parkRad = THREE.MathUtils.degToRad(82);
-    const topRad = THREE.MathUtils.degToRad(-12);
+    // Blade lip flip: the rubber edge trails behind the direction of
+    // travel and snaps over to the other lean just after each
+    // reversal. Modelled as a small roll of the whole arm+blade
+    // assembly around the blade's long axis, eased toward the lean
+    // for the current stroke direction (rate tied to blade speed, so
+    // the flip happens as the blade accelerates away from the dead
+    // centre, not while it dwells there).
+    let prevAngle01 = 0;
+    let bladeRoll = 0;
     const setAngle = (angle01: number) => {
-      const a = Math.max(0, Math.min(1, angle01));
-      // Driver (+X) parks pointing across the cowl (-X) and sweeps up
-      // over the driver side; passenger mirrors it (opposed tandem).
-      sweeps[0].rotation.z = parkRad + (topRad - parkRad) * a;
-      sweeps[1].rotation.z = -(parkRad + (topRad - parkRad) * a);
+      // Tandem: same rotation direction for both blades, constant
+      // per-blade offset from WIPER_BLADES (shared with the shader).
+      const delta = angle01 - prevAngle01;
+      prevAngle01 = angle01;
+      if (Math.abs(delta) > 0.0004) {
+        const target = delta > 0 ? 0.1 : -0.1;
+        bladeRoll += (target - bladeRoll) * Math.min(1, Math.abs(delta) * 7 + 0.12);
+      }
+      for (let i = 0; i < 2; i++) {
+        sweeps[i].rotation.z = THREE.MathUtils.degToRad(wiperBladeDeg(i, angle01));
+        bladeMeshes[i].rotation.y = bladeRoll;
+      }
     };
     setAngle(0);
-    return { pivots, sweeps, setAngle, pivotX, bounds };
+    return { pivots, sweeps, setAngle, pivotXs, tipRadii, bounds };
   })();
 
   // Attach accurately aligned SRS Airbags & 4-corner Hazard Lights inside the rigid cabin/headlight anchors
@@ -2409,7 +3197,7 @@ export async function loadAdaptedGltfBMW(
     ownedTextures
   );
 
-  const rearY = !rearLightBox.isEmpty() ? (rearLightBox.min.y + rearLightBox.max.y) * 0.5 : variant === 'x7' ? 1.12 : 0.85;
+  const rearY = !rearLightBox.isEmpty() ? (rearLightBox.min.y + rearLightBox.max.y) * 0.5 : variant === 'x7' ? 1.12 : variant === 'hyper' ? 0.72 : 0.85;
   const rearZ = !rearLightBox.isEmpty() ? rearLightBox.min.z + 0.04 : normBodyBox.min.z + 0.14;
   const rearX = !rearLightBox.isEmpty() ? Math.max(0.55, Math.min(0.84, rearLightBox.max.x - 0.14)) : 0.63;
   const hazardLights = buildHazardLightRig(
@@ -2458,9 +3246,9 @@ export async function loadAdaptedGltfBMW(
   const bodyHeight = Math.max(1.1, normBodyBox.max.y);
   const bodyLength = Math.max(3.5, normBodyBox.max.z - normBodyBox.min.z);
   const steer = measuredSteerPos ?? new THREE.Vector3(0.34, 0.72, 0.14);
-  const eyeY = Math.min(steer.y + 0.34, bodyHeight - 0.16);
+  const eyeY = Math.min(steer.y + 0.27, bodyHeight - 0.20);
   const cameraAnchors: CarCameraAnchors = {
-    eye: { x: steer.x, y: eyeY, z: steer.z - 0.48 },
+    eye: { x: steer.x, y: eyeY, z: steer.z - 0.58 },
     hood: {
       x: 0,
       y: !hoodBox.isEmpty() ? hoodBox.max.y + 0.14 : bodyHeight - 0.05,
@@ -2471,6 +3259,51 @@ export async function loadAdaptedGltfBMW(
     bodyHeight,
     bodyLength,
   };
+
+  // Active spoiler rig on its own rigid anchor: follows the rear cage
+  // deformation (getCornerAnchorPose 'spoiler'), is captured/applied by
+  // replay as anchor slot 5, and resets with the other anchors.
+  let spoiler: ActiveSpoilerRig | null = null;
+  if (variant === 'hyper' && spoilerWingMeshes.length > 0) {
+    const wingBox = new THREE.Box3();
+    for (const m of spoilerWingMeshes) {
+      m.geometry.computeBoundingBox();
+      if (m.geometry.boundingBox) wingBox.union(m.geometry.boundingBox);
+    }
+    const wingCenter = wingBox.getCenter(new THREE.Vector3());
+    for (const m of spoilerWingMeshes) {
+      m.geometry.translate(-wingCenter.x, -wingCenter.y, -wingCenter.z);
+      m.geometry.computeBoundingSphere();
+    }
+    const spoilerGroup = new THREE.Group();
+    spoilerGroup.name = 'GLTF_Anchor_spoiler';
+    spoilerGroup.position.set(
+      SPOILER_ANCHOR_REST.x,
+      SPOILER_ANCHOR_REST.y,
+      SPOILER_ANCHOR_REST.z
+    );
+    root.add(spoilerGroup);
+    rigidAnchors.push({
+      zone: 'spoiler',
+      group: spoilerGroup,
+      restPos: new THREE.Vector3(
+        SPOILER_ANCHOR_REST.x,
+        SPOILER_ANCHOR_REST.y,
+        SPOILER_ANCHOR_REST.z
+      ),
+      breakable: false,
+      detached: false,
+      vel: new THREE.Vector3(),
+      angVel: new THREE.Vector3(),
+    });
+    spoiler = buildActiveSpoilerRig(
+      spoilerGroup,
+      spoilerWingMeshes,
+      wingCenter,
+      ownedGeometries,
+      ownedMaterials
+    );
+  }
 
   root.updateMatrixWorld(true);
 
@@ -2486,6 +3319,11 @@ export async function loadAdaptedGltfBMW(
     rightDoorPivots: rightRearDoorPivot ? [rightDoorPivot, rightRearDoorPivot] : [rightDoorPivot],
     steeringWheel,
     wipers,
+    spoiler,
+    detailStats: muscleDetailStats,
+    hoodHinge: hoodBox.isEmpty()
+      ? null
+      : { y: hoodBox.max.y - 0.03, z: hoodBox.min.z + 0.04 },
     airbags,
     hazardLights,
     dashboard,

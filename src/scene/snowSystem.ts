@@ -13,10 +13,39 @@ import { StudioId } from './carConfig';
  * berm/rut cross-section (1 merged draw call, shader birth fade).
  */
 
-/** Packed-snow grip scale vs dry (mu ~0.38 of dry peak: long braking). */
-export const SNOW_GRIP_SCALE = 0.38;
-/** Extra rolling resistance coefficient ploughing through snow. */
-export const SNOW_ROLLING_RESISTANCE = 0.035;
+/**
+ * Packed-snow grip scale vs dry. Hugo 2026-12-27: launch on snow was
+ * far too slow (0-50 km/h in 12.4 s) — root cause was a double surface
+ * scaling in the rolling-traction branch (see vehicleFundamentals),
+ * not this constant. With that fixed, 0.35 + ploughing resistance
+ * below measures 0-50 in ~4.4 s, 50-0 braking ~22 m (dry 1.48 s /
+ * 9.5 m), lateral deviation ~38% of dry: launches credibly, still
+ * slippery to steer and brake.
+ */
+export const SNOW_GRIP_SCALE = 0.35;
+/** Extra rolling resistance coefficient ploughing through deep snow. */
+export const SNOW_ROLLING_RESISTANCE = 0.055;
+
+/**
+ * Accumulation timing (Hugo 2026-12-27: snow must settle MORE SLOWLY
+ * on ground and bodywork, and be able to build HIGHER). Amount 0..1
+ * is both cover and depth: the ground shader mask completes near
+ * amount 1 while drift shading / track relief / body thickness key
+ * off the deep phase (amount >~0.45), so a 52 s rise reads as light
+ * dusting -> blanket -> deep snow. Melt is slower than the rise so
+ * deep snow lingers. Previous: ground 22/28 s, car 14/20 s.
+ */
+export const SNOW_GROUND_RISE_SEC = 52;
+export const SNOW_GROUND_MELT_SEC = 75;
+export const SNOW_CAR_RISE_SEC = 35;
+export const SNOW_CAR_MELT_SEC = 50;
+
+/** Deep-snow phase 0..1 from ground amount (drift/track/body depth). */
+export function snowDepth01(groundAmount: number): number {
+  const a = Math.max(0, Math.min(1, groundAmount));
+  const t = Math.min(1, Math.max(0, (a - 0.45) / 0.55));
+  return t * t * (3 - 2 * t);
+}
 
 export function snowGripForAmount(groundAmount: number): number {
   const a = Math.max(0, Math.min(1, groundAmount));
@@ -323,8 +352,10 @@ export class SnowSpraySystem {
     const speed = Math.abs(speedMs);
     const emitting = groundAmount > 0.25 && speed > 3.5;
     if (emitting && dt > 0) {
-      // ~26 particles/s per (m/s) across both wheels, capped.
-      this.spawnAcc += Math.min(340, speed * 15) * groundAmount * dt;
+      // ~26 particles/s per (m/s) across both wheels, capped; deep
+      // snow throws a denser rooster tail than a dusting.
+      this.spawnAcc +=
+        Math.min(340, speed * 15) * groundAmount * (0.7 + 0.6 * snowDepth01(groundAmount)) * dt;
       const dirSign = speedMs >= 0 ? 1 : -1;
       const totalWeight = emitters.reduce((sum, e) => sum + (e.rateScale ?? 1), 0);
       while (this.spawnAcc >= 1) {
@@ -407,8 +438,20 @@ export const SNOW_TRACK_PROFILE: ReadonlyArray<readonly [number, number]> = [
   [1.15, 0.03],
   [1.45, 0.002],
 ];
-export const SNOW_TRACK_REFILL_SEC = 14;
 export const SNOW_TRACK_SEGMENT_M = 0.35;
+/**
+ * Track refill (fade-out) time grows with snow depth: a shallow
+ * dusting refills in ~12 s, deep snow keeps sunken ruts ~50 s
+ * (Hugo 2026-12-27: when the snow is high you must see it pushed
+ * down where a car passed). Was a flat 14 s.
+ */
+export function snowTrackRefillSec(groundAmount: number): number {
+  return 12 + 38 * snowDepth01(groundAmount);
+}
+/** Extra berm-crest height (m) added in the vertex shader at depth. */
+export function snowTrackBermExtraM(groundAmount: number): number {
+  return 0.075 * snowDepth01(groundAmount);
+}
 
 /** Profile height at a lateral offset (tyre half-widths), interpolated. */
 export function snowTrackProfileHeight(latHalfWidths: number): number {
@@ -427,7 +470,7 @@ export function snowTrackProfileHeight(latHalfWidths: number): number {
 /** Shader fade mirrored for tests: 1 fresh -> 0 after refill, x cover. */
 export function snowTrackFade(ageSec: number, groundAmount: number): number {
   const g = Math.max(0, Math.min(1, groundAmount));
-  return Math.max(0, 1 - ageSec / SNOW_TRACK_REFILL_SEC) * g;
+  return Math.max(0, 1 - ageSec / snowTrackRefillSec(g)) * g;
 }
 
 export interface SnowTrackWheel {
@@ -444,8 +487,9 @@ export interface SnowTrackWheel {
 
 export class SnowTrackRibbons {
   public readonly group = new THREE.Group();
-  private readonly wheels = 4;
-  private readonly segments = 240;
+  private readonly wheels: number;
+  private readonly segments: number;
+  private readonly segmentM: number;
   private readonly vertsPerSegment = SNOW_TRACK_PROFILE.length;
   private readonly geometry: THREE.BufferGeometry;
   private readonly material: THREE.ShaderMaterial;
@@ -453,9 +497,9 @@ export class SnowTrackRibbons {
   private readonly births: Float32Array;
   private readonly dists: Float32Array;
   private readonly rights: Float32Array;
-  private readonly heads = [0, 0, 0, 0];
-  private readonly lastPos = Array.from({ length: 4 }, () => ({ x: Number.NaN, z: Number.NaN }));
-  private readonly travel = [0, 0, 0, 0];
+  private readonly heads: number[];
+  private readonly lastPos: Array<{ x: number; z: number }>;
+  private readonly travel: number[];
   private timeSec = 0;
   private lastLaySec = -1e9;
   private readonly posAttr: THREE.BufferAttribute;
@@ -463,7 +507,21 @@ export class SnowTrackRibbons {
   private readonly distAttr: THREE.BufferAttribute;
   private readonly rightAttr: THREE.BufferAttribute;
 
-  constructor() {
+  /**
+   * Player instance: 4 wheels x 240 segments x 0.35 m (84 m of rut).
+   * Traffic instance: more wheels, coarser segments (cheaper, longer
+   * trails behind AI cars) — still one merged draw call each.
+   */
+  constructor(opts: { wheels?: number; segments?: number; segmentM?: number } = {}) {
+    this.wheels = opts.wheels ?? 4;
+    this.segments = opts.segments ?? 240;
+    this.segmentM = opts.segmentM ?? SNOW_TRACK_SEGMENT_M;
+    this.heads = new Array(this.wheels).fill(0);
+    this.lastPos = Array.from({ length: this.wheels }, () => ({
+      x: Number.NaN,
+      z: Number.NaN,
+    }));
+    this.travel = new Array(this.wheels).fill(0);
     const vertCount = this.wheels * this.segments * this.vertsPerSegment;
     this.positions = new Float32Array(vertCount * 3);
     this.births = new Float32Array(vertCount).fill(-1e9);
@@ -513,6 +571,11 @@ export class SnowTrackRibbons {
       uniforms: {
         uTime: { value: 0 },
         uGroundAmount: { value: 0 },
+        // Depth phase 0..1 (snowDepth01): berm height, rut contrast
+        // and refill time all scale with how high the snow has built.
+        uDepth: { value: 0 },
+        uRefillSec: { value: snowTrackRefillSec(0) },
+        uBermExtraM: { value: 0 },
         // Fixed sun azimuth (matches the daylight key light bearing);
         // only used for fake berm-wall shading.
         uSunDir: { value: new THREE.Vector2(0.55, 0.83) },
@@ -524,6 +587,9 @@ export class SnowTrackRibbons {
         attribute float aLat;
         attribute float aProfile;
         uniform float uTime;
+        uniform float uRefillSec;
+        uniform float uDepth;
+        uniform float uBermExtraM;
         uniform vec2 uSunDir;
         varying float vFade;
         varying float vDist;
@@ -532,17 +598,25 @@ export class SnowTrackRibbons {
         varying float vSun;
         void main() {
           float age = uTime - aBirth;
-          vFade = clamp(1.0 - age / ${SNOW_TRACK_REFILL_SEC.toFixed(1)}, 0.0, 1.0);
+          vFade = clamp(1.0 - age / uRefillSec, 0.0, 1.0);
           vDist = aDist;
           vLat = aLat;
           vProfile = aProfile;
           // Berm wall facing the sun brightens, opposite wall shades.
           vSun = dot(aRight, uSunDir) * sign(aLat);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          vec3 pos = position;
+          // Deep snow: berms pile higher (aProfile = 1 at the crest,
+          // ~0.13 on the rut floor, so relief grows from 2.6 cm to
+          // ~9 cm) and the whole rut widens as snow is pushed aside.
+          // The floor stays put: the car reads sunk INTO the layer.
+          pos.y += aProfile * uBermExtraM;
+          pos.xz += aRight * aLat * 0.14 * (0.38 * uDepth);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
         }
       `,
       fragmentShader: /* glsl */ `
         uniform float uGroundAmount;
+        uniform float uDepth;
         varying float vFade;
         varying float vDist;
         varying float vLat;
@@ -550,21 +624,23 @@ export class SnowTrackRibbons {
         varying float vSun;
         void main() {
           float edge = 1.0 - smoothstep(1.12, 1.45, abs(vLat));
-          float a = vFade * uGroundAmount * edge * 0.94;
+          float a = vFade * uGroundAmount * edge * 0.96;
           if (a < 0.01) discard;
           float rut = smoothstep(0.98, 0.55, abs(vLat)) * (1.0 - vProfile * 0.65);
-          vec3 berm = vec3(0.93, 0.95, 0.98);
-          vec3 compacted = vec3(0.42, 0.48, 0.55);
-          vec3 col = mix(berm, compacted, rut);
+          vec3 berm = mix(vec3(0.90, 0.93, 0.97), vec3(0.97, 0.98, 1.0), uDepth);
+          // Compacted floor darkens/blues with depth: shadowed snow
+          // pressed down by the tyre vs the bright untouched layer.
+          vec3 compacted = mix(vec3(0.45, 0.51, 0.58), vec3(0.27, 0.34, 0.44), uDepth);
+          vec3 col = mix(berm, compacted, rut * (0.82 + 0.18 * uDepth));
           // Chevron tread stripes pressed into the rut floor.
           float chev = fract(vDist * 2.3 + abs(vLat) * 0.85);
           float stripe = smoothstep(0.0, 0.16, chev) * smoothstep(0.52, 0.34, chev);
-          col *= 1.0 - stripe * rut * 0.22;
+          col *= 1.0 - stripe * rut * (0.22 + 0.16 * uDepth);
           // Twin circumferential grooves.
           float groove = smoothstep(0.10, 0.0, abs(abs(vLat) - 0.38));
           col *= 1.0 - groove * rut * 0.15;
           // Fake sun shading on the berm walls sells the relief.
-          col *= 1.0 + vSun * vProfile * 0.13;
+          col *= 1.0 + vSun * vProfile * (0.13 + 0.17 * uDepth);
           gl_FragColor = vec4(col, a);
         }
       `,
@@ -647,7 +723,12 @@ export class SnowTrackRibbons {
     this.timeSec += Math.max(0, dt);
     this.material.uniforms.uTime.value = this.timeSec;
     this.material.uniforms.uGroundAmount.value = Math.min(1, groundAmount);
-    const active = groundAmount > 0.3;
+    this.material.uniforms.uDepth.value = snowDepth01(groundAmount);
+    this.material.uniforms.uRefillSec.value = snowTrackRefillSec(groundAmount);
+    this.material.uniforms.uBermExtraM.value = snowTrackBermExtraM(groundAmount);
+    // Tracks start in a light dusting (shallow, pale) and deepen with
+    // the layer instead of popping in at 30% cover.
+    const active = groundAmount > 0.18;
     if (active) {
       for (let w = 0; w < Math.min(this.wheels, wheels.length); w++) {
         const p = wheels[w];
@@ -665,7 +746,7 @@ export class SnowTrackRibbons {
         const dx = p.x - last.x;
         const dz = p.z - last.z;
         const moved = Math.hypot(dx, dz);
-        if (moved < SNOW_TRACK_SEGMENT_M) continue;
+        if (moved < this.segmentM) continue;
         if (moved > 6) {
           // Teleport/respawn: restart the strip here, no streak.
           last.x = p.x;
@@ -675,21 +756,22 @@ export class SnowTrackRibbons {
         }
         const dirX = dx / moved;
         const dirZ = dz / moved;
-        const steps = Math.min(10, Math.floor(moved / SNOW_TRACK_SEGMENT_M));
+        const steps = Math.min(10, Math.floor(moved / this.segmentM));
         for (let sIdx = 1; sIdx <= steps; sIdx++) {
-          const t = (sIdx * SNOW_TRACK_SEGMENT_M) / moved;
-          this.travel[w] += SNOW_TRACK_SEGMENT_M;
+          const t = (sIdx * this.segmentM) / moved;
+          this.travel[w] += this.segmentM;
           this.laySegment(
             w, last.x + dx * t, last.z + dz * t, dirX, dirZ, p.width, groundYAt
           );
         }
-        last.x += dx * ((steps * SNOW_TRACK_SEGMENT_M) / moved);
-        last.z += dz * ((steps * SNOW_TRACK_SEGMENT_M) / moved);
+        last.x += dx * ((steps * this.segmentM) / moved);
+        last.z += dz * ((steps * this.segmentM) / moved);
       }
     } else {
       for (const last of this.lastPos) last.x = Number.NaN;
     }
-    this.group.visible = this.timeSec - this.lastLaySec < SNOW_TRACK_REFILL_SEC + 0.5;
+    this.group.visible =
+      this.timeSec - this.lastLaySec < snowTrackRefillSec(groundAmount) + 0.5;
   }
 
   public clear(): void {

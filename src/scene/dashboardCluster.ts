@@ -13,7 +13,7 @@ export interface LiveDashboardCluster {
   dispose: () => void;
 }
 
-export type DashboardVariant = 'g82' | 'f82' | 'x7';
+export type DashboardVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper';
 
 /**
  * Oval-dial correction (Hugo, 2026-12-26): the canvas is bbox-mapped
@@ -48,6 +48,11 @@ export const DIAL_CORRECTION: Record<DashboardVariant, number> = {
   g82: dialOvalCorrection(0.774, 0.075, 0.143, 1280, 320),
   f82: dialOvalCorrection(0.258, 0.098, 0, 640, 320),
   x7: dialOvalCorrection(0.645, 0.067, 0.135, 1280, 320),
+  // Luxury Sedan: model gauges_screen 0.19x0.09 m behind the wheel.
+  lux: dialOvalCorrection(0.19, 0.09, 0.02, 640, 320),
+  // Muscle Demon / Hyper GT: rebuilt cluster planes 0.26x0.10 m.
+  muscle: dialOvalCorrection(0.26, 0.1, 0, 640, 320),
+  hyper: dialOvalCorrection(0.26, 0.1, 0, 640, 320),
 };
 
 /**
@@ -60,6 +65,9 @@ export const CENTER_SCREEN_CORRECTION: Record<DashboardVariant, number> = {
   g82: DIAL_CORRECTION.g82,
   f82: DIAL_CORRECTION.f82,
   x7: dialOvalCorrection(0.34, 0.13, 0, 640, 320),
+  lux: DIAL_CORRECTION.lux,
+  muscle: DIAL_CORRECTION.muscle,
+  hyper: DIAL_CORRECTION.hyper,
 };
 
 export interface AirbagTextileTextures {
@@ -68,20 +76,45 @@ export interface AirbagTextileTextures {
 }
 
 /**
- * Interior instruments, Hugo 2026-12-25: the car's ORIGINAL-style needle
- * speedometer behind the steering wheel (speed + RPM dials, needles
- * animated from live values) and ONE screen in the middle of the dash.
- * No wide digital cluster covering the original instruments.
- *
- * Model audit: G82 ships one needle_speedo mesh + dash_tach/gearUI
- * fragments but no dial faces; F82 ships 4 needle meshes sharing the
- * etk_gauges material, again no separate dial faces or pivots (geometry
- * is baked, so needles cannot rotate in place); X7 ships no needles at
- * all, only navscreen/dashscreen. So the dials are faithfully rebuilt
- * at the original instrument location on each car, needles drawn live.
+ * Interior instruments. Hugo 2026-12-27: "n'ajoute pas de speedmeter
+ * pour les voitures qui en ont un dans leur modele 3D". Visual audit
+ * (cockpit captures with every added cluster removed, 2026-12-27):
+ *  - F82: complete original dial faces in the interior geometry plus
+ *    4 separate needle nodes (etk_gauges) whose group origins are the
+ *    dial pivots -> NO added cluster; the original speedo/tacho
+ *    needles are rotated live (see loadGltfCar).
+ *  - X7: original dashscreen carries a real instrument texture
+ *    (digital speedo/tacho, centre "0 km/h") -> NO added cluster over
+ *    it; the centre digit is composited live onto the model's own
+ *    texture (see loadGltfCar). The single added centre screen stays
+ *    on the dash centre, clear of the original cluster.
+ *  - G82: dash_screen is a plain black surface (no instrument
+ *    texture), speedUI a blank grey quad, needle/tach fragments with
+ *    no dial faces -> nothing exploitable, so the live cluster is
+ *    drawn on the model's own dash_screen surface.
+ *  - Luxury Sedan: blank binnacle (no gauges_screen node at all),
+ *    centre w206_screen plain black -> added needle plane, centre
+ *    drawn on the model screen.
+ *  - Muscle Demon / Hyper GT: no instruments (blank dash / carbon
+ *    cluster surround only) -> added needle plane + centre screen.
  * Canvas textures are dirty-throttled to <= 12 Hz (zero FPS impact).
  */
-export function createLiveDashboardCluster(maxAniso = 4, variant: 'g82' | 'f82' | 'x7' = 'g82'): LiveDashboardCluster {
+
+/**
+ * Rotation (rad) for an original F82 needle, applied around the
+ * dial normal pointing at the driver (the dial plane is raked, so
+ * rotating around plain Z buries the needle tip behind the dial
+ * face at some angles - verified in cockpit captures). The model
+ * needles rest pointing straight up; the dial faces put 0 at
+ * lower-left and full scale at lower-right, a 270-degree sweep, so
+ * frac 0 -> +135deg around the driver-facing normal (lower-left on
+ * screen), 0.5 -> up, 1 -> -135deg (lower-right).
+ */
+export function originalNeedleAngleRad(frac: number): number {
+  const f = Math.max(0, Math.min(1, frac));
+  return ((135 - f * 270) * Math.PI) / 180;
+}
+export function createLiveDashboardCluster(maxAniso = 4, variant: DashboardVariant = 'g82'): LiveDashboardCluster {
   const fallback = () =>
     new THREE.MeshStandardMaterial({
       color: new THREE.Color('#0c121c'),
@@ -325,23 +358,21 @@ export function createLiveDashboardCluster(maxAniso = 4, variant: 'g82' | 'f82' 
   const drawAll = (speedKmh: number, rpm: number, gear: string) => {
     const speed = Math.max(0, Math.min(399, Math.round(speedKmh)));
     const revs = Math.max(0, Math.min(8200, Math.round(rpm)));
-    if (analog.ctx) drawAnalog(analog.ctx, 0, 0, 640, 320, speed, revs, gear);
+    // F82/X7 keep their original model clusters (Hugo 2026-12-27):
+    // only the centre-screen canvas is live there.
+    const originalCluster = variant === 'f82' || variant === 'x7';
+    if (!originalCluster && analog.ctx) drawAnalog(analog.ctx, 0, 0, 640, 320, speed, revs, gear);
     if (center.ctx) drawCenter(center.ctx, 0, 0, 640, 320, gear);
-    if (combined.ctx) {
+    if (!originalCluster && combined.ctx) {
       const ctx = combined.ctx;
       ctx.fillStyle = '#04060a';
       ctx.fillRect(0, 0, 1280, 320);
       // Driver side: needle cluster. Centre: the one screen. Dark
       // dashboard gap between them, like separate original units.
-      if (variant === 'x7') {
-        // X7 dash brow occludes the passenger end of the curved
-        // surface: keep both units in the visible driver/centre span.
-        drawAnalog(ctx, 0, 0, 520, 320, speed, revs, gear);
-        drawCenter(ctx, 560, 6, 520, 308, gear, DIAL_CORRECTION.x7);
-      } else {
-        drawAnalog(ctx, 0, 0, 560, 320, speed, revs, gear);
-        drawCenter(ctx, 640, 6, 600, 308, gear);
-      }
+      // (Only the G82 still uses this combined surface, drawn on its
+      // own blank dash_screen; F82/X7 keep their original clusters.)
+      drawAnalog(ctx, 0, 0, 560, 320, speed, revs, gear);
+      drawCenter(ctx, 640, 6, 600, 308, gear);
     }
     analog.texture.needsUpdate = true;
     center.texture.needsUpdate = true;

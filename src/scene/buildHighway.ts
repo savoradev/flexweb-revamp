@@ -4,12 +4,18 @@ import { ProceduralTextureSet } from './textures';
 import { MdbTrolleyState } from './softBodyPhysics';
 import { StudioRig } from './buildStudio';
 import { createCityTextureAtlas } from './cityTextures';
+import {
+  createBirchCanopyGeometry,
+  createFernGeometry,
+  createOakCanopyGeometry,
+  createPineTreeGeometry,
+  createTrunkGeometry,
+} from './treeGeometry';
 import { HIGHWAY_SPEC, computeRecycledChunkZ } from './highwayLayout';
 import {
   ATMOSPHERE_TRANSITION_SEC,
   AtmosphereBlender,
 } from './atmosphereTransition';
-import { patchMaterialForRealism } from './realisticGraphics';
 
 /**
  * Endless Divided Interstate Highway Environment ("Pacific Coast Expressway")
@@ -239,6 +245,9 @@ export function buildHighwayMap(
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+           float hwMacro = hwNoise(vHwWorldPos.xz * vec2(0.05, 0.022));
+           float hwMicro = hwNoise(vHwWorldPos.xz * 2.1 + vec2(1.3, 6.4));
+           diffuseColor.rgb *= 0.90 + hwMacro * 0.15 + hwMicro * 0.05;
            float hwSnow = 0.0;
            if (uSnowAmount > 0.01) {
              float sn1 = hwNoise(vHwWorldPos.xz * vec2(0.06, 0.035));
@@ -246,7 +255,15 @@ export function buildHighwayMap(
              float sn3 = hwNoise(vHwWorldPos.xz * 1.5 + vec2(9.7, 4.2));
              float snMask = sn1 * 0.55 + sn2 * 0.30 + sn3 * 0.15;
              hwSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
+             // Deep phase drift shading (see Grid): thick layer reads
+             // through blue hollows / bright crests, dusting stays flat.
+             float snDepth = smoothstep(0.45, 1.0, uSnowAmount);
+             float snDrift = hwNoise(vHwWorldPos.xz * vec2(0.10, 0.16) + vec2(2.8, 7.4));
              vec3 snowAlbedo = mix(vec3(0.67, 0.72, 0.79), vec3(0.83, 0.86, 0.90), sn3);
+             snowAlbedo = mix(snowAlbedo,
+               mix(vec3(0.51, 0.59, 0.70), vec3(0.89, 0.91, 0.94),
+                   clamp(sn3 * 0.45 + snDrift * 0.65, 0.0, 1.0)), snDepth);
+             snowAlbedo *= 1.0 + (snDrift - 0.5) * 0.30 * snDepth;
              diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, hwSnow * 0.97);
            }`
         )
@@ -277,12 +294,12 @@ export function buildHighwayMap(
              gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.58 + 0.14 * uIsNight), uRainAmount * (1.0 - hwPuddle * 0.4));
              // DRFT wet mirror: stronger puddle sky + grazing sheen on
              // the damp asphalt between puddles (no SSR, same shader).
-             gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.32 - 0.48 * uIsNight), hwPuddle * (0.38 + 0.62 * fres));
-             gl_FragColor.rgb += skyRefl * fres * uRainAmount * (1.0 - hwPuddle) * 0.14;
+             gl_FragColor.rgb = mix(gl_FragColor.rgb, skyRefl * (1.44 - 0.50 * uIsNight), hwPuddle * (0.38 + 0.62 * fres));
+             gl_FragColor.rgb += skyRefl * fres * uRainAmount * (1.0 - hwPuddle) * 0.17;
            }`
         );
     };
-    mat.customProgramCacheKey = () => 'highway-rain-puddles-snow-v4';
+    mat.customProgramCacheKey = () => 'highway-rain-puddles-snow-v6';
   };
 
   // 3. Shared Highway Materials & Reusable Geometries
@@ -394,18 +411,107 @@ export function buildHighwayMap(
     blending: THREE.AdditiveBlending,
   });
 
-  const trunkMat = new THREE.MeshStandardMaterial({
-    map: atlas.barkMap,
-    roughness: 0.92,
-    metalness: 0.0,
-  });
   const crownMat = new THREE.MeshStandardMaterial({
-    color: '#3f623a',
+    envMapIntensity: 0.3,
+    color: '#ffffff',
     roughness: 0.86,
     metalness: 0.0,
+    vertexColors: true,
   });
+  // Mixed roadside forest at Lago level (Hugo 2026-12-27: Highway
+  // trees still read low-poly). Cause: Highway had ONLY tiered pines
+  // with a flat vertex-colour material (no foliage texture), one
+  // geometry repeated 28x/chunk and Y-squashed to 0.78, so the tiers
+  // read as stacked plastic discs. Now oak + birch multi-lobe crowns
+  // with the leaf-cluster texture over the baked vertex gradient,
+  // branched trunks, unsquashed pines and fern undergrowth.
+  const leafTex = atlas.leafClusterMap.clone();
+  leafTex.wrapS = THREE.RepeatWrapping;
+  leafTex.wrapT = THREE.RepeatWrapping;
+  leafTex.repeat.set(4, 4);
+  leafTex.needsUpdate = true;
+  const oakCanopyMat = new THREE.MeshStandardMaterial({
+    envMapIntensity: 0.35,
+    // Dark desaturated multiplier: the raw leaf-cluster texture is
+    // bright cartoon green at full strength (capture check).
+    color: '#8fa183',
+    map: leafTex,
+    roughness: 0.84,
+    metalness: 0.0,
+    vertexColors: true,
+  });
+  const birchCanopyMat = new THREE.MeshStandardMaterial({
+    envMapIntensity: 0.35,
+    color: '#a9b89b',
+    map: leafTex,
+    roughness: 0.8,
+    metalness: 0.0,
+    vertexColors: true,
+  });
+  const oakTrunkMat = new THREE.MeshStandardMaterial({
+    envMapIntensity: 0.3,
+    map: atlas.barkMap,
+    color: '#6b5b4a',
+    roughness: 0.94,
+    metalness: 0.0,
+    vertexColors: true,
+  });
+  const birchTrunkMat = new THREE.MeshStandardMaterial({
+    envMapIntensity: 0.3,
+    color: '#c9cdc4',
+    roughness: 0.88,
+    metalness: 0.0,
+    vertexColors: true,
+  });
+  const fernMat = new THREE.MeshStandardMaterial({
+    envMapIntensity: 0.3,
+    color: '#7e9074',
+    map: leafTex,
+    alphaTest: 0.35,
+    side: THREE.DoubleSide,
+    roughness: 0.85,
+    metalness: 0.0,
+    vertexColors: true,
+  });
+  // Snow settles on upward-facing canopy, driven by the same ground
+  // accumulation amount as the road (~52 s build), like Lago leaves.
+  const patchCanopySnow = (mat: THREE.MeshStandardMaterial, key: string) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uSnowAmount = puddleUniforms.uSnowAmount;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\n         varying vec3 vHwLeafWN;`)
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vec3 hwLeafN = objectNormal;
+           #ifdef USE_INSTANCING
+             hwLeafN = mat3(instanceMatrix) * hwLeafN;
+           #endif
+           vHwLeafWN = normalize(mat3(modelMatrix) * hwLeafN);`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>\n         varying vec3 vHwLeafWN;\n         uniform float uSnowAmount;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           float hwLeafSnow = uSnowAmount *
+             smoothstep(0.18, 0.72, normalize(vHwLeafWN).y);
+           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.83, 0.89),
+             hwLeafSnow * 0.85);`
+        );
+    };
+    mat.customProgramCacheKey = () => key;
+  };
+  patchCanopySnow(crownMat, 'highway-pine-snow-v1');
+  patchCanopySnow(oakCanopyMat, 'highway-oak-snow-v1');
+  patchCanopySnow(birchCanopyMat, 'highway-birch-snow-v1');
+  patchCanopySnow(fernMat, 'highway-fern-snow-v1');
   const hillMat = new THREE.MeshStandardMaterial({
-    color: '#5a6d5c',
+    envMapIntensity: 0.25,
+    color: '#55665c',
     roughness: 0.96,
     metalness: 0.0,
   });
@@ -423,8 +529,13 @@ export function buildHighwayMap(
     expansionJointMat,
     lampGlowMat,
     lightPoolMat,
-    trunkMat,
     crownMat,
+    leafTex,
+    oakCanopyMat,
+    birchCanopyMat,
+    oakTrunkMat,
+    birchTrunkMat,
+    fernMat,
     hillMat
   );
 
@@ -498,11 +609,42 @@ export function buildHighwayMap(
   const gantryBeamGeo = new THREE.BoxGeometry(20.6, 0.58, 0.52);
   const gantrySignGeo = new THREE.BoxGeometry(10.8, 2.7, 0.16);
 
-  // Composite pine tree + rolling hillside backdrop geometries
-  const treeTrunkGeo = new THREE.CylinderGeometry(0.22, 0.34, 3.2, 6);
-  const treeCrownLowerGeo = new THREE.ConeGeometry(2.6, 5.4, 7);
-  const treeCrownUpperGeo = new THREE.ConeGeometry(1.9, 4.4, 7);
-  const hillGeo = new THREE.ConeGeometry(42, 24, 10);
+  // Mixed-species forest geometries (treeGeometry.ts, same set as
+  // Lago): oak/birch = branched trunk + multi-lobe crown, pine =
+  // whole tiered tree in one geometry, fern undergrowth. Software GL
+  // gets detail 0 AND reduced counts (see chunk scatter), so its
+  // tree triangle total stays below the old pine-only version.
+  const treeDetail = isSoftwareGl ? 0 : 1;
+  const pineGeo = createPineTreeGeometry(treeDetail);
+  const oakCanopyGeo = createOakCanopyGeometry(treeDetail);
+  const birchCanopyGeo = createBirchCanopyGeometry(treeDetail);
+  const oakTrunkGeo = createTrunkGeometry({
+    height: 11.5, baseRadius: 0.62, topRadius: 0.28,
+    branches: 5, branchReach: 4.6, detail: treeDetail, seed: 3,
+  });
+  const birchTrunkGeo = createTrunkGeometry({
+    height: 12.8, baseRadius: 0.28, topRadius: 0.14,
+    branches: 4, branchReach: 3.2, detail: treeDetail, seed: 7,
+  });
+  const fernGeo = createFernGeometry(1.6);
+  // Rolling hillside backdrop: displaced, smooth-shaded cone (was a
+  // faceted 10-segment cone).
+  const hillGeo = new THREE.ConeGeometry(42, 24, 28, 3);
+  {
+    const hp = hillGeo.getAttribute('position');
+    for (let i = 0; i < hp.count; i++) {
+      const hx = hp.getX(i);
+      const hy = hp.getY(i);
+      const hz = hp.getZ(i);
+      const ang = Math.atan2(hz, hx);
+      const n =
+        Math.sin(ang * 3 + hy * 0.11) * 0.1 +
+        Math.sin(ang * 7 - hy * 0.23) * 0.05;
+      hp.setX(i, hx * (1 + n));
+      hp.setZ(i, hz * (1 + n));
+    }
+    hillGeo.computeVertexNormals();
+  }
 
   disposables.push(
     roadGeo,
@@ -522,9 +664,12 @@ export function buildHighwayMap(
     gantryLegGeo,
     gantryBeamGeo,
     gantrySignGeo,
-    treeTrunkGeo,
-    treeCrownLowerGeo,
-    treeCrownUpperGeo,
+    pineGeo,
+    oakCanopyGeo,
+    birchCanopyGeo,
+    oakTrunkGeo,
+    birchTrunkGeo,
+    fernGeo,
     hillGeo
   );
 
@@ -693,49 +838,129 @@ export function buildHighwayMap(
       chunk.add(legL, legR, beam, signPanel);
     }
 
-    // Scenic Roadside Pine Groves (Instanced per chunk: 28 trees with closer shoulder band for vivid parallax)
-    const treeCount = 28;
-    const trunkInst = new THREE.InstancedMesh(treeTrunkGeo, trunkMat, treeCount);
-    const crownLInst = new THREE.InstancedMesh(treeCrownLowerGeo, crownMat, treeCount);
-    const crownUInst = new THREE.InstancedMesh(treeCrownUpperGeo, crownMat, treeCount);
+    // Mixed roadside forest (oak/birch/pine + ferns), 6 instanced
+    // draw calls per chunk. Deterministic hash scatter in three
+    // depth bands per side (near 5-14 m past the guardrail for
+    // parallax, mid 14-28 m, far 28-52 m for forest depth) so the
+    // corridor reads as woodland, not a single row of cones.
+    // Counts: GPU 12 oak + 8 birch + 18 pine + 28 fern per chunk
+    // (10.2k tris/chunk, 71.6k over 7 chunks vs 35.5k pine-only,
+    // still small next to one car); software GL 8+4+12+14 at
+    // detail 0 (4.2k tris/chunk vs old 3.7k pine-only).
+    const hash01 = (n: number) => {
+      const h = Math.sin(n * 12.9898) * 43758.5453;
+      return h - Math.floor(h);
+    };
     const tint = new THREE.Color();
-    for (let t = 0; t < treeCount; t++) {
-      const rightSide = t % 2 === 0;
-      const hHash = Math.sin((c * 31 + t * 17) * 12.9898) * 43758.5453;
-      const frac = hHash - Math.floor(hHash);
-      const nearBand = t % 4 < 2;
-      const lateralOffset = nearBand ? 4.2 + frac * 11.5 : 15.0 + frac * 26.0;
+    const placeTree = (
+      trunkInst: THREE.InstancedMesh | null,
+      canopyInst: THREE.InstancedMesh,
+      idx: number,
+      count: number,
+      seedBase: number,
+      canopyY: number,
+      scMin: number,
+      scSpan: number
+    ) => {
+      const f1 = hash01(seedBase + 1);
+      const f2 = hash01(seedBase + 2);
+      const f3 = hash01(seedBase + 3);
+      const rightSide = idx % 2 === 0;
+      const band = idx % 4;
+      const lateralOffset =
+        band < 2 ? 4.5 + f1 * 7.5 : band < 3 ? 12 + f1 * 12 : 24 + f1 * 22;
       const tx = rightSide
         ? HIGHWAY_SPEC.rightGuardrailX - lateralOffset
         : HIGHWAY_SPEC.leftGuardrailX + lateralOffset;
-      const tz = -chunkLen * 0.5 + ((t + 0.5) / treeCount) * chunkLen;
-      const sc = 0.8 + frac * 0.52;
-
-      dummy.position.set(tx, 1.6 * sc, tz);
-      dummy.rotation.set(0, frac * Math.PI * 2, 0);
-      dummy.scale.set(sc, sc, sc);
+      const tz = -chunkLen * 0.5 + ((idx + 0.5) / count) * chunkLen + (f2 - 0.5) * 7;
+      const sc = scMin + f3 * scSpan;
+      const yaw = f1 * Math.PI * 2;
+      const lean = (f2 - 0.5) * 0.05;
+      if (trunkInst) {
+        dummy.position.set(tx, -0.3, tz);
+        dummy.rotation.set(lean, yaw, lean * 0.7);
+        dummy.scale.set(sc, sc, sc);
+        dummy.updateMatrix();
+        trunkInst.setMatrixAt(idx, dummy.matrix);
+      }
+      // Non-uniform per-instance scale breaks the repeated silhouette.
+      dummy.position.set(tx, -0.3 + canopyY * sc, tz);
+      dummy.rotation.set(lean * 0.6, yaw, lean * 0.4);
+      dummy.scale.set(
+        sc * (0.92 + f1 * 0.24),
+        sc * (0.9 + f2 * 0.26),
+        sc * (0.92 + f3 * 0.24)
+      );
       dummy.updateMatrix();
-      trunkInst.setMatrixAt(t, dummy.matrix);
-
-      dummy.position.set(tx, 4.4 * sc, tz);
+      canopyInst.setMatrixAt(idx, dummy.matrix);
+      tint.setRGB(0.84 + f3 * 0.22, 0.92 + f1 * 0.16, 0.84 + f2 * 0.18);
+      canopyInst.setColorAt(idx, tint);
+    };
+    const mountSpecies = (
+      count: number,
+      trunkGeo: THREE.BufferGeometry | null,
+      trunkMat: THREE.Material | null,
+      canopyGeo: THREE.BufferGeometry,
+      canopyMat: THREE.Material,
+      seedBase: number,
+      canopyY: number,
+      scMin: number,
+      scSpan: number
+    ) => {
+      const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, count);
+      canopyInst.castShadow = !isSoftwareGl;
+      const trunkInst =
+        trunkGeo && trunkMat
+          ? new THREE.InstancedMesh(trunkGeo, trunkMat, count)
+          : null;
+      if (trunkInst) trunkInst.castShadow = !isSoftwareGl;
+      for (let t = 0; t < count; t++) {
+        placeTree(trunkInst, canopyInst, t, count, seedBase + c * 101 + t * 17, canopyY, scMin, scSpan);
+      }
+      canopyInst.instanceMatrix.needsUpdate = true;
+      if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+      chunk.add(canopyInst);
+      disposables.push(canopyInst);
+      if (trunkInst) {
+        trunkInst.instanceMatrix.needsUpdate = true;
+        chunk.add(trunkInst);
+        disposables.push(trunkInst);
+      }
+    };
+    // Oak/birch scales keep crowns (13 m / 10 m wide at sc 1) clear
+    // of the lanes: canopy centre 8.9/9.5 m up like Lago.
+    mountSpecies(isSoftwareGl ? 8 : 12, oakTrunkGeo, oakTrunkMat, oakCanopyGeo, oakCanopyMat, 1000, 8.9, 0.68, 0.36);
+    mountSpecies(isSoftwareGl ? 4 : 8, birchTrunkGeo, birchTrunkMat, birchCanopyGeo, birchCanopyMat, 2000, 9.5, 0.7, 0.38);
+    // Pine: whole tree, canopyY 0 (geometry base at ground), no more
+    // 0.78 Y-squash flattening the tiers into discs.
+    mountSpecies(isSoftwareGl ? 12 : 18, null, null, pineGeo, crownMat, 3000, 0, 0.78, 0.5);
+    // Fern undergrowth hugging both guardrails.
+    const fernCount = isSoftwareGl ? 14 : 28;
+    const fernInst = new THREE.InstancedMesh(fernGeo, fernMat, fernCount);
+    for (let t = 0; t < fernCount; t++) {
+      const f1 = hash01(4000 + c * 101 + t * 13);
+      const f2 = hash01(4001 + c * 101 + t * 13);
+      const rightSide = t % 2 === 0;
+      const lateralOffset = 2.2 + f1 * 6.5;
+      dummy.position.set(
+        rightSide
+          ? HIGHWAY_SPEC.rightGuardrailX - lateralOffset
+          : HIGHWAY_SPEC.leftGuardrailX + lateralOffset,
+        0.15,
+        -chunkLen * 0.5 + ((t + 0.5) / fernCount) * chunkLen + (f2 - 0.5) * 4
+      );
+      dummy.rotation.set(0, f1 * Math.PI * 2, 0);
+      const fsc = 0.55 + f2 * 0.7;
+      dummy.scale.set(fsc, fsc * (0.8 + f1 * 0.4), fsc);
       dummy.updateMatrix();
-      crownLInst.setMatrixAt(t, dummy.matrix);
-
-      dummy.position.set(tx, 7.0 * sc, tz);
-      dummy.updateMatrix();
-      crownUInst.setMatrixAt(t, dummy.matrix);
-
-      tint.setHSL(0.30 + (frac - 0.5) * 0.05, 0.34, 0.28 + frac * 0.14);
-      crownLInst.setColorAt(t, tint);
-      crownUInst.setColorAt(t, tint);
+      fernInst.setMatrixAt(t, dummy.matrix);
+      tint.setRGB(0.8 + f2 * 0.25, 0.9 + f1 * 0.18, 0.8 + f1 * 0.2);
+      fernInst.setColorAt(t, tint);
     }
-    trunkInst.instanceMatrix.needsUpdate = true;
-    crownLInst.instanceMatrix.needsUpdate = true;
-    crownUInst.instanceMatrix.needsUpdate = true;
-    if (crownLInst.instanceColor) crownLInst.instanceColor.needsUpdate = true;
-    if (crownUInst.instanceColor) crownUInst.instanceColor.needsUpdate = true;
-    chunk.add(trunkInst, crownLInst, crownUInst);
-    disposables.push(trunkInst, crownLInst, crownUInst);
+    fernInst.instanceMatrix.needsUpdate = true;
+    if (fernInst.instanceColor) fernInst.instanceColor.needsUpdate = true;
+    chunk.add(fernInst);
+    disposables.push(fernInst);
 
     // Distant Rolling Horizon Hills flanking left & right
     for (const side of [-1, 1]) {
@@ -772,6 +997,27 @@ export function buildHighwayMap(
     return { g, m, sMat };
   };
   const primaryShadow = makeContactShadow();
+  // Per-tire contact patches (same rig as Lago): anchors the car on the
+  // asphalt day/night/snow where the blob alone read as floating.
+  const wheelPatchGeo = new THREE.PlaneGeometry(0.66, 1.04);
+  wheelPatchGeo.rotateX(-Math.PI / 2);
+  const wheelPatchMat = new THREE.MeshBasicMaterial({
+    map: textures.wheelShadow,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+  });
+  const wheelPatchMeshes: THREE.Mesh[] = [];
+  for (let i = 0; i < 4; i++) {
+    const wm = new THREE.Mesh(wheelPatchGeo, wheelPatchMat);
+    wm.position.y = 0.032;
+    wm.visible = false;
+    primaryShadow.g.add(wm);
+    wheelPatchMeshes.push(wm);
+  }
+  disposables.push(wheelPatchGeo, wheelPatchMat);
   const secondShadow = makeContactShadow();
   secondShadow.g.visible = false;
   const extraShadows = [makeContactShadow(), makeContactShadow(), makeContactShadow(), makeContactShadow()];
@@ -819,9 +1065,6 @@ export function buildHighwayMap(
   let currentThemeId: StudioTheme['id'] = 'daylight';
   let currentWeather: WeatherId = 'clear';
   let shadowsAllowed = true;
-  let contactAoEnabled = true;
-  let highwayRealisticPatched = false;
-  const keyLightDir = keyLightOffset.clone().normalize();
   let streetLampIntensity = 0;
   let lastCarX: number = HIGHWAY_SPEC.spawnX;
   let lastCarZ: number = HIGHWAY_SPEC.spawnZ;
@@ -998,11 +1241,11 @@ export function buildHighwayMap(
       setDisplayedEnvBase(
         currentThemeId === 'daylight'
           ? isRain
-            ? 1.25
+            ? 0.55
             : isSnow
-              ? 1.45
-              : 1.95
-          : Math.max(0.55, currentTheme.envIntensity * 1.8) * (isRain ? 0.85 : isSnow ? 1.25 : 1.0)
+              ? 0.85
+              : 1.35
+          : currentTheme.envIntensity * (isRain ? 0.7 : isSnow ? 1.25 : 1.0)
       );
     }
     // Never flip keyLight.castShadow between Day and Night -> ZERO shader recompilation freeze!
@@ -1094,7 +1337,7 @@ export function buildHighwayMap(
       primaryShadow.g.position.set(x, 0, z);
       primaryShadow.g.rotation.y = yawRad;
       primaryShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      primaryShadow.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
+      primaryShadow.sMat.opacity = Math.max(0.24, 0.72 * (1 - liftRatio * 0.5));
 
       // Seamlessly recycle all 7 modular highway chunks ahead of the player forever!
       for (let i = 0; i < chunks.length; i++) {
@@ -1115,6 +1358,21 @@ export function buildHighwayMap(
       skyDome.position.set(x, 0, z);
       updateNearestHighwayLamps(z);
     },
+    updateCarWheelShadows(wheels, scaleX = 1.0, scaleZ = 1.0) {
+      for (let i = 0; i < wheelPatchMeshes.length; i++) {
+        const wm = wheelPatchMeshes[i];
+        const w = wheels[i];
+        if (!w || !w.grounded) {
+          wm.visible = false;
+          continue;
+        }
+        wm.visible = true;
+        wm.position.set(w.x * scaleX, 0.032, w.z * scaleZ);
+        wm.rotation.y = w.yaw;
+        const rScale = Math.max(0.85, Math.min(1.38, w.radius / 0.34));
+        wm.scale.set(rScale, 1, rScale);
+      }
+    },
     updateSecondCarShadow(
       visible: boolean,
       x: number,
@@ -1128,7 +1386,7 @@ export function buildHighwayMap(
       secondShadow.g.position.set(x, 0, z);
       secondShadow.g.rotation.y = yawRad;
       secondShadow.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      secondShadow.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
+      secondShadow.sMat.opacity = Math.max(0.24, 0.72 * (1 - liftRatio * 0.5));
     },
     updateExtraVehicleShadow(
       slotIdx: number,
@@ -1146,67 +1404,9 @@ export function buildHighwayMap(
       slot.g.position.set(x, 0, z);
       slot.g.rotation.y = yawRad;
       slot.m.scale.set(1 + liftRatio * 0.12, 1, Math.max(0.55, crushScaleZ));
-      slot.sMat.opacity = contactAoEnabled ? Math.max(0.24, 0.72 * (1 - liftRatio * 0.5)) : 0;
+      slot.sMat.opacity = Math.max(0.24, 0.72 * (1 - liftRatio * 0.5));
     },
     updateMdbTrolley(_mdb: MdbTrolleyState | null) {},
-    setSoftShadows(soft: boolean) {
-      keyLight.shadow.radius = soft ? 2.6 : 0;
-    },
-    setContactAoEnabled(enabled: boolean) {
-      contactAoEnabled = enabled;
-      primaryShadow.m.visible = enabled;
-    },
-    setRealisticGraphics(config, bundle, sharedUniforms) {
-      if (!highwayRealisticPatched) {
-        highwayRealisticPatched = true;
-        embankmentMat.normalMap = bundle.normalMap;
-        embankmentMat.normalScale.set(0.75, 0.75);
-        embankmentMat.roughnessMap = bundle.roughnessMap;
-        patchMaterialForRealism(roadMat, sharedUniforms, {
-          key: 'highway-road',
-          noiseScale: 0.10,
-          noiseAmp: 0.16,
-          cavityAmp: 0.42,
-          rimAmp: 0.14,
-          rimPower: 3.4,
-        });
-        patchMaterialForRealism(concreteMat, sharedUniforms, {
-          key: 'highway-concrete',
-          noiseScale: 0.22,
-          noiseAmp: 0.18,
-          cavityAmp: 0.46,
-          rimAmp: 0.18,
-          rimPower: 3.4,
-        });
-        patchMaterialForRealism(embankmentMat, sharedUniforms, {
-          key: 'highway-grass',
-          noiseScale: 0.08,
-          noiseAmp: 0.22,
-          cavityAmp: 0.48,
-          rimAmp: 0.18,
-          rimPower: 3.2,
-        });
-      }
-      roadMat.bumpScale = config.normalMapping ? 0.026 : 0;
-      concreteMat.bumpScale = config.normalMapping ? 0.022 : 0;
-      embankmentMat.normalScale.set(
-        config.normalMapping ? 0.75 : 0,
-        config.normalMapping ? 0.75 : 0
-      );
-      const desiredRoadRough = config.roughnessMaps ? roadRgh : bundle.neutralRoughnessMap;
-      if (roadMat.roughnessMap !== desiredRoadRough) roadMat.roughnessMap = desiredRoadRough;
-      const desiredGrassRough = config.roughnessMaps
-        ? bundle.roughnessMap
-        : bundle.neutralRoughnessMap;
-      if (embankmentMat.roughnessMap !== desiredGrassRough) {
-        embankmentMat.roughnessMap = desiredGrassRough;
-      }
-    },
-    getSunDirection: () => keyLightDir,
-    getSunColor: () => keyLight.color,
-    getFogColor: () =>
-      (scene.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
-      keyLight.color,
     dispose() {
       scene.remove(group);
       scene.remove(keyLight);

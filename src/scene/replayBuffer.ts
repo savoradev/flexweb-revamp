@@ -28,11 +28,11 @@ export const REPLAY_TRAFFIC_STRIDE = 8;
  *
  * Layout:
  *  wheels   4 x [x,y,z, qx,qy,qz,qw, spinRad, visible, detached]
- *  damage   24 x [windshield, headlight, bodyCrush, fire, smoke,
+ *  damage   26 x [windshield, headlight, bodyCrush, fire, smoke,
  *                 airbagFront, airbagSide, braking, reversing, steerRad,
  *                 glassMask, hood, doorL, doorR, trunk, splitActive,
  *                 splitZ, rearOX, rearOY, rearOZ, rearPitch, rearYaw,
- *                 rearRoll, impacted]
+ *                 rearRoll, impacted, spoilerLift01, spoilerAngleDeg]
  *  anchors  8 x [x,y,z, rx,ry,rz, detached, present]
  *  detached 16 x [groupCode, cx,cy,cz, rx,ry,rz, present]
  *  debris   96 x [pool, index, x,y,z, rx,ry,rz, sx,sy,sz] (pool -1 = empty)
@@ -40,8 +40,8 @@ export const REPLAY_TRAFFIC_STRIDE = 8;
 export const REPLAY_WHEEL_OFFSET = 0;
 export const REPLAY_WHEEL_STRIDE = 10;
 export const REPLAY_DAMAGE_OFFSET = 40;
-export const REPLAY_DAMAGE_STRIDE = 24;
-export const REPLAY_ANCHOR_OFFSET = 64;
+export const REPLAY_DAMAGE_STRIDE = 26;
+export const REPLAY_ANCHOR_OFFSET = REPLAY_DAMAGE_OFFSET + REPLAY_DAMAGE_STRIDE;
 export const REPLAY_MAX_ANCHORS = 8;
 export const REPLAY_ANCHOR_STRIDE = 8;
 export const REPLAY_DETACHED_OFFSET = REPLAY_ANCHOR_OFFSET + REPLAY_MAX_ANCHORS * REPLAY_ANCHOR_STRIDE;

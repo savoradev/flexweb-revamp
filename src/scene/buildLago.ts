@@ -9,15 +9,18 @@ import {
 } from './atmosphereTransition';
 import { createCityTextureAtlas } from './cityTextures';
 import {
+  createBirchCanopyGeometry,
+  createFernGeometry,
+  createOakCanopyGeometry,
+  createPineTreeGeometry,
+  createTrunkGeometry,
+} from './treeGeometry';
+import {
   LAGO_SPEC,
   LAGO_TRACK,
   queryLagoRoad,
   sampleLagoTerrainHeight,
 } from './lagoLayout';
-import {
-  createPlanarReflectiveWater,
-  patchMaterialForRealism,
-} from './realisticGraphics';
 
 /**
  * Photorealistic "Lago di Sera — Bosco Verde" Alpine Lakefront & Forest Corniche
@@ -115,13 +118,20 @@ function createBirchBarkTexture(aniso: number): THREE.CanvasTexture {
 
 function createFoliageClusterTexture(
   palette: readonly string[],
-  aniso: number
+  aniso: number,
+  background?: string
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 512;
   c.height = 512;
   const g = c.getContext('2d')!;
   g.clearRect(0, 0, 512, 512);
+  if (background) {
+    // Solid dark-interior fill: volumetric crowns have no alpha cutout,
+    // gaps between leaves must read as shaded canopy depth, not black.
+    g.fillStyle = background;
+    g.fillRect(0, 0, 512, 512);
+  }
 
   // Organic multi-branch dappled leaf cluster (crisp alpha cutout, rich sunlit highlights + deep canopy shadows)
   let seed = 1337;
@@ -147,13 +157,13 @@ function createFoliageClusterTexture(
   }
 
   // 220 layered individual elliptical leaves radiating organically around cluster center
-  for (let i = 0; i < 220; i++) {
+  for (let i = 0; i < (background ? 420 : 220); i++) {
     const ang = rnd() * Math.PI * 2;
     const dist = Math.pow(rnd(), 0.62) * 205;
     const lx = 256 + Math.cos(ang) * dist;
     const ly = 256 + Math.sin(ang) * dist * 0.92;
-    const rx = 14 + rnd() * 19;
-    const ry = 8 + rnd() * 11;
+    const rx = (14 + rnd() * 19) * (background ? 0.55 : 1);
+    const ry = (8 + rnd() * 11) * (background ? 0.55 : 1);
     const rot = ang + (rnd() - 0.5) * 1.4;
     // Upper/outer leaves catch warm golden sunlight; lower/inner leaves sit in lush emerald shade
     const sunBias = (256 - ly) / 256 + (dist / 205) * 0.35;
@@ -176,6 +186,8 @@ function createFoliageClusterTexture(
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = Math.min(8, Math.max(1, aniso));
   tex.needsUpdate = true;
   return tex;
@@ -230,70 +242,6 @@ function createTaillightBounceTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
-}
-
-/**
- * Builds a crossed 3-plane volumetric foliage cluster BufferGeometry for crisp lush instanced trees
- * (looks full from EVERY viewing angle with only 6 triangles per cluster -> blazing 60 FPS!).
- */
-function createCrossedCanopyGeometry(radius: number): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  let vOff = 0;
-
-  const planes = [
-    { rotY: 0, tiltX: 0.12, yOff: 0, sc: 1.0 },
-    { rotY: Math.PI / 3, tiltX: -0.14, yOff: radius * 0.18, sc: 0.94 },
-    { rotY: (2 * Math.PI) / 3, tiltX: 0.1, yOff: -radius * 0.14, sc: 0.92 },
-    // Soft horizontal canopy cap so looking up/down into branches looks lush
-    { rotY: 0.4, tiltX: Math.PI * 0.42, yOff: radius * 0.24, sc: 0.88 },
-  ];
-
-  const m = new THREE.Matrix4();
-  const e = new THREE.Euler();
-  const v = new THREE.Vector3();
-  const n = new THREE.Vector3();
-
-  for (const p of planes) {
-    e.set(p.tiltX, p.rotY, 0, 'YXZ');
-    m.makeRotationFromEuler(e);
-    const r = radius * p.sc;
-    const corners = [
-      [-r, -r, 0],
-      [r, -r, 0],
-      [r, r, 0],
-      [-r, r, 0],
-    ];
-    const cornerUvs = [
-      [0, 0],
-      [1, 0],
-      [1, 1],
-      [0, 1],
-    ];
-    n.set(0, 0.35, 1).normalize().applyMatrix4(m).normalize();
-    for (let i = 0; i < 4; i++) {
-      v.set(corners[i][0], corners[i][1], corners[i][2]).applyMatrix4(m);
-      positions.push(v.x, v.y + p.yOff, v.z);
-      // Outward spherical-biased normal so directional sun lights the top & side of the crown naturally!
-      const nx = v.x * 0.4 + n.x * 0.3;
-      const ny = Math.max(0.25, (v.y + r * 0.7) / (r * 1.4));
-      const nz = v.z * 0.4 + n.z * 0.3;
-      const nl = Math.hypot(nx, ny, nz) || 1;
-      normals.push(nx / nl, ny / nl, nz / nl);
-      uvs.push(cornerUvs[i][0], cornerUvs[i][1]);
-    }
-    indices.push(vOff, vOff + 1, vOff + 2, vOff, vOff + 2, vOff + 3);
-    vOff += 4;
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  return geo;
 }
 
 /**
@@ -579,7 +527,12 @@ export function buildLagoMap(
     uLeafSunDir: { value: new THREE.Vector3(-24, 15, 48).normalize() },
     uLeafSunColor: { value: new THREE.Color('#ffdfae') },
     uLeafStrength: { value: 0.38 },
-    uSssMultiplier: { value: 1.0 },
+    // Per-condition foliage grade: desaturate + cool/darken the canopy so
+    // night/rain trees stop reading saturated yellow-green (DRFT forest
+    // is blue-green and dark). Animated by the atmosphere blender.
+    uLeafTint: { value: new THREE.Color(0.92, 1.0, 0.96) },
+    uLeafDesat: { value: 0.15 },
+    uLeafSnow: { value: 0.0 },
   };
   const applyLeafShader = (
     mat: THREE.MeshStandardMaterial,
@@ -591,11 +544,13 @@ export function buildLagoMap(
       shader.uniforms.uLeafSunDir = leafUniforms.uLeafSunDir;
       shader.uniforms.uLeafSunColor = leafUniforms.uLeafSunColor;
       shader.uniforms.uLeafStrength = leafUniforms.uLeafStrength;
-      shader.uniforms.uSssMultiplier = leafUniforms.uSssMultiplier;
+      shader.uniforms.uLeafTint = leafUniforms.uLeafTint;
+      shader.uniforms.uLeafDesat = leafUniforms.uLeafDesat;
+      shader.uniforms.uLeafSnow = leafUniforms.uLeafSnow;
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform float uLeafTime;'
+          '#include <common>\nuniform float uLeafTime;\nvarying vec3 vLeafNormal;'
         )
         .replace(
           '#include <begin_vertex>',
@@ -609,6 +564,7 @@ export function buildLagoMap(
             float leafSway =
               sin(uLeafTime * 1.25 + leafPhase) * 0.6 +
               sin(uLeafTime * 2.3 + leafPhase * 1.7) * 0.4;
+            vLeafNormal = normal;
             float leafWeight = uv.y * uv.y;
             transformed.x += leafSway * ${windAmp.toFixed(3)} * leafWeight;
             transformed.z += leafSway * ${(windAmp * 0.6).toFixed(3)} * leafWeight;
@@ -621,7 +577,24 @@ export function buildLagoMap(
            uniform vec3 uLeafSunDir;
            uniform vec3 uLeafSunColor;
            uniform float uLeafStrength;
-           uniform float uSssMultiplier;`
+           uniform vec3 uLeafTint;
+           uniform float uLeafDesat;
+           uniform float uLeafSnow;
+           varying vec3 vLeafNormal;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           {
+             float leafLuma = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+             diffuseColor.rgb =
+               mix(diffuseColor.rgb, vec3(leafLuma), uLeafDesat) * uLeafTint;
+             // Snow settles on upward-facing canopy only.
+             float leafSnow = uLeafSnow *
+               smoothstep(0.18, 0.72, normalize(vLeafNormal).y);
+             diffuseColor.rgb = mix(
+               diffuseColor.rgb, vec3(0.78, 0.83, 0.89), leafSnow * 0.85);
+           }`
         )
         .replace(
           '#include <opaque_fragment>',
@@ -631,7 +604,7 @@ export function buildLagoMap(
              float leafBack = pow(max(-dot(leafViewDir, leafSunView), 0.0), 3.0);
              outgoingLight +=
                diffuseColor.rgb * uLeafSunColor * leafBack *
-               uLeafStrength * uSssMultiplier * ${strengthScale.toFixed(2)};
+               uLeafStrength * ${strengthScale.toFixed(2)};
            }
            #include <opaque_fragment>`
         );
@@ -797,6 +770,11 @@ export function buildLagoMap(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+         // Photoreal asphalt: patch repairs / tonal drift at two scales
+         // (road pixels only, existing noise, no extra pass).
+         float lgMacro = lgNoise(vLagoWorldPos.xz * vec2(0.045, 0.03));
+         float lgMicro = lgNoise(vLagoWorldPos.xz * 2.3 + vec2(5.9, 2.2));
+         diffuseColor.rgb *= 0.90 + lgMacro * 0.15 + lgMicro * 0.05;
          float lgSnow = 0.0;
          if (uSnowAmount > 0.01) {
            float sn1 = lgNoise(vLagoWorldPos.xz * vec2(0.05, 0.04));
@@ -804,7 +782,14 @@ export function buildLagoMap(
            float sn3 = lgNoise(vLagoWorldPos.xz * 1.6 + vec2(2.4, 8.8));
            float snMask = sn1 * 0.55 + sn2 * 0.30 + sn3 * 0.15;
            lgSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
+           // Deep phase drift shading (see Grid).
+           float snDepth = smoothstep(0.45, 1.0, uSnowAmount);
+           float snDrift = lgNoise(vLagoWorldPos.xz * vec2(0.13, 0.11) + vec2(8.6, 3.2));
            vec3 snowAlbedo = mix(vec3(0.66, 0.71, 0.78), vec3(0.83, 0.86, 0.90), sn3);
+           snowAlbedo = mix(snowAlbedo,
+             mix(vec3(0.50, 0.58, 0.69), vec3(0.88, 0.90, 0.93),
+                 clamp(sn3 * 0.45 + snDrift * 0.65, 0.0, 1.0)), snDepth);
+           snowAlbedo *= 1.0 + (snDrift - 0.5) * 0.30 * snDepth;
            diffuseColor.rgb = mix(diffuseColor.rgb, snowAlbedo, lgSnow * 0.97);
          }`
       )
@@ -836,12 +821,12 @@ export function buildLagoMap(
            // Rich damp tarmac darkening + sky mirror standing in the puddles
            gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * (0.64 + 0.12 * uIsNight), uWetness * (0.55 - lgPuddle * 0.25));
            // DRFT wet mirror: stronger puddle sky + grazing sheen.
-           gl_FragColor.rgb = mix(gl_FragColor.rgb, envRefl * (1.30 - 0.46 * uIsNight), lgPuddle * (0.36 + 0.62 * fres));
-           gl_FragColor.rgb += envRefl * fres * uWetness * (1.0 - lgPuddle) * 0.12;
+           gl_FragColor.rgb = mix(gl_FragColor.rgb, envRefl * (1.42 - 0.48 * uIsNight), lgPuddle * (0.36 + 0.62 * fres));
+           gl_FragColor.rgb += envRefl * fres * uWetness * (1.0 - lgPuddle) * 0.15;
          }`
       );
   };
-  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-snow-v4';
+  roadMat.customProgramCacheKey = () => 'lago-damp-tarmac-snow-v6';
   disposables.push(roadMat);
 
   // 3. Build Curved Spline Road, Crisp Markings, W-Beam Guardrails & Lakefront Stone Balustrade
@@ -1069,55 +1054,62 @@ export function buildLagoMap(
   group.add(terrainMesh);
   disposables.push(terrainGeo, terrainTex, terrainMat);
 
-  // 5. Shimmering Emerald Alpine Lake ("Lago di Sera") with Planar Reflections + Caustics + Waves
-  const planarWater = createPlanarReflectiveWater(
-    520,
-    620,
-    {
-      sunDir: skyUniforms.uSunDir.value,
-      sunColor: new THREE.Color('#ffe09e'),
-      deepColor: new THREE.Color('#134650'),
-      shallowColor: new THREE.Color('#276a6c'),
-      skyColor: new THREE.Color('#9ab7c8'),
-      fogColor: new THREE.Color('#c2d0da'),
-      fogDensity: 0.00175,
-    },
-    isSoftwareGl
-  );
-  const waterUniforms = planarWater.uniforms as {
-    uTime: { value: number };
-    uSunDir: { value: THREE.Vector3 };
-    uSunColor: { value: THREE.Color };
-    uDeepColor: { value: THREE.Color };
-    uShallowColor: { value: THREE.Color };
-    uSkyColor: { value: THREE.Color };
-    uFogColor: { value: THREE.Color };
-    uFogDensity: { value: number };
-    uPlanarReflectionStrength: { value: number };
-    uCausticsStrength: { value: number };
+  // 5. Shimmering Emerald Alpine Lake ("Lago di Sera") with Animated GLSL Waves & Reflections
+  const waterUniforms = {
+    uTime: { value: 0 },
+    uSunDir: skyUniforms.uSunDir,
+    uSunColor: { value: new THREE.Color('#ffe09e') },
+    uDeepColor: { value: new THREE.Color('#134650') },
+    uShallowColor: { value: new THREE.Color('#276a6c') },
+    uSkyColor: { value: new THREE.Color('#9ab7c8') },
+    uFogColor: { value: new THREE.Color('#c2d0da') },
+    uFogDensity: { value: 0.00175 },
   };
-  const waterMesh = planarWater.mesh;
+  const waterGeo = new THREE.PlaneGeometry(520, 620, 1, 1);
+  waterGeo.rotateX(-Math.PI / 2);
+  const waterMat = new THREE.ShaderMaterial({
+    uniforms: waterUniforms,
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime, uFogDensity;
+      uniform vec3 uSunDir, uSunColor, uDeepColor, uShallowColor, uSkyColor, uFogColor;
+      varying vec3 vWorldPos;
+      void main() {
+        vec2 p = vWorldPos.xz;
+        float w1 = sin(p.x * 0.24 + uTime * 1.15) * cos(p.y * 0.21 - uTime * 0.85);
+        float w2 = sin(p.x * 0.58 - p.y * 0.44 + uTime * 1.85);
+        float w3 = cos(p.x * 0.13 + p.y * 0.33 - uTime * 0.6);
+        vec3 N = normalize(vec3((w1 + w2 * 0.45) * 0.065, 1.0, (w2 * 0.5 + w3) * 0.065));
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float fres = pow(1.0 - max(dot(N, V), 0.0), 3.6);
+        vec3 baseCol = mix(uDeepColor, uShallowColor, clamp(0.4 + w3 * 0.25, 0.0, 1.0));
+        vec3 col = mix(baseCol, uSkyColor, clamp(0.16 + fres * 0.72, 0.0, 0.88));
+        // Sun glitter path on ripples
+        vec3 H = normalize(uSunDir + V);
+        float spec = pow(max(dot(N, H), 0.0), 96.0);
+        col += uSunColor * spec * 1.15;
+        // Exponential fog match with scene
+        float dist = length(cameraPosition - vWorldPos);
+        float fogF = 1.0 - exp(-uFogDensity * uFogDensity * dist * dist);
+        col = mix(col, uFogColor, clamp(fogF, 0.0, 1.0));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.set(LAGO_SPEC.lakeCenterX, LAGO_SPEC.waterLevelY, LAGO_SPEC.lakeCenterZ);
   group.add(waterMesh);
-  disposables.push(planarWater);
+  disposables.push(waterGeo, waterMat);
 
-  // Charming distant white sailboats floating on Lago di Sera (sculpted beveled hull!)
-  const hullShape = new THREE.Shape();
-  hullShape.moveTo(0, 1.75);
-  hullShape.quadraticCurveTo(0.62, 0.75, 0.56, -1.25);
-  hullShape.quadraticCurveTo(0.45, -1.62, 0, -1.65);
-  hullShape.quadraticCurveTo(-0.45, -1.62, -0.56, -1.25);
-  hullShape.quadraticCurveTo(-0.62, 0.75, 0, 1.75);
-  const boatHullGeo = new THREE.ExtrudeGeometry(hullShape, {
-    depth: 0.36,
-    bevelEnabled: true,
-    bevelThickness: 0.06,
-    bevelSize: 0.05,
-    bevelSegments: 2,
-    curveSegments: 8,
-  });
-  boatHullGeo.rotateX(Math.PI / 2);
-  boatHullGeo.translate(0, 0.24, 0);
+  // Charming distant white sailboats floating on Lago di Sera (matches hq3.jpg!)
+  const boatHullGeo = new THREE.BoxGeometry(1.1, 0.45, 3.2);
   const boatSailGeo = new THREE.ConeGeometry(1.4, 4.6, 3);
   const boatWhiteMat = new THREE.MeshStandardMaterial({
     color: '#f3f5f8',
@@ -1266,47 +1258,60 @@ export function buildLagoMap(
   // 7. Lush Multi-Species Instanced Forest (Birch + Arching Oak/Beech + Alpine Pine + Boulders + Ferns!)
   const birchBarkTex = createBirchBarkTexture(aniso);
   const oakFoliageTex = createFoliageClusterTexture(
-    ['#14251e', '#1d3629', '#2a4a36', '#3d5c3a', '#6d7038', '#a87c34'],
-    aniso
+    ['#14251e', '#1d3629', '#2a4a36', '#3a5740', '#55663c', '#7d7440'],
+    aniso,
+    '#1d3629'
   );
   const birchFoliageTex = createFoliageClusterTexture(
-    ['#1c3529', '#2c4d34', '#40603c', '#5f743e', '#9a843c', '#c49a44'],
-    aniso
+    ['#1c3529', '#2c4d34', '#3d5c40', '#576f46', '#776f42', '#96854a'],
+    aniso,
+    '#24402e'
   );
+  oakFoliageTex.repeat.set(2.5, 2.5);
+  birchFoliageTex.repeat.set(2.5, 2.5);
   const fernFoliageTex = createFoliageClusterTexture(
-    ['#152a20', '#20402c', '#2f5438', '#46663e', '#6d7a3a'],
+    ['#152a20', '#20402c', '#2f5438', '#446243', '#5c6b3e'],
     aniso
   );
 
   const birchTrunkMat = new THREE.MeshStandardMaterial({
+    envMapIntensity: 0.3,
+    color: '#aeb6b4',
     map: birchBarkTex,
     roughness: 0.88,
     metalness: 0.0,
+    vertexColors: true,
   });
   const oakTrunkMat = new THREE.MeshStandardMaterial({
+    envMapIntensity: 0.3,
     map: atlas.barkMap,
     color: '#6b5b4a',
     roughness: 0.94,
     metalness: 0.0,
+    vertexColors: true,
   });
+  // Volumetric multi-lobe crowns: solid geometry, no alpha cutout, baked
+  // vertex gradient (dark underside -> lit top) under the leaf texture.
   const oakCanopyMat = new THREE.MeshStandardMaterial({
+    envMapIntensity: 0.35,
     map: oakFoliageTex,
-    alphaTest: 0.42,
-    side: THREE.DoubleSide,
     roughness: 0.84,
     metalness: 0.0,
+    vertexColors: true,
   });
   const birchCanopyMat = new THREE.MeshStandardMaterial({
+    envMapIntensity: 0.35,
     map: birchFoliageTex,
-    alphaTest: 0.42,
-    side: THREE.DoubleSide,
     roughness: 0.80,
     metalness: 0.0,
+    vertexColors: true,
   });
   const pineCanopyMat = new THREE.MeshStandardMaterial({
-    color: '#253d28',
+    envMapIntensity: 0.3,
+    color: '#ffffff',
     roughness: 0.90,
     metalness: 0.0,
+    vertexColors: true,
   });
   const boulderMat = new THREE.MeshStandardMaterial({
     map: atlas.stoneWallMap,
@@ -1318,25 +1323,34 @@ export function buildLagoMap(
     flatShading: true,
   });
   const fernMat = new THREE.MeshStandardMaterial({
+    envMapIntensity: 0.3,
     map: fernFoliageTex,
     alphaTest: 0.4,
     side: THREE.DoubleSide,
     roughness: 0.85,
     metalness: 0.0,
+    vertexColors: true,
   });
   applyLeafShader(oakCanopyMat, 1.0, 0.055);
   applyLeafShader(birchCanopyMat, 1.15, 0.07);
   applyLeafShader(fernMat, 0.8, 0.045);
   applyLeafShader(pineCanopyMat, 0.35, 0.02);
 
-  // Extra-deep trunk skirts extend 2.4m below base so ZERO trunks ever float on steep Alpine slopes!
-  const oakTrunkGeo = new THREE.CylinderGeometry(0.28, 0.62, 13.8, 7);
-  oakTrunkGeo.translate(0, 4.6, 0); // spans y = -2.3..+11.5
-  const birchTrunkGeo = new THREE.CylinderGeometry(0.14, 0.28, 15.2, 7);
-  birchTrunkGeo.translate(0, 5.2, 0); // spans y = -2.4..+12.8
-  const oakCanopyGeo = createCrossedCanopyGeometry(5.6);
-  const birchCanopyGeo = createCrossedCanopyGeometry(4.3);
-  const pineCrownGeo = new THREE.ConeGeometry(3.4, 12.2, 7);
+  // Procedural tree geometry (treeGeometry.ts): multi-lobe crowns,
+  // tiered pines, branched trunks. Software GL gets the same silhouettes
+  // at detail 0 (~1/3 the triangles); real GPUs get detail 1.
+  const treeDetail = isSoftwareGl ? 0 : 1;
+  const oakTrunkGeo = createTrunkGeometry({
+    height: 11.5, baseRadius: 0.62, topRadius: 0.28,
+    branches: 5, branchReach: 4.6, detail: treeDetail, seed: 3,
+  });
+  const birchTrunkGeo = createTrunkGeometry({
+    height: 12.8, baseRadius: 0.28, topRadius: 0.14,
+    branches: 4, branchReach: 3.2, detail: treeDetail, seed: 7,
+  });
+  const oakCanopyGeo = createOakCanopyGeometry(treeDetail);
+  const birchCanopyGeo = createBirchCanopyGeometry(treeDetail);
+  const pineCrownGeo = createPineTreeGeometry(treeDetail);
   // Sculpted angular granite crag geometry (displaced icosahedron with flatShading)
   const boulderGeo = new THREE.DodecahedronGeometry(1.65, 1);
   {
@@ -1350,7 +1364,7 @@ export function buildLagoMap(
     }
     boulderGeo.computeVertexNormals();
   }
-  const fernGeo = createCrossedCanopyGeometry(1.6);
+  const fernGeo = createFernGeometry(1.6);
 
   disposables.push(
     birchBarkTex,
@@ -1489,41 +1503,78 @@ export function buildLagoMap(
     }
   }
 
+  // Far forest fill: a second, deeper tree ring so the corridor reads as
+  // continuous forest depth (DRFT) instead of a single roadside row.
+  // Separate RNG stream -> the existing scatter above is untouched.
+  // Real GPU only; every spot is >= 24 m from the road centreline and
+  // above water, so gameplay/collisions/trajectories cannot change.
+  const farOakSpots: TreeSpot[] = [];
+  const farBirchSpots: TreeSpot[] = [];
+  const farPineSpots: TreeSpot[] = [];
+  if (!isSoftwareGl) {
+    let gSeed = 987654;
+    const grnd = () => {
+      gSeed = (gSeed * 16807) % 2147483647;
+      return (gSeed - 1) / 2147483646;
+    };
+    for (let i = 0; i < N; i += 2) {
+      const sp = samples[i];
+      for (const side of [-1, 1] as const) {
+        if (sp.lakeOnLeft && side === 1) continue;
+        if (grnd() < 0.42) continue;
+        const distOut = 24 + grnd() * 34;
+        const tx = sp.x + sp.lx * side * distOut;
+        const tz = sp.z + sp.lz * side * distOut;
+        const ty = sampleLagoTerrainHeight(tx, tz);
+        if (ty < LAGO_SPEC.waterLevelY + 0.6 || ty > 64) continue;
+        const spot: TreeSpot = {
+          x: tx, y: ty - 0.4, z: tz,
+          sc: 1.0 + grnd() * 0.75,
+          yaw: grnd() * Math.PI * 2,
+          leanX: (grnd() - 0.5) * 0.05,
+          leanZ: (grnd() - 0.5) * 0.05,
+          tint: grnd(),
+        };
+        const roll = grnd();
+        if (roll < 0.42) farPineSpots.push(spot);
+        else if (roll < 0.62) farBirchSpots.push(spot);
+        else farOakSpots.push(spot);
+      }
+    }
+  }
+
   const tmpColor = new THREE.Color();
 
-  // Mount Oak / Beech Instanced Forest (1 trunk mesh + 2 canopy cluster tiers -> 3 draw calls total!)
+  // Mount Oak / Beech Instanced Forest (trunk + one multi-lobe crown per
+  // tree -> 2 draw calls total)
   if (oakSpots.length > 0) {
     const trunkInst = new THREE.InstancedMesh(oakTrunkGeo, oakTrunkMat, oakSpots.length);
-    const canopyInst = new THREE.InstancedMesh(oakCanopyGeo, oakCanopyMat, oakSpots.length * 2);
+    const canopyInst = new THREE.InstancedMesh(oakCanopyGeo, oakCanopyMat, oakSpots.length);
     trunkInst.castShadow = !isSoftwareGl;
     canopyInst.castShadow = !isSoftwareGl;
-    let ci = 0;
     oakSpots.forEach((t, idx) => {
-      // Trunk base sits directly at t.y with -2.3m root skirt penetrating deep into hillside slope
+      // Trunk base sits directly at t.y with root skirt penetrating the slope
       dummy.position.set(t.x, t.y, t.z);
       dummy.rotation.set(t.leanZ, t.yaw, -t.leanX);
       dummy.scale.set(t.sc, t.sc, t.sc);
       dummy.updateMatrix();
       trunkInst.setMatrixAt(idx, dummy.matrix);
 
-      // Lower & upper overlapping organic foliage crowns arching over Bosco Verde corridor
-      const topX = t.x + t.leanX * 9.0 * t.sc;
-      const topZ = t.z + t.leanZ * 9.0 * t.sc;
-      dummy.position.set(topX, t.y + 8.6 * t.sc, topZ);
-      dummy.rotation.set(0, t.yaw, 0);
-      dummy.scale.set(t.sc * 1.24, t.sc * 0.98, t.sc * 1.24);
+      // Multi-lobe crown centred over the branch reach; non-uniform
+      // per-instance scale breaks the repeated silhouette.
+      const topX = t.x + t.leanX * 9.5 * t.sc;
+      const topZ = t.z + t.leanZ * 9.5 * t.sc;
+      dummy.position.set(topX, t.y + 8.9 * t.sc, topZ);
+      dummy.rotation.set(t.leanZ * 0.6, t.yaw, -t.leanX * 0.6);
+      dummy.scale.set(
+        t.sc * 1.12 * (0.92 + t.tint * 0.22),
+        t.sc * 1.05 * (0.9 + ((t.tint * 7) % 1) * 0.2),
+        t.sc * 1.12 * (0.92 + ((t.tint * 13) % 1) * 0.22)
+      );
       dummy.updateMatrix();
-      canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.33 + (t.tint - 0.5) * 0.06, 0.30, 0.34 + t.tint * 0.12);
-      canopyInst.setColorAt(ci++, tmpColor);
-
-      dummy.position.set(topX + t.leanX * 3.8, t.y + 11.6 * t.sc, topZ + t.leanZ * 3.8);
-      dummy.rotation.set(0, t.yaw + 1.1, 0);
-      dummy.scale.set(t.sc * 0.96, t.sc * 0.86, t.sc * 0.96);
-      dummy.updateMatrix();
-      canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.31 + (t.tint - 0.5) * 0.06, 0.32, 0.40 + t.tint * 0.12);
-      canopyInst.setColorAt(ci++, tmpColor);
+      canopyInst.setMatrixAt(idx, dummy.matrix);
+      tmpColor.setRGB(0.86 + t.tint * 0.2, 0.94 + t.tint * 0.14, 0.84 + t.tint * 0.16);
+      canopyInst.setColorAt(idx, tmpColor);
     });
     trunkInst.instanceMatrix.needsUpdate = true;
     canopyInst.instanceMatrix.needsUpdate = true;
@@ -1532,12 +1583,12 @@ export function buildLagoMap(
     disposables.push(trunkInst, canopyInst);
   }
 
-  // Mount White European Birch Instanced Forest (2 draw calls total!)
+  // Mount White European Birch Instanced Forest (2 draw calls total)
   if (birchSpots.length > 0) {
     const trunkInst = new THREE.InstancedMesh(birchTrunkGeo, birchTrunkMat, birchSpots.length);
-    const canopyInst = new THREE.InstancedMesh(birchCanopyGeo, birchCanopyMat, birchSpots.length * 2);
+    const canopyInst = new THREE.InstancedMesh(birchCanopyGeo, birchCanopyMat, birchSpots.length);
     trunkInst.castShadow = !isSoftwareGl;
-    let ci = 0;
+    canopyInst.castShadow = !isSoftwareGl;
     birchSpots.forEach((t, idx) => {
       dummy.position.set(t.x, t.y, t.z);
       dummy.rotation.set(t.leanZ, t.yaw, -t.leanX);
@@ -1545,23 +1596,19 @@ export function buildLagoMap(
       dummy.updateMatrix();
       trunkInst.setMatrixAt(idx, dummy.matrix);
 
-      const topX = t.x + t.leanX * 10.0 * t.sc;
-      const topZ = t.z + t.leanZ * 10.0 * t.sc;
-      dummy.position.set(topX, t.y + 9.2 * t.sc, topZ);
-      dummy.rotation.set(0, t.yaw, 0);
-      dummy.scale.set(t.sc * 1.14, t.sc * 1.06, t.sc * 1.14);
+      const topX = t.x + t.leanX * 10.5 * t.sc;
+      const topZ = t.z + t.leanZ * 10.5 * t.sc;
+      dummy.position.set(topX, t.y + 9.5 * t.sc, topZ);
+      dummy.rotation.set(t.leanZ * 0.6, t.yaw, -t.leanX * 0.6);
+      dummy.scale.set(
+        t.sc * 1.08 * (0.9 + t.tint * 0.2),
+        t.sc * 1.02 * (0.92 + ((t.tint * 11) % 1) * 0.18),
+        t.sc * 1.08 * (0.9 + ((t.tint * 17) % 1) * 0.2)
+      );
       dummy.updateMatrix();
-      canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.29 + (t.tint - 0.5) * 0.05, 0.34, 0.40 + t.tint * 0.12);
-      canopyInst.setColorAt(ci++, tmpColor);
-
-      dummy.position.set(topX, t.y + 12.2 * t.sc, topZ);
-      dummy.rotation.set(0, t.yaw + 0.9, 0);
-      dummy.scale.set(t.sc * 0.86, t.sc * 0.9, t.sc * 0.86);
-      dummy.updateMatrix();
-      canopyInst.setMatrixAt(ci, dummy.matrix);
-      tmpColor.setHSL(0.26 + (t.tint - 0.5) * 0.05, 0.36, 0.46 + t.tint * 0.11);
-      canopyInst.setColorAt(ci++, tmpColor);
+      canopyInst.setMatrixAt(idx, dummy.matrix);
+      tmpColor.setRGB(0.88 + t.tint * 0.18, 0.96 + t.tint * 0.12, 0.86 + t.tint * 0.14);
+      canopyInst.setColorAt(idx, tmpColor);
     });
     trunkInst.instanceMatrix.needsUpdate = true;
     canopyInst.instanceMatrix.needsUpdate = true;
@@ -1570,22 +1617,91 @@ export function buildLagoMap(
     disposables.push(trunkInst, canopyInst);
   }
 
-  // Mount Upper-Ridge Alpine Pines (1 draw call!)
+  // Mount Upper-Ridge Alpine Pines (whole tree incl. trunk, 1 draw call)
   if (pineSpots.length > 0) {
     const pineInst = new THREE.InstancedMesh(pineCrownGeo, pineCanopyMat, pineSpots.length);
+    pineInst.castShadow = !isSoftwareGl;
     pineSpots.forEach((p, idx) => {
-      dummy.position.set(p.x, p.y + 5.5 * p.sc, p.z);
-      dummy.rotation.set(0, p.yaw, 0);
-      dummy.scale.set(p.sc, p.sc, p.sc);
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(p.leanZ, p.yaw, -p.leanX);
+      dummy.scale.set(
+        p.sc * (0.92 + p.tint * 0.16),
+        p.sc * (0.95 + ((p.tint * 7) % 1) * 0.25),
+        p.sc * (0.92 + ((p.tint * 13) % 1) * 0.16)
+      );
       dummy.updateMatrix();
       pineInst.setMatrixAt(idx, dummy.matrix);
-      tmpColor.setHSL(0.38 + (p.tint - 0.5) * 0.04, 0.26, 0.18 + p.tint * 0.08);
+      tmpColor.setRGB(0.84 + p.tint * 0.22, 0.92 + p.tint * 0.16, 0.84 + p.tint * 0.18);
       pineInst.setColorAt(idx, tmpColor);
     });
     pineInst.instanceMatrix.needsUpdate = true;
     if (pineInst.instanceColor) pineInst.instanceColor.needsUpdate = true;
     group.add(pineInst);
     disposables.push(pineInst);
+  }
+
+  // Mount far forest fill at detail 0, no shadow casting (outside the
+  // +-22 m shadow camera anyway): distance LOD for the depth ring.
+  {
+    const farOakTrunkGeo = createTrunkGeometry({
+      height: 11.5, baseRadius: 0.62, topRadius: 0.28,
+      branches: 5, branchReach: 4.6, detail: 0, seed: 3,
+    });
+    const farBirchTrunkGeo = createTrunkGeometry({
+      height: 12.8, baseRadius: 0.28, topRadius: 0.14,
+      branches: 4, branchReach: 3.2, detail: 0, seed: 7,
+    });
+    const farOakCanopyGeo = createOakCanopyGeometry(0);
+    const farBirchCanopyGeo = createBirchCanopyGeometry(0);
+    const farPineGeo = createPineTreeGeometry(0);
+    disposables.push(
+      farOakTrunkGeo, farBirchTrunkGeo,
+      farOakCanopyGeo, farBirchCanopyGeo, farPineGeo
+    );
+    const mountFar = (
+      spots: TreeSpot[],
+      trunkGeo: THREE.BufferGeometry | null,
+      trunkMat: THREE.Material | null,
+      canopyGeo: THREE.BufferGeometry,
+      canopyMat: THREE.Material,
+      canopyY: number
+    ) => {
+      if (spots.length === 0) return;
+      if (trunkGeo && trunkMat) {
+        const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, spots.length);
+        spots.forEach((t, idx) => {
+          dummy.position.set(t.x, t.y, t.z);
+          dummy.rotation.set(t.leanZ, t.yaw, -t.leanX);
+          dummy.scale.set(t.sc, t.sc, t.sc);
+          dummy.updateMatrix();
+          trunkInst.setMatrixAt(idx, dummy.matrix);
+        });
+        trunkInst.instanceMatrix.needsUpdate = true;
+        group.add(trunkInst);
+        disposables.push(trunkInst);
+      }
+      const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, spots.length);
+      spots.forEach((t, idx) => {
+        dummy.position.set(
+          t.x + t.leanX * 9.5 * t.sc,
+          t.y + canopyY * t.sc,
+          t.z + t.leanZ * 9.5 * t.sc
+        );
+        dummy.rotation.set(t.leanZ * 0.6, t.yaw, -t.leanX * 0.6);
+        dummy.scale.set(t.sc * 1.1, t.sc * 1.05, t.sc * 1.1);
+        dummy.updateMatrix();
+        canopyInst.setMatrixAt(idx, dummy.matrix);
+        tmpColor.setRGB(0.86 + t.tint * 0.2, 0.94 + t.tint * 0.14, 0.84 + t.tint * 0.16);
+        canopyInst.setColorAt(idx, tmpColor);
+      });
+      canopyInst.instanceMatrix.needsUpdate = true;
+      if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+      group.add(canopyInst);
+      disposables.push(canopyInst);
+    };
+    mountFar(farOakSpots, farOakTrunkGeo, oakTrunkMat, farOakCanopyGeo, oakCanopyMat, 8.9);
+    mountFar(farBirchSpots, farBirchTrunkGeo, birchTrunkMat, farBirchCanopyGeo, birchCanopyMat, 9.5);
+    mountFar(farPineSpots, null, null, farPineGeo, pineCanopyMat, 0);
   }
 
   // Mount Mossy Cliff Boulders & Roadside Undergrowth Ferns (2 draw calls total!)
@@ -1615,7 +1731,7 @@ export function buildLagoMap(
       dummy.scale.set(f.sc, f.sc * 0.75, f.sc);
       dummy.updateMatrix();
       fInst.setMatrixAt(idx, dummy.matrix);
-      tmpColor.setHSL(0.33 + ((idx * 13) % 10) * 0.006, 0.32, 0.32 + ((idx * 7) % 15) * 0.008);
+      tmpColor.setRGB(0.5 + ((idx * 13) % 10) * 0.014, 0.58, 0.48 + ((idx * 7) % 15) * 0.008);
       fInst.setColorAt(idx, tmpColor);
     });
     fInst.instanceMatrix.needsUpdate = true;
@@ -1775,13 +1891,13 @@ export function buildLagoMap(
   const envBase = () =>
     currentNight
       ? currentWeather === 'snow'
-        ? 0.72
-        : 0.60
+        ? 0.42
+        : 0.34
       : currentWeather === 'rain'
-        ? 1.15
+        ? 0.55
         : currentWeather === 'snow'
-          ? 1.40
-          : 1.85;
+          ? 0.8
+          : 1.05;
   const exposureFor = () =>
     currentNight
       ? currentWeather === 'snow'
@@ -1823,7 +1939,7 @@ export function buildLagoMap(
     roadUniforms.uSkyZenith.value, waterUniforms.uDeepColor.value,
     waterUniforms.uShallowColor.value, waterUniforms.uSkyColor.value,
     waterUniforms.uSunColor.value, waterUniforms.uFogColor.value,
-    leafUniforms.uLeafSunColor.value, roadMat.color,
+    leafUniforms.uLeafSunColor.value, leafUniforms.uLeafTint.value, roadMat.color,
     keyLight.color, hemiLight.color, hemiLight.groundColor, rimLight.color,
   ]) atmosphere.registerColor(c);
   const regNum = (get: () => number, set: (v: number) => void) =>
@@ -1841,6 +1957,8 @@ export function buildLagoMap(
   regNum(() => rimLight.intensity, (v) => { rimLight.intensity = v; });
   regNum(() => warmLanternMat.emissiveIntensity, (v) => { warmLanternMat.emissiveIntensity = v; });
   regNum(() => leafUniforms.uLeafStrength.value, (v) => { leafUniforms.uLeafStrength.value = v; });
+  regNum(() => leafUniforms.uLeafDesat.value, (v) => { leafUniforms.uLeafDesat.value = v; });
+  regNum(() => leafUniforms.uLeafSnow.value, (v) => { leafUniforms.uLeafSnow.value = v; });
   regNum(() => wheelPatchMat.opacity, (v) => { wheelPatchMat.opacity = v; });
   regNum(() => godRayMat.opacity, (v) => { godRayMat.opacity = v; });
   regNum(() => blobBaseOpacity, (v) => { blobBaseOpacity = v; });
@@ -1901,11 +2019,11 @@ export function buildLagoMap(
       waterUniforms.uSkyColor.value.set('#1c2a40');
       waterUniforms.uSunColor.value.set('#334766');
       waterUniforms.uFogColor.value.set(isSnow ? '#16222f' : '#0b111c');
-      waterUniforms.uFogDensity.value = isSnow ? 0.0042 : isRain ? 0.0046 : 0.0028;
+      waterUniforms.uFogDensity.value = isSnow ? 0.0046 : isRain ? 0.0050 : 0.0032;
 
       bgColor.set(isSnow ? '#131e2b' : '#0a101b');
       fogObj.color.set(isSnow ? '#16222f' : '#0b111c');
-      fogObj.density = isSnow ? 0.0042 : isRain ? 0.0046 : 0.0028;
+      fogObj.density = isSnow ? 0.0046 : isRain ? 0.0050 : 0.0032;
       scene.background = bgColor;
       scene.fog = fogObj;
 
@@ -1915,15 +2033,18 @@ export function buildLagoMap(
       hemiLight.groundColor.set(isSnow ? '#333e49' : '#080b10');
       hemiLight.intensity = isSnow ? 0.44 : isRain ? 0.24 : 0.32;
       rimLight.color.set('#7d94bd');
-      rimLight.intensity = 0.16;
+      rimLight.intensity = 0.30;
 
       warmLanternMat.emissiveIntensity = 3.2;
       leafUniforms.uLeafStrength.value = 0.0;
-      wheelPatchMat.opacity = 0.50;
+      leafUniforms.uLeafTint.value.setRGB(0.42, 0.52, 0.66);
+      leafUniforms.uLeafDesat.value = 0.55;
+      leafUniforms.uLeafSnow.value = isSnow ? 0.8 : 0.0;
+      wheelPatchMat.opacity = 0.60;
       godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 18.0;
-      blobBaseOpacity = 0.55;
-      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.72;
+      blobBaseOpacity = 0.62;
+      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.36;
     } else if (isSnow) {
       // Pale snow day over the lake: white-grey deck, cold diffuse
       // light, lanterns on, fog closing over the water.
@@ -1945,11 +2066,11 @@ export function buildLagoMap(
       waterUniforms.uSkyColor.value.set('#aebbc2');
       waterUniforms.uSunColor.value.set('#c3d2dc');
       waterUniforms.uFogColor.value.set('#c0cad1');
-      waterUniforms.uFogDensity.value = 0.0040;
+      waterUniforms.uFogDensity.value = 0.0044;
 
       bgColor.set('#c0cad1');
       fogObj.color.set('#c0cad1');
-      fogObj.density = 0.0040;
+      fogObj.density = 0.0044;
       scene.background = bgColor;
       scene.fog = fogObj;
 
@@ -1963,11 +2084,14 @@ export function buildLagoMap(
 
       warmLanternMat.emissiveIntensity = 2.6;
       leafUniforms.uLeafStrength.value = 0.04;
-      wheelPatchMat.opacity = 0.52;
+      leafUniforms.uLeafTint.value.setRGB(0.82, 0.90, 0.98);
+      leafUniforms.uLeafDesat.value = 0.45;
+      leafUniforms.uLeafSnow.value = 0.85;
+      wheelPatchMat.opacity = 0.58;
       godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 5.0;
-      blobBaseOpacity = 0.50;
-      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.50;
+      blobBaseOpacity = 0.56;
+      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.26;
     } else if (isRain) {
       skyUniforms.uZenith.value.set('#3d4a58');
       skyUniforms.uMidSky.value.set('#5f6c79');
@@ -1987,11 +2111,11 @@ export function buildLagoMap(
       waterUniforms.uSkyColor.value.set('#8f9ca6');
       waterUniforms.uSunColor.value.set('#b8c4ce');
       waterUniforms.uFogColor.value.set('#8b98a3');
-      waterUniforms.uFogDensity.value = 0.0042;
+      waterUniforms.uFogDensity.value = 0.0047;
 
       bgColor.set('#8b98a3');
       fogObj.color.set('#8b98a3');
-      fogObj.density = 0.0042;
+      fogObj.density = 0.0047;
       scene.background = bgColor;
       scene.fog = fogObj;
 
@@ -2005,11 +2129,14 @@ export function buildLagoMap(
 
       warmLanternMat.emissiveIntensity = 2.0;
       leafUniforms.uLeafStrength.value = 0.06;
-      wheelPatchMat.opacity = 0.62;
+      leafUniforms.uLeafTint.value.setRGB(0.66, 0.78, 0.88);
+      leafUniforms.uLeafDesat.value = 0.38;
+      leafUniforms.uLeafSnow.value = 0.0;
+      wheelPatchMat.opacity = 0.66;
       godRayMat.opacity = 0;
       for (const pl of lakePointLights) pl.intensity = 0;
-      blobBaseOpacity = 0.52;
-      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.56;
+      blobBaseOpacity = 0.58;
+      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.32;
     } else {
       // Blue-hour dusk forest (Hugo's Shorts reference): overcast cyan-grey
       // sky, diffuse cold light, no hard sun; warm lanterns/lights carry
@@ -2033,11 +2160,11 @@ export function buildLagoMap(
       waterUniforms.uSkyColor.value.set('#7d9aa8');
       waterUniforms.uSunColor.value.set('#e8c898');
       waterUniforms.uFogColor.value.set('#93aeb6');
-      waterUniforms.uFogDensity.value = 0.00215;
+      waterUniforms.uFogDensity.value = 0.0026;
 
       bgColor.set('#93aeb6');
       fogObj.color.set('#93aeb6');
-      fogObj.density = 0.00215; // aerial perspective, blue-grey distance
+      fogObj.density = 0.0026; // aerial perspective, blue-grey distance (deepened: forest layers separate)
       scene.background = bgColor;
       scene.fog = fogObj;
 
@@ -2053,18 +2180,19 @@ export function buildLagoMap(
 
       warmLanternMat.emissiveIntensity = 2.6; // amber lanterns already on at dusk
       leafUniforms.uLeafStrength.value = 0.16;
+      leafUniforms.uLeafTint.value.setRGB(0.88, 1.0, 0.94);
+      leafUniforms.uLeafDesat.value = 0.18;
+      leafUniforms.uLeafSnow.value = 0.0;
       wheelPatchMat.opacity = 0.72;
       godRayMat.opacity = 0.04;
       for (const pl of lakePointLights) pl.intensity = isSoftwareGl ? 0 : 7.0;
-      blobBaseOpacity = 0.58;
-      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.08;
+      blobBaseOpacity = 0.64;
+      if (primaryShadow.tailMat) primaryShadow.tailMat.opacity = 0.05;
     }
   };
 
   updateAtmosphere();
 
-  let contactAoEnabled = true;
-  let terrainRealisticPatched = false;
   const updateSingleShadow = (
     sh: ReturnType<typeof makeContactShadow>,
     visible: boolean,
@@ -2080,9 +2208,7 @@ export function buildLagoMap(
     sh.g.position.set(x, roadY, z);
     sh.g.rotation.y = yawRad;
     sh.m.scale.set(1, 1, Math.max(0.65, scaleZ));
-    sh.sMat.opacity = contactAoEnabled
-      ? Math.max(0.12, blobBaseOpacity * (1 - liftRatio * 0.7))
-      : 0;
+    sh.sMat.opacity = Math.max(0.12, blobBaseOpacity * (1 - liftRatio * 0.7));
   };
 
   return {
@@ -2110,15 +2236,19 @@ export function buildLagoMap(
     environmentIntensityBase: (theme: StudioTheme) =>
       theme.id === 'daylight'
         ? currentWeather === 'rain'
-          ? 1.15
+          ? 0.55
           : currentWeather === 'snow'
-            ? 1.40
-            : 1.85
+            ? 0.8
+            : 1.05
         : currentWeather === 'snow'
-          ? 0.72
-          : 0.60,
+          ? 0.42
+          : 0.34,
     setSnowAmount: (amount: number) => {
-      roadUniforms.uSnowAmount.value = Math.max(0, Math.min(1, amount));
+      const a = Math.max(0, Math.min(1, amount));
+      roadUniforms.uSnowAmount.value = a;
+      // Canopy snow builds with the ground layer (~52 s), not with
+      // the 5 s weather transition that used to whiten trees at once.
+      leafUniforms.uLeafSnow.value = a * 0.85;
     },
     setWeather: (weather: WeatherId) => {
       currentWeather = weather;
@@ -2202,7 +2332,7 @@ export function buildLagoMap(
       for (let i = 0; i < wheelPatchMeshes.length; i++) {
         const wm = wheelPatchMeshes[i];
         const w = wheels[i];
-        if (!w || !w.grounded || !contactAoEnabled) {
+        if (!w || !w.grounded) {
           wm.visible = false;
           continue;
         }
@@ -2228,56 +2358,7 @@ export function buildLagoMap(
       leafUniforms.uLeafTime.value = skyElapsed;
       roadUniforms.uRainTime.value = skyElapsed;
       waterUniforms.uTime.value = skyElapsed;
-      waterUniforms.uSunDir.value.copy(skyUniforms.uSunDir.value);
     },
-    setSoftShadows: (soft: boolean) => {
-      keyLight.shadow.radius = soft ? 2.8 : 0;
-    },
-    setContactAoEnabled: (enabled: boolean) => {
-      contactAoEnabled = enabled;
-      if (!enabled) {
-        for (const wm of wheelPatchMeshes) wm.visible = false;
-      }
-    },
-    setRealisticGraphics: (config, bundle, sharedUniforms) => {
-      if (!terrainRealisticPatched) {
-        terrainRealisticPatched = true;
-        terrainMat.normalMap = bundle.normalMap;
-        terrainMat.normalScale.set(0.85, 0.85);
-        terrainMat.roughnessMap = bundle.roughnessMap;
-        patchMaterialForRealism(terrainMat, sharedUniforms, {
-          key: 'lago-terrain',
-          noiseScale: 0.07,
-          noiseAmp: 0.24,
-          cavityAmp: 0.50,
-          rimAmp: 0.22,
-          rimPower: 3.2,
-          causticsBelowY: LAGO_SPEC.waterLevelY + 0.75,
-        });
-      }
-      if (config.normalMapping) {
-        terrainMat.normalScale.set(0.85, 0.85);
-      } else {
-        terrainMat.normalScale.set(0, 0);
-      }
-      const desiredRough = config.roughnessMaps
-        ? bundle.roughnessMap
-        : bundle.neutralRoughnessMap;
-      if (terrainMat.roughnessMap !== desiredRough) {
-        terrainMat.roughnessMap = desiredRough;
-      }
-      // Subsurface scattering on Bosco Verde foliage
-      leafUniforms.uSssMultiplier.value = config.subsurfaceScattering ? 1.0 : 0.0;
-      // Planar reflection & caustics on Lago di Sera water
-      waterUniforms.uPlanarReflectionStrength.value =
-        config.planarReflection && !isSoftwareGl ? 1.0 : 0.0;
-      waterUniforms.uCausticsStrength.value = config.waterCaustics ? 1.0 : 0.0;
-    },
-    getSunDirection: () => skyUniforms.uSunDir.value,
-    getSunColor: () => keyLight.color,
-    getFogColor: () =>
-      (scene.fog as THREE.Fog | THREE.FogExp2 | undefined)?.color ??
-      waterUniforms.uFogColor.value,
     dispose: () => {
       scene.remove(group, keyLight, keyLight.target, hemiLight, rimLight, ...lakePointLights);
       for (const d of disposables) d.dispose();

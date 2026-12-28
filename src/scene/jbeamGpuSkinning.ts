@@ -44,7 +44,9 @@ export class JBeamGpuSkinningState {
     uWiperClear: { value: number };
     uWiperBounds: { value: THREE.Vector4 };
     uWiperZRange: { value: THREE.Vector2 };
-    uWiperPivotX: { value: number };
+    uWiperPivotXs: { value: THREE.Vector2 };
+    uWiperTipRadii: { value: THREE.Vector2 };
+    uWiperSlopeScale: { value: number };
   };
 
   private readonly patchedMaterials = new WeakSet<THREE.Material>();
@@ -107,7 +109,10 @@ export class JBeamGpuSkinningState {
       // minX, maxX, cowlY, topY of the windshield (car-local metres).
       uWiperBounds: { value: new THREE.Vector4(-0.67, 0.67, 0.94, 1.42) },
       uWiperZRange: { value: new THREE.Vector2(0.37, 0.83) },
-      uWiperPivotX: { value: 0.35 },
+      // Tandem pivots [driver, passenger] + blade tip radii (metres).
+      uWiperPivotXs: { value: new THREE.Vector2(0.26, -0.16) },
+      uWiperTipRadii: { value: new THREE.Vector2(0.66, 0.5) },
+      uWiperSlopeScale: { value: 1.13 },
     };
 
     // Dedicated GPU-deformed shadow depth material so real-time car shadows match crumpled bodywork!
@@ -146,16 +151,23 @@ export class JBeamGpuSkinningState {
     prevAngle01: number,
     clearAmount: number,
     bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number } | null,
-    pivotX: number
+    pivotXs: readonly [number, number],
+    tipRadii: readonly [number, number]
   ): void {
     this.uniforms.uWiperAngle.value = Math.max(0, Math.min(1, angle01));
     this.uniforms.uWiperPrevAngle.value = Math.max(0, Math.min(1, prevAngle01));
     this.uniforms.uWiperClear.value = Math.max(0, Math.min(1, clearAmount));
     if (bounds) {
-      this.uniforms.uWiperBounds.value.set(bounds.minX, bounds.maxX, bounds.minY + 0.02, bounds.maxY);
+      // Sector origin = wiper pivot height: glass bottom edge minus
+      // the rig's 35 mm down-slope pivot drop (vertical component).
+      this.uniforms.uWiperBounds.value.set(bounds.minX, bounds.maxX, bounds.minY - 0.006, bounds.maxY);
       this.uniforms.uWiperZRange.value.set(bounds.minZ - 0.05, bounds.maxZ + 0.05);
+      const dy = Math.max(0.1, bounds.maxY - bounds.minY);
+      const dz = Math.max(0.02, bounds.maxZ - bounds.minZ);
+      this.uniforms.uWiperSlopeScale.value = Math.hypot(dy, dz) / dy;
     }
-    this.uniforms.uWiperPivotX.value = pivotX;
+    this.uniforms.uWiperPivotXs.value.set(pivotXs[0], pivotXs[1]);
+    this.uniforms.uWiperTipRadii.value.set(tipRadii[0], tipRadii[1]);
   }
 
   public setNodeRestPositions(restPositions: Float32Array): void {
@@ -361,6 +373,7 @@ uniform float uChassisSplitActive;
 uniform float uChassisSplitZ;
 uniform vec3 uRearSplitOffset;
 uniform mat3 uRearSplitRot;
+uniform float uSnowAmount;
 
 attribute vec3 aRestCarPos;
 attribute vec4 aNodeIdx0;
@@ -376,6 +389,23 @@ varying vec3 vJBeamRestNorm;
 varying float vJBeamCreaseWave;
 varying float vJBeamImpactAngle;
 varying float vJBeamBend;
+
+// Snow layer thickness (m) on top panels: a dusting is paint-flat,
+// the deep phase piles up to ~4.5 cm on hood/trunk and ~3 cm on the
+// roof/glass so the silhouette itself grows (Hugo 2026-12-27: snow
+// must be able to build higher on the bodywork). Zones mirror the
+// fragment snow mask (hood/trunk positional, roof facing-gated so
+// the headliner never rises).
+float jbeamSnowThickness(vec3 restPos, float restNormY) {
+  if (uSnowAmount <= 0.01) return 0.0;
+  float zoneHood = smoothstep(0.95, 1.25, restPos.z) * smoothstep(0.70, 0.84, restPos.y);
+  float zoneTrunk = smoothstep(1.35, 1.65, -restPos.z) * smoothstep(0.80, 0.92, restPos.y);
+  float zoneRoof = smoothstep(1.22, 1.32, restPos.y) *
+    smoothstep(0.06, 0.36, restNormY) * 0.7;
+  float zone = max(zoneHood, max(zoneRoof, zoneTrunk));
+  float depth = smoothstep(0.35, 1.0, uSnowAmount);
+  return zone * (0.008 * uSnowAmount + 0.037 * depth);
+}
 
 vec4 jbeamFetchRow0(float idx) {
   return texelFetch(uJBeamTex, ivec2(int(idx + 0.5), 0), 0);
@@ -828,10 +858,10 @@ export function patchMaterialForJBeamGpuSkinning(
 ): void {
   const prevCompile = mat.onBeforeCompile;
   const cacheSuffix = isDepthOnly
-    ? 'jbeam-gpu-depth-v12'
+    ? 'jbeam-gpu-depth-v13'
     : isCarPaint
-      ? 'jbeam-gpu-paint-v12'
-      : 'jbeam-gpu-std-v12';
+      ? 'jbeam-gpu-paint-v13'
+      : 'jbeam-gpu-std-v13';
 
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
@@ -863,7 +893,9 @@ export function patchMaterialForJBeamGpuSkinning(
     shader.uniforms.uWiperClear = state.uniforms.uWiperClear;
     shader.uniforms.uWiperBounds = state.uniforms.uWiperBounds;
     shader.uniforms.uWiperZRange = state.uniforms.uWiperZRange;
-    shader.uniforms.uWiperPivotX = state.uniforms.uWiperPivotX;
+    shader.uniforms.uWiperPivotXs = state.uniforms.uWiperPivotXs;
+    shader.uniforms.uWiperTipRadii = state.uniforms.uWiperTipRadii;
+    shader.uniforms.uWiperSlopeScale = state.uniforms.uWiperSlopeScale;
 
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
@@ -941,6 +973,7 @@ export function patchMaterialForJBeamGpuSkinning(
           if (jbRes.applied) {
             transformed += jbRes.posDelta;
           }
+          transformed.y += jbeamSnowThickness(aRestCarPos, vJBeamRestNorm.y);
           if (uChassisSplitActive > 0.5 && aRestCarPos.z < uChassisSplitZ) {
             vec3 splitPivot = vec3(0.0, 0.55, uChassisSplitZ);
             transformed = uRearSplitRot * (transformed - splitPivot) + splitPivot + uRearSplitOffset;
@@ -989,7 +1022,9 @@ export function patchMaterialForJBeamGpuSkinning(
       uniform float uWiperClear;
       uniform vec4 uWiperBounds;
       uniform vec2 uWiperZRange;
-      uniform float uWiperPivotX;
+      uniform vec2 uWiperPivotXs;
+      uniform vec2 uWiperTipRadii;
+      uniform float uWiperSlopeScale;
       varying float vJBeamDmg;
       varying float vJBeamSoot;
       varying vec3 vJBeamRestPos;
@@ -1128,8 +1163,9 @@ export function patchMaterialForJBeamGpuSkinning(
       // Top faces (hood/roof/trunk/glass/mirrors) whiten patchily as
       // amount grows; snow packs into the wheel arches; brown-grey
       // spray fans out low behind each wheel and over the rear face.
-      // Exterior gate keeps the cabin (seats/dash) snow-free. No pow()
-      // of a possibly-negative base anywhere (NaN guard, see rain).
+      // Exterior gate + roof facing gate keep the cabin (seats/dash/
+      // headliner/visors) snow-free. No pow() of a possibly-negative
+      // base anywhere (NaN guard, see rain).
       vec2 jbeamEvalSnowDirt(vec3 restPos, vec3 restNorm, float amount, float dirt) {
         float exterior = clamp(
           max(max(abs(restPos.x) - 0.58, restPos.y - 1.04), abs(restPos.z) - 1.95) * 6.0,
@@ -1144,12 +1180,25 @@ export function patchMaterialForJBeamGpuSkinning(
         float topFace = smoothstep(0.46, 0.82, restNorm.y);
         float heightGate = smoothstep(0.52, 0.92, restPos.y);
         float cover = smoothstep(1.02 - amount * 1.15, 1.22 - amount * 1.15, patchN);
-        // restNorm is mesh-local (GLB node axes), so hood/roof/trunk
-        // zones in car space carry the cover where normals mislead.
-        float zoneTop = max(
-          smoothstep(0.95, 1.25, restPos.z) * smoothstep(0.70, 0.84, restPos.y),
-          max(smoothstep(1.22, 1.32, restPos.y),
-              smoothstep(1.35, 1.65, -restPos.z) * smoothstep(0.80, 0.92, restPos.y)));
+        // Positional hood/trunk zones in car space carry the cover
+        // where skin normals mislead: restNorm is baked car-space
+        // (loadGltfCar bake), but hood/trunk top skin normals are
+        // largely flipped (hood ~65-76% restNorm.y < -0.3 on
+        // G82/F82/X7), so no facing gate there.
+        float zoneHood = smoothstep(0.95, 1.25, restPos.z) * smoothstep(0.70, 0.84, restPos.y);
+        float zoneTrunk = smoothstep(1.35, 1.65, -restPos.z) * smoothstep(0.80, 0.92, restPos.y);
+        // Roof band MUST be facing-gated: the headliner and sun-visor
+        // undersides share the roof skin's y band (G82/F82 interior
+        // up to y~1.39-1.41 vs roof skin 1.30-1.44, visors 1.27-1.32;
+        // X7 headliner ~1.7-1.8 vs roof 1.73-1.83), so position alone
+        // turned the cockpit ceiling into a white slab. They face
+        // DOWN (interior cabin-top mean restNorm.y ~-0.4), while roof
+        // skin faces up on all three models (mean +0.77..+0.99), as
+        // do windshield/backlight (+0.84..+0.96, kept snowy). The
+        // gate only sheds snow from near-vertical roof edges.
+        float roofFacing = smoothstep(0.06, 0.36, restNorm.y);
+        float zoneRoof = smoothstep(1.22, 1.32, restPos.y) * roofFacing;
+        float zoneTop = max(zoneHood, max(zoneRoof, zoneTrunk));
         float snow = max(topFace * heightGate, zoneTop) * cover;
         // Packed snow ring inside the wheel arches.
         vec2 dF = vec2(restPos.z - 1.53, restPos.y - 0.34);
@@ -1175,16 +1224,19 @@ export function patchMaterialForJBeamGpuSkinning(
       // just behind the blade, refilling with angular distance. Only
       // evaluated inside the windshield restPos box. No pow() of a
       // possibly-negative base (NaN guard, see rain).
-      float jbeamWiperSector(vec3 restPos, float pivotX, float parkRad, float curRad) {
-        float sy = (restPos.y - uWiperBounds.z) * 1.13;
+      float jbeamWiperSector(vec3 restPos, float pivotX, float tipR, float fromRad, float curRad) {
+        float sy = (restPos.y - uWiperBounds.z) * uWiperSlopeScale;
         float dx = restPos.x - pivotX;
         float r = length(vec2(dx, sy));
-        float radial = smoothstep(0.02, 0.10, r) * smoothstep(0.72, 0.62, r);
+        float innerR = max(0.02, tipR - 0.58);
+        float radial = smoothstep(innerR, innerR + 0.09, r) * smoothstep(tipR + 0.02, tipR - 0.07, r);
         if (radial <= 0.001) return 0.0;
+        // Angle from vertical, positive toward the passenger side:
+        // same convention as the tandem rig (park ~+87deg, top ~-27deg).
         float psi = atan(-dx, max(sy, 0.001));
-        float lo = min(parkRad, curRad);
-        float hi = max(parkRad, curRad);
-        float sector = smoothstep(lo - 0.06, lo + 0.04, psi) * smoothstep(hi + 0.06, hi - 0.04, psi);
+        float lo = min(fromRad, curRad);
+        float hi = max(fromRad, curRad);
+        float sector = smoothstep(lo - 0.05, lo + 0.03, psi) * smoothstep(hi + 0.05, hi - 0.03, psi);
         float behind = abs(psi - curRad);
         float refill = 0.55 + 0.45 * exp(-behind * 1.8);
         return sector * radial * refill;
@@ -1194,17 +1246,22 @@ export function patchMaterialForJBeamGpuSkinning(
         if (restPos.x < uWiperBounds.x || restPos.x > uWiperBounds.y ||
             restPos.y < uWiperBounds.z - 0.04 || restPos.y > uWiperBounds.w + 0.03 ||
             restPos.z < uWiperZRange.x || restPos.z > uWiperZRange.y) return 0.0;
-        float parkRad = 1.4312; // 82 deg
-        float curRad = mix(parkRad, -0.2094, uWiperAngle); // to -12 deg
-        float prevRad = mix(parkRad, -0.2094, uWiperPrevAngle);
+        // Per-blade park/top from WIPER_BLADES (wiperSystem.ts):
+        // driver 85.5 -> -29 deg, passenger 89 -> -25.5 deg, tandem.
+        float parkD = 1.4923; float topD = -0.5061;
+        float parkP = 1.5533; float topP = -0.4451;
+        float curD = mix(parkD, topD, uWiperAngle);
+        float prevD = mix(parkD, topD, uWiperPrevAngle);
+        float curP = mix(parkP, topP, uWiperAngle);
+        float prevP = mix(parkP, topP, uWiperPrevAngle);
         // Just-swept sector (prev -> current) is fully clear; the rest
         // of the swept arc refills behind the blade.
         float swept = max(
-          jbeamWiperSector(restPos, uWiperPivotX, prevRad, curRad),
-          jbeamWiperSector(restPos, -uWiperPivotX, -prevRad, -curRad));
+          jbeamWiperSector(restPos, uWiperPivotXs.x, uWiperTipRadii.x, prevD, curD),
+          jbeamWiperSector(restPos, uWiperPivotXs.y, uWiperTipRadii.y, prevP, curP));
         float arc = max(
-          jbeamWiperSector(restPos, uWiperPivotX, parkRad, curRad),
-          jbeamWiperSector(restPos, -uWiperPivotX, -parkRad, -curRad));
+          jbeamWiperSector(restPos, uWiperPivotXs.x, uWiperTipRadii.x, parkD, curD),
+          jbeamWiperSector(restPos, uWiperPivotXs.y, uWiperTipRadii.y, parkP, curP));
         return clamp(max(swept, arc * 0.82), 0.0, 1.0) * uWiperClear;
       }
       // Snow ridge piled at the park line along the cowl.
@@ -1386,9 +1443,10 @@ export function patchMaterialForJBeamGpuSkinning(
             float jbNdv = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
             float jbInv = 1.0 - jbNdv;
             float jbFresnel = jbInv * jbInv * jbInv;
-            // Gentle lower-rocker AO only; keep grazing clearcoat Fresnel reflections at 100% full brightness
-            float jbLowerAO = mix(0.90, 1.0, smoothstep(0.08, 0.42, vJBeamRestPos.y));
-            outgoingLight *= jbLowerAO;
+            // Two-stage automotive metallic flop: richer deep pigment at grazing angles & subtle lower-rocker ground AO
+            float jbLowerAO = mix(0.84, 1.0, smoothstep(0.08, 0.46, vJBeamRestPos.y));
+            float jbFlop = mix(1.0, 0.82, jbFresnel * 0.52);
+            outgoingLight *= jbLowerAO * jbFlop;
             float jbLuma = dot(outgoingLight, vec3(0.299, 0.587, 0.114));
             if (jbLuma > 0.24) {
               float jbHighlightGate = smoothstep(0.24, 0.88, jbLuma);

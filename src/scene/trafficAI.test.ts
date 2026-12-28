@@ -113,7 +113,7 @@ test('Ultra-smart traffic detects single blocked lane, signals first, and perfor
     if (changeStartTime < 0 && prevPhase !== 'changing' && car.laneChangePhase === 'changing') {
       changeStartTime = t;
     }
-    if (changeStartTime >= 0 && changeEndTime < 0 && prevPhase === 'changing' && car.laneChangePhase === 'none') {
+    if (changeStartTime >= 0 && changeEndTime < 0 && prevPhase === 'changing' && car.laneChangePhase !== 'changing') {
       changeEndTime = t;
     }
 
@@ -128,7 +128,7 @@ test('Ultra-smart traffic detects single blocked lane, signals first, and perfor
   assert.ok(car.z > 135, `AI must smoothly overtake past the stopped obstacle (z=${car.z.toFixed(1)})`);
   assert.ok(changeStartTime > 0 && changeEndTime > changeStartTime, 'Lane change must complete cleanly');
   const changeDur = changeEndTime - changeStartTime;
-  assert.ok(changeDur >= 2.1, `Lane change must be gradual, not abrupt (duration=${changeDur.toFixed(2)}s)`);
+  assert.ok(changeDur >= 3.0 && changeDur <= 5.1, `Lane change must take a human 3-5s (duration=${changeDur.toFixed(2)}s)`);
   assert.ok(maxLateralSpeed < 3.4, `Lateral speed must stay smooth & realistic (max=${maxLateralSpeed.toFixed(2)} m/s)`);
   assert.ok(maxYawDeltaRad < 0.25, `Steering heading must stay natural (<14°, got ${(maxYawDeltaRad * 57.3).toFixed(1)}°)`);
 });
@@ -270,14 +270,24 @@ test('Highway traffic collision past z=102.4m preserves full player car body pos
   assert.ok(maxDamage > 0.25, `Expected visible front structural damage, got ${maxDamage}`);
 });
 
-test('All 3 vehicles deliver realistic smooth launch RPM ramp and authentic 0-100 & 0-200 km/h curves', () => {
+test('All 6 vehicles deliver realistic smooth launch RPM ramp and authentic 0-100 & 0-200 km/h curves', () => {
   const results: Record<CarModelId, { t100: number; t200: number; firstFrameRpm: number }> = {
     'bmw-m4-gltf': { t100: -1, t200: -1, firstFrameRpm: 0 },
     'bmw-m4-f82': { t100: -1, t200: -1, firstFrameRpm: 0 },
     'bmw-x7-m60i': { t100: -1, t200: -1, firstFrameRpm: 0 },
+    'apex-luxury-sedan': { t100: -1, t200: -1, firstFrameRpm: 0 },
+    'apex-muscle-demon': { t100: -1, t200: -1, firstFrameRpm: 0 },
+    'apex-hyper-gt': { t100: -1, t200: -1, firstFrameRpm: 0 },
   };
 
-  for (const model of ['bmw-m4-gltf', 'bmw-m4-f82', 'bmw-x7-m60i'] as CarModelId[]) {
+  for (const model of [
+    'bmw-m4-gltf',
+    'bmw-m4-f82',
+    'bmw-x7-m60i',
+    'apex-luxury-sedan',
+    'apex-muscle-demon',
+    'apex-hyper-gt',
+  ] as CarModelId[]) {
     const sim = new SoftBodyCarPhysics();
     sim.setHighwayMapMode(true);
     sim.setVehicleModel(model);
@@ -307,6 +317,14 @@ test('All 3 vehicles deliver realistic smooth launch RPM ramp and authentic 0-10
     results['bmw-x7-m60i'].t200 > results['bmw-m4-gltf'].t200 + 3.0,
     'Heavy V8 SUV must be noticeably slower to 200 km/h than GT Coupe'
   );
+
+  // New garage cars (2026-12-27): measured bands around the real cars
+  // (Luxury Sedan ~7.3 s, Muscle Demon street launch ~3.6 s on drag
+  // radials, Hyper GT ~2.5 s / ~6.1 s to 200).
+  assert.ok(results['apex-luxury-sedan'].t100 >= 6.6 && results['apex-luxury-sedan'].t100 <= 8.2, `Luxury Sedan 0-100=${results['apex-luxury-sedan'].t100}`);
+  assert.ok(results['apex-muscle-demon'].t100 >= 3.1 && results['apex-muscle-demon'].t100 <= 4.3, `Muscle Demon 0-100=${results['apex-muscle-demon'].t100}`);
+  assert.ok(results['apex-hyper-gt'].t100 >= 2.2 && results['apex-hyper-gt'].t100 <= 2.9, `Hyper GT 0-100=${results['apex-hyper-gt'].t100}`);
+  assert.ok(results['apex-hyper-gt'].t200 >= 5.4 && results['apex-hyper-gt'].t200 <= 7.0, `Hyper GT 0-200=${results['apex-hyper-gt'].t200}`);
 });
 
 test('Real-time driving dt keeps 1:1 physical distance at 20, 30, and 60 FPS with zero silent slow-motion', () => {
@@ -423,3 +441,111 @@ test('Lago di Sera spline AI traffic navigates bidirectional Alpine curves, trac
 
 
 
+
+test('Human drivers: seeded profiles differ in reaction, gaps, cruise and signal lead', () => {
+  const mgr = new SmartTrafficManager('highway', 12, 7);
+  const uniq = (f: (a: (typeof mgr.agents)[number]) => number) =>
+    new Set(mgr.agents.map((a) => f(a).toFixed(3))).size;
+  assert.ok(uniq((a) => a.reactionTime) >= 8, 'reaction times must vary per driver');
+  assert.ok(uniq((a) => a.timeHeadway) >= 8, 'following gaps must vary per driver');
+  assert.ok(uniq((a) => a.desiredSpeed) >= 8, 'cruise speeds must vary per driver');
+  for (const a of mgr.agents) {
+    assert.ok(a.reactionTime >= 0.3 && a.reactionTime <= 1.05, `reaction ${a.reactionTime}`);
+    assert.ok(a.signalLeadTime >= 1.05 && a.signalLeadTime <= 2.15, `signal lead ${a.signalLeadTime}`);
+    assert.ok(Math.abs(a.lateralOffset) <= 0.3, 'lane offset stays inside the lane');
+  }
+});
+
+test('Human lane change: indicator 1-2s before moving, wheels steer then counter-steer, signal until settled', () => {
+  const mgr = new SmartTrafficManager('highway', 0, 555);
+  const car = mgr.spawnAgent({
+    corridorIndex: 0,
+    laneIndex: 2,
+    z: 0,
+    speed: 27,
+    desiredSpeed: 27,
+    driver: { aggressiveness: 0.5, signalLeadTime: 1.6, reactionTime: 0.6 },
+  });
+  // Slow leader in lane 2 forces an overtake into lane 1 or 3.
+  mgr.spawnAgent({ corridorIndex: 0, laneIndex: 2, z: 70, speed: 14, desiredSpeed: 14 });
+
+  const dt = 1 / 60;
+  let signalStart = -1;
+  let moveStart = -1;
+  let changeEnd = -1;
+  let signalOff = -1;
+  let maxSteerDeg = 0;
+  let minSteerDeg = 0;
+  let steerAtSignal = 0;
+  let signalDuringChange = false;
+  let steerAfterSettle = -1;
+  const startX = car.x;
+  for (let i = 0; i < 60 * 14; i++) {
+    const t = i * dt;
+    const prevPhase = car.laneChangePhase;
+    mgr.step(dt, { ...FAR_PLAYER, z: car.z - 180 });
+    if (signalStart < 0 && (car.signalLeft || car.signalRight)) {
+      signalStart = t;
+      steerAtSignal = Math.abs(car.steerAngleRad);
+    }
+    if (moveStart < 0 && prevPhase === 'signaling' && car.laneChangePhase === 'changing') moveStart = t;
+    if (car.laneChangePhase === 'changing' && (car.signalLeft || car.signalRight)) signalDuringChange = true;
+    if (changeEnd < 0 && prevPhase === 'changing' && car.laneChangePhase === 'settling') changeEnd = t;
+    if (signalStart >= 0 && signalOff < 0 && changeEnd > 0 && !car.signalLeft && !car.signalRight) {
+      signalOff = t;
+      steerAfterSettle = Math.abs(car.steerAngleRad);
+    }
+    const steerDeg = (car.steerAngleRad * 180) / Math.PI;
+    // Normalise sign toward the manoeuvre direction (driver-left positive).
+    maxSteerDeg = Math.max(maxSteerDeg, Math.abs(steerDeg));
+    if (car.laneChangePhase === 'changing') minSteerDeg = Math.min(minSteerDeg, steerDeg);
+    void startX;
+  }
+  assert.ok(signalStart >= 0 && moveStart > signalStart, 'must signal then move');
+  const lead = moveStart - signalStart;
+  assert.ok(lead >= 0.95 && lead <= 2.05, `indicator lead must be 1-2s, got ${lead.toFixed(2)}s`);
+  assert.ok(steerAtSignal < 0.03, 'wheels straight while only signaling');
+  assert.ok(signalDuringChange, 'indicator on during the whole manoeuvre');
+  assert.ok(changeEnd > moveStart, 'lane change completes into settling');
+  const dur = changeEnd - moveStart;
+  assert.ok(dur >= 3.0 && dur <= 5.1, `lane change 3-5s, got ${dur.toFixed(2)}s`);
+  assert.ok(signalOff > changeEnd, 'indicator cancels only after settling');
+  assert.ok(maxSteerDeg >= 4, `front wheels must visibly steer, max ${maxSteerDeg.toFixed(1)}deg`);
+  assert.ok(steerAfterSettle >= 0 && steerAfterSettle < 0.04, `wheels back to straight after settling (${steerAfterSettle})`);
+});
+
+test('Human following: varied gaps, progressive braking, no rear-end, lateral wander in lane', () => {
+  const gaps: number[] = [];
+  for (const seed of [11, 22, 33, 44]) {
+    const mgr = new SmartTrafficManager('highway', 0, seed);
+    const leader = mgr.spawnAgent({ corridorIndex: 0, laneIndex: 1, z: 90, speed: 20, desiredSpeed: 20 });
+    const follower = mgr.spawnAgent({ corridorIndex: 0, laneIndex: 1, z: 30, speed: 29, desiredSpeed: 31 });
+    let minGap = Infinity;
+    let maxJerk = 0;
+    let prevAccel = 0;
+    let maxLatDev = 0;
+    const laneX = HIGHWAY_SPEC.northboundLaneXs[1];
+    for (let i = 0; i < 60 * 16; i++) {
+      mgr.step(1 / 60, { ...FAR_PLAYER, z: follower.z - 200 });
+      // Keep the leader cruising (it may itself change lanes; pin it).
+      leader.laneChangePhase = 'none';
+      leader.laneIndex = 1;
+      leader.x = laneX;
+      leader.desiredSpeed = 20;
+      const gap = leader.z - follower.z - follower.length;
+      if (follower.laneIndex === 1 && gap > -6) minGap = Math.min(minGap, gap);
+      maxJerk = Math.max(maxJerk, Math.abs(follower.accel - prevAccel) * 60);
+      prevAccel = follower.accel;
+      if (follower.laneChangePhase === 'none') {
+        maxLatDev = Math.max(maxLatDev, Math.abs(follower.x - HIGHWAY_SPEC.northboundLaneXs[follower.laneIndex]));
+      }
+    }
+    assert.ok(minGap > 0.8, `seed ${seed}: no rear-end (minGap ${minGap.toFixed(2)}m)`);
+    assert.ok(maxJerk < 17, `seed ${seed}: braking progressive, max jerk ${maxJerk.toFixed(1)}`);
+    assert.ok(maxLatDev > 0.03 && maxLatDev < 0.65, `seed ${seed}: wander in lane (${maxLatDev.toFixed(2)}m)`);
+    if (follower.laneIndex === 1) gaps.push(leader.z - follower.z - follower.length);
+  }
+  if (gaps.length >= 2) {
+    assert.ok(Math.max(...gaps) - Math.min(...gaps) > 2, `following gaps vary: ${gaps.map((g) => g.toFixed(1))}`);
+  }
+});

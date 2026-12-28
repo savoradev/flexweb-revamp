@@ -4,6 +4,7 @@ import {
   CENTER_SCREEN_CORRECTION,
   DIAL_CORRECTION,
   dialOvalCorrection,
+  originalNeedleAngleRad,
 } from './dashboardCluster';
 
 // Hugo 2026-12-26: oval speedometer. Canvas bbox-mapped onto a screen
@@ -37,4 +38,17 @@ test('centre screen correction matches its own surface', () => {
   // Degenerate inputs fall back to no correction, never NaN.
   assert.equal(dialOvalCorrection(0, 0, 0, 0, 0), 1);
   assert.ok(Number.isFinite(dialOvalCorrection(1, 0, 0, 640, 320)));
+});
+
+// Hugo 2026-12-27: cars with an original cluster keep it (no added
+// speedometer). F82 original needles rest pointing up; the dial
+// faces sweep 270deg from lower-left (0) to lower-right (full).
+test('original F82 needle angle maps rest-up needles onto the dial sweep', () => {
+  const deg = (r: number) => (r * 180) / Math.PI;
+  assert.ok(Math.abs(deg(originalNeedleAngleRad(0)) - 135) < 1e-9);
+  assert.ok(Math.abs(deg(originalNeedleAngleRad(0.5))) < 1e-9);
+  assert.ok(Math.abs(deg(originalNeedleAngleRad(1)) + 135) < 1e-9);
+  // Clamped, never wraps past the dial stops.
+  assert.equal(originalNeedleAngleRad(-1), originalNeedleAngleRad(0));
+  assert.equal(originalNeedleAngleRad(2), originalNeedleAngleRad(1));
 });

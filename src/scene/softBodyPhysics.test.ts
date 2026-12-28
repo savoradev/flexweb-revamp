@@ -723,11 +723,22 @@ test('BeamNG Free-Drive: S58 acceleration, ZF 8-speed upshifts, steering yaw, br
   assert.ok(tImpact.frontalCrushCm >= 30, `Free-drive wall collision must crush front structure (>=30cm), got ${tImpact.frontalCrushCm.toFixed(1)}cm`);
 });
 
-test('Procedural BMW removed: CAR_MODELS contains only real 3D HD BMW models (G82, F82, X7)', () => {
+test('Garage contains only real 3D HD models with generic debadged names (6 cars)', () => {
   const ids = CAR_MODELS.map((m) => m.id);
-  assert.deepEqual(ids, ['bmw-m4-gltf', 'bmw-m4-f82', 'bmw-x7-m60i']);
+  assert.deepEqual(ids, [
+    'bmw-m4-gltf',
+    'bmw-m4-f82',
+    'bmw-x7-m60i',
+    'apex-luxury-sedan',
+    'apex-muscle-demon',
+    'apex-hyper-gt',
+  ]);
   for (const m of CAR_MODELS) {
     assert.ok(m.modelUrl.length > 0, `Model ${m.id} must have a valid 3D modelUrl`);
+    assert.ok(
+      !/bmw|mercedes|benz|dodge|challenger|bugatti|chiron/i.test(m.name + m.shortLabel),
+      `Garage name must stay generic (no brand): ${m.name}`
+    );
   }
 });
 

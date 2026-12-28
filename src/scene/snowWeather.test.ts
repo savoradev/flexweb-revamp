@@ -1,13 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { SoftBodyCarPhysics } from './softBodyPhysics';
 import {
+  SNOW_CAR_MELT_SEC,
+  SNOW_CAR_RISE_SEC,
   SNOW_GRIP_SCALE,
+  SNOW_GROUND_MELT_SEC,
+  SNOW_GROUND_RISE_SEC,
   SNOW_TRACK_PROFILE,
+  snowDepth01,
   snowGripForAmount,
   snowRollingForAmount,
+  snowTrackBermExtraM,
   snowTrackFade,
   snowTrackProfileHeight,
+  snowTrackRefillSec,
   stepAccumulation,
 } from './snowSystem';
 import { gridLampLevel } from './atmosphereTransition';
@@ -20,7 +28,7 @@ test('snow grip/rolling helpers: dry is exact, full snow is slippery', () => {
   assert.equal(snowGripForAmount(0), 1);
   assert.equal(snowRollingForAmount(0), 0);
   assert.equal(snowGripForAmount(1), SNOW_GRIP_SCALE);
-  assert.ok(SNOW_GRIP_SCALE >= 0.3 && SNOW_GRIP_SCALE <= 0.45);
+  assert.ok(SNOW_GRIP_SCALE >= 0.3 && SNOW_GRIP_SCALE <= 0.4);
   assert.ok(snowGripForAmount(0.5) > SNOW_GRIP_SCALE && snowGripForAmount(0.5) < 1);
   assert.ok(snowRollingForAmount(1) > 0.02);
   // Out-of-range amounts clamp instead of producing NaN grip.
@@ -28,16 +36,31 @@ test('snow grip/rolling helpers: dry is exact, full snow is slippery', () => {
   assert.equal(snowGripForAmount(-2), 1);
 });
 
-test('accumulation integrator: progressive cover and melt, exact ends', () => {
-  let a = 0;
-  for (let i = 0; i < 22 * 60; i++) a = stepAccumulation(a, 1, 1 / 60, 1 / 22, 1 / 28);
-  assert.ok(Math.abs(a - 1) < 1e-9, `full cover after 22 s, got ${a}`);
-  // Half-way through the rise the cover is partial, not popped.
-  let b = 0;
-  for (let i = 0; i < 11 * 60; i++) b = stepAccumulation(b, 1, 1 / 60, 1 / 22, 1 / 28);
-  assert.ok(b > 0.4 && b < 0.6, `partial cover mid-rise, got ${b}`);
-  for (let i = 0; i < 28 * 60; i++) a = stepAccumulation(a, 0, 1 / 60, 1 / 22, 1 / 28);
-  assert.ok(Math.abs(a) < 1e-9, `fully melted after 28 s, got ${a}`);
+test('accumulation: slow build on ground/body, slower melt (Hugo 2026-12-27)', () => {
+  // Ground blanket+depth ~52 s, bodywork ~35 s (was 22/14 s: too fast).
+  assert.ok(SNOW_GROUND_RISE_SEC >= 45 && SNOW_GROUND_RISE_SEC <= 60);
+  assert.ok(SNOW_CAR_RISE_SEC >= 30 && SNOW_CAR_RISE_SEC <= 40);
+  assert.ok(SNOW_GROUND_MELT_SEC > SNOW_GROUND_RISE_SEC);
+  assert.ok(SNOW_CAR_MELT_SEC > SNOW_CAR_RISE_SEC);
+  const rise = (sec: number, total: number) => {
+    let a = 0;
+    for (let i = 0; i < sec * 60; i++) a = stepAccumulation(a, 1, 1 / 60, 1 / total, 1 / 99);
+    return a;
+  };
+  assert.ok(Math.abs(rise(SNOW_GROUND_RISE_SEC, SNOW_GROUND_RISE_SEC) - 1) < 1e-9);
+  // At the old full-cover times the new layer is still partial.
+  assert.ok(rise(22, SNOW_GROUND_RISE_SEC) < 0.45, 'ground still building at 22 s');
+  assert.ok(rise(14, SNOW_CAR_RISE_SEC) < 0.45, 'body still building at 14 s');
+  assert.ok(rise(6, SNOW_GROUND_RISE_SEC) < 0.15, 'light dusting at 6 s');
+  // Deep phase only in the second half of the build.
+  assert.equal(snowDepth01(0.45), 0);
+  assert.equal(snowDepth01(1), 1);
+  assert.ok(snowDepth01(0.7) > 0.2 && snowDepth01(0.7) < 0.8);
+  let a = 1;
+  for (let i = 0; i < SNOW_GROUND_MELT_SEC * 60; i++) {
+    a = stepAccumulation(a, 0, 1 / 60, 1 / SNOW_GROUND_RISE_SEC, 1 / SNOW_GROUND_MELT_SEC);
+  }
+  assert.ok(Math.abs(a) < 1e-9, `fully melted, got ${a}`);
   assert.equal(stepAccumulation(0.5, 1, 0, 1, 1), 0.5);
 });
 
@@ -68,20 +91,24 @@ function driveAndBrake(amount: number): { accelSec: number; brakeDistM: number }
   return { accelSec: t, brakeDistM: sim.cabinCenterZ - z0 };
 }
 
-test('snow grip headless: much longer braking and slower launch than dry', () => {
+test('snow grip headless: credible launch, long braking, dry exact', () => {
   const dry = driveAndBrake(0);
   const snow = driveAndBrake(1);
-  // Measured 2026-12-26: dry 9.5 m / 1.5 s, snow 21.0 m / 12.4 s.
+  // Hugo 2026-12-27: snow launch was far too slow (12.4 s) from a
+  // double surface-grip scaling in the rolling-traction branch.
+  // Measured after fix: dry 1.48 s / 9.5 m (unchanged), snow ~4.4 s /
+  // ~22 m. Launch must land in the 4-6 s band, braking stay >2x dry.
+  assert.ok(dry.accelSec > 1.2 && dry.accelSec < 1.8, `dry launch ${dry.accelSec}`);
   assert.ok(dry.brakeDistM > 6 && dry.brakeDistM < 16, `dry brake ${dry.brakeDistM}`);
   assert.ok(
-    snow.brakeDistM > dry.brakeDistM * 1.8,
+    snow.accelSec >= 3.8 && snow.accelSec <= 6,
+    `snow launch ${snow.accelSec} in 4-6 s band`
+  );
+  assert.ok(
+    snow.brakeDistM > dry.brakeDistM * 2,
     `snow brake ${snow.brakeDistM} vs dry ${dry.brakeDistM}`
   );
-  assert.ok(snow.brakeDistM < 40, `snow brake sane ${snow.brakeDistM}`);
-  assert.ok(
-    snow.accelSec > dry.accelSec * 3,
-    `snow launch ${snow.accelSec} vs dry ${dry.accelSec}`
-  );
+  assert.ok(snow.brakeDistM < 32, `snow brake sane ${snow.brakeDistM}`);
 });
 
 test('snow grip survives a vehicle-model switch (VF sim rebuild)', () => {
@@ -110,11 +137,73 @@ test('sunken track profile: berm crest, rut floor, symmetric', () => {
   }
 });
 
-test('track fade: fresh full, refilled by 14 s, scaled by cover', () => {
+test('track fade/depth: deep snow ruts persist and pile higher', () => {
   assert.equal(snowTrackFade(0, 1), 1);
-  assert.ok(Math.abs(snowTrackFade(7, 1) - 0.5) < 1e-9);
-  assert.equal(snowTrackFade(14, 1), 0);
-  assert.equal(snowTrackFade(30, 1), 0);
+  // Refill grows with depth: ~12 s dusting, ~50 s deep (was flat 14 s).
+  assert.ok(Math.abs(snowTrackRefillSec(0.2) - 12) < 1e-9);
+  assert.ok(Math.abs(snowTrackRefillSec(1) - 50) < 1e-9);
+  assert.ok(Math.abs(snowTrackFade(25, 1) - 0.5) < 1e-9, 'half-faded at 25 s deep');
+  assert.equal(snowTrackFade(50, 1), 0);
+  assert.equal(snowTrackFade(14, 0.3), 0, 'shallow tracks refill fast');
   assert.equal(snowTrackFade(0, 0), 0);
   assert.ok(Math.abs(snowTrackFade(0, 0.5) - 0.5) < 1e-9);
+  // Berm relief: profile 2.6 cm shallow, +7.5 cm extra at full depth.
+  assert.equal(snowTrackBermExtraM(0.3), 0);
+  assert.ok(Math.abs(snowTrackBermExtraM(1) - 0.075) < 1e-9);
+  const relief =
+    snowTrackProfileHeight(1.15) + snowTrackBermExtraM(1) - snowTrackProfileHeight(0);
+  assert.ok(relief > 0.09, `deep rut relief ${relief} m`);
+});
+
+test('snow roof zone is facing-gated: headliner/visors stay clean, roof skin snowy', () => {
+  // Hugo 2026-12-26: in Snow cockpit view the headliner/sun visors
+  // turned into a white slab. They share the roof skin's y band
+  // (G82/F82 interior up to y~1.39-1.41, visors 1.27-1.32, roof skin
+  // 1.30-1.44; X7 ~1.7-1.8 vs 1.73-1.83) but face down, while roof
+  // skin faces up on all three models (measured mean restNorm.y
+  // +0.77..+0.99 vs interior cabin-top ~-0.4). Hood/trunk zones stay
+  // purely positional: their top-skin normals are largely flipped.
+  const src = readFileSync(new URL('./jbeamGpuSkinning.ts', import.meta.url), 'utf8');
+  const fn = src.match(/vec2 jbeamEvalSnowDirt[\s\S]*?\n      \}/);
+  assert.ok(fn, 'jbeamEvalSnowDirt present in shader');
+  const body = fn[0];
+
+  const facing = body.match(
+    /float roofFacing = smoothstep\((-?[0-9.]+), (-?[0-9.]+), restNorm\.y\);/
+  );
+  assert.ok(facing, 'roofFacing gate on restNorm.y present');
+  const roof = body.match(
+    /float zoneRoof = smoothstep\((-?[0-9.]+), (-?[0-9.]+), restPos\.y\) \* roofFacing;/
+  );
+  assert.ok(roof, 'zoneRoof is the y band times roofFacing');
+  // Hood/trunk zones must NOT be facing-gated (flipped skin normals).
+  for (const zone of ['zoneHood', 'zoneTrunk']) {
+    const line = body.match(new RegExp(`float ${zone} = [^;]+;`));
+    assert.ok(line, `${zone} present`);
+    assert.ok(!line[0].includes('roofFacing'), `${zone} stays positional`);
+    assert.ok(!line[0].includes('restNorm'), `${zone} ignores normals`);
+  }
+  assert.ok(
+    body.includes('float zoneTop = max(zoneHood, max(zoneRoof, zoneTrunk));'),
+    'zoneTop combines hood/roof/trunk zones'
+  );
+
+  const smoothstep = (a: number, b: number, x: number) => {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  const zoneRoof = (y: number, ny: number) =>
+    smoothstep(Number(roof[1]), Number(roof[2]), y) *
+    smoothstep(Number(facing[1]), Number(facing[2]), ny);
+
+  // Down-facing cabin ceiling in the roof band: exactly no snow zone.
+  assert.equal(zoneRoof(1.38, -0.95), 0, 'G82/F82 headliner');
+  assert.equal(zoneRoof(1.3, -0.8), 0, 'F82 sun-visor underside');
+  assert.equal(zoneRoof(1.76, -0.9), 0, 'X7 headliner');
+  assert.equal(zoneRoof(1.36, 0), 0, 'vertical pillar/header trim');
+  // Up-facing exterior skin keeps the full zone.
+  assert.equal(zoneRoof(1.4, 0.95), 1, 'G82/F82 roof crown');
+  assert.equal(zoneRoof(1.78, 0.99), 1, 'X7 roof panel');
+  assert.ok(zoneRoof(1.34, 0.4) > 0.99, 'roof shoulder');
+  assert.ok(zoneRoof(1.35, 0.88) > 0.99, 'windshield top (wiper area)');
 });

@@ -12,8 +12,11 @@ export type PaintId =
 export type CarModelId =
   | 'bmw-m4-gltf'
   | 'bmw-m4-f82'
-  | 'bmw-x7-m60i';
-export type CarModelVariant = 'g82' | 'f82' | 'x7';
+  | 'bmw-x7-m60i'
+  | 'apex-luxury-sedan'
+  | 'apex-muscle-demon'
+  | 'apex-hyper-gt';
+export type CarModelVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper';
 export type ImpactType =
   | 'full'
   | 'offset40'
@@ -54,6 +57,15 @@ export interface CarModelSpec {
   shortLabel: string;
   subtitle: string;
   modelUrl: string;
+  /** Spawn-menu engine tag (generic, no brand). */
+  engineLabel: string;
+  /** Front indicator switchback: dedicated signal optic = null. */
+  frontSignal: 'drl' | 'optic' | null;
+  /** Procedural engine-audio profile family. */
+  audioProfile: 'i6' | 'v8';
+  /** Real overall length/width (m) for traffic obstacle bounds. */
+  lengthM: number;
+  widthM: number;
 }
 
 export const CAR_MODELS: CarModelSpec[] = [
@@ -64,6 +76,11 @@ export const CAR_MODELS: CarModelSpec[] = [
     shortLabel: 'GT Coupe',
     subtitle: 'Twin-Turbo Performance Coupe · Full Soft-Body Chassis',
     modelUrl: '/models/bmw_m4_g82/scene.gltf',
+    engineLabel: 'I6',
+    frontSignal: 'optic',
+    audioProfile: 'i6',
+    lengthM: 4.79,
+    widthM: 1.89,
   },
   {
     id: 'bmw-m4-f82',
@@ -72,6 +89,11 @@ export const CAR_MODELS: CarModelSpec[] = [
     shortLabel: 'CS Coupe',
     subtitle: 'Track-Tuned Sport Coupe · Carbon Roof · Full Interior',
     modelUrl: '/models/bmw_m4_f82/scene.gltf',
+    engineLabel: 'I6',
+    frontSignal: null,
+    audioProfile: 'i6',
+    lengthM: 4.68,
+    widthM: 1.87,
   },
   {
     id: 'bmw-x7-m60i',
@@ -80,6 +102,50 @@ export const CAR_MODELS: CarModelSpec[] = [
     shortLabel: 'V8 SUV',
     subtitle: 'Full-Size Twin-Turbo V8 SUV · Heavy-Duty Frame',
     modelUrl: '/models/bmw_x7_m60i.glb',
+    engineLabel: 'V8',
+    frontSignal: 'drl',
+    audioProfile: 'v8',
+    lengthM: 5.15,
+    widthM: 2.04,
+  },
+  {
+    id: 'apex-luxury-sedan',
+    variant: 'lux',
+    name: 'Apex Luxury Sedan',
+    shortLabel: 'Luxury Sedan',
+    subtitle: 'Turbo Luxury Sedan · Full Interior · Full Soft-Body Chassis',
+    modelUrl: '/models/apex_luxury_sedan/scene.gltf',
+    engineLabel: 'I4T',
+    frontSignal: 'drl',
+    audioProfile: 'i6',
+    lengthM: 4.75,
+    widthM: 1.82,
+  },
+  {
+    id: 'apex-muscle-demon',
+    variant: 'muscle',
+    name: 'Apex Muscle Demon',
+    shortLabel: 'Muscle Demon',
+    subtitle: 'Supercharged V8 Muscle Coupe · Drag Radials · Full Soft-Body Chassis',
+    modelUrl: '/models/apex_muscle_demon/scene.gltf',
+    engineLabel: 'V8 SC',
+    frontSignal: null,
+    audioProfile: 'v8',
+    lengthM: 5.02,
+    widthM: 1.98,
+  },
+  {
+    id: 'apex-hyper-gt',
+    variant: 'hyper',
+    name: 'Apex Hyper GT',
+    shortLabel: 'Hyper GT',
+    subtitle: 'Quad-Turbo Hyper GT · AWD · Full Soft-Body Chassis',
+    modelUrl: '/models/apex_hyper_gt/scene.gltf',
+    engineLabel: 'W16',
+    frontSignal: 'drl',
+    audioProfile: 'v8',
+    lengthM: 4.54,
+    widthM: 2.04,
   },
 ];
 
@@ -410,6 +476,7 @@ export interface ShowroomState {
   studio: StudioId;
   camera: CameraPresetId;
   doorsOpen: boolean;
+  hoodOpen: boolean;
   lightMode: LightMode;
   hazardsOn: boolean;
   wheelSpin: boolean;
@@ -933,18 +1000,18 @@ export const PAINT_FINISHES: PaintFinish[] = [
     name: 'Emerald Green',
     code: 'G01',
     hex: '#095a3f',
-    metalness: 0.54,
-    roughness: 0.11,
+    metalness: 0.12,
+    roughness: 0.22,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.020,
+    clearcoatRoughness: 0.075,
   },
   {
     id: 'frozen-blue',
     name: 'Frozen Blue',
     code: 'B02',
     hex: '#1a4c98',
-    metalness: 0.14,
-    roughness: 0.40,
+    metalness: 0.08,
+    roughness: 0.42,
     clearcoat: 0.26,
     clearcoatRoughness: 0.300,
   },
@@ -953,70 +1020,70 @@ export const PAINT_FINISHES: PaintFinish[] = [
     name: 'Crimson Red',
     code: 'R03',
     hex: '#b0141a',
-    metalness: 0.48,
-    roughness: 0.11,
+    metalness: 0.12,
+    roughness: 0.22,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.020,
+    clearcoatRoughness: 0.075,
   },
   {
     id: 'sao-paulo',
     name: 'Acid Yellow',
     code: 'Y04',
     hex: '#c4cf1c',
-    metalness: 0.38,
-    roughness: 0.12,
+    metalness: 0.05,
+    roughness: 0.20,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.022,
+    clearcoatRoughness: 0.075,
   },
   {
     id: 'twilight-purple',
     name: 'Twilight Purple',
     code: 'P05',
     hex: '#572485',
-    metalness: 0.56,
-    roughness: 0.11,
+    metalness: 0.14,
+    roughness: 0.22,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.019,
+    clearcoatRoughness: 0.075,
   },
   {
     id: 'fire-orange',
     name: 'Solar Orange',
     code: 'O06',
     hex: '#e04e14',
-    metalness: 0.44,
-    roughness: 0.11,
+    metalness: 0.08,
+    roughness: 0.22,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.020,
+    clearcoatRoughness: 0.075,
   },
   {
     id: 'brooklyn-grey',
     name: 'Storm Grey',
     code: 'S07',
     hex: '#74808e',
-    metalness: 0.56,
-    roughness: 0.12,
+    metalness: 0.15,
+    roughness: 0.23,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.022,
+    clearcoatRoughness: 0.080,
   },
   {
     id: 'black-sapphire',
     name: 'Obsidian Black',
     code: 'K08',
     hex: '#10141b',
-    metalness: 0.58,
-    roughness: 0.09,
+    metalness: 0.15,
+    roughness: 0.19,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.018,
+    clearcoatRoughness: 0.070,
   },
   {
     id: 'alpine-white',
     name: 'Glacier White',
     code: 'W09',
     hex: '#e4e8ee',
-    metalness: 0.28,
-    roughness: 0.12,
+    metalness: 0.03,
+    roughness: 0.20,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.022,
+    clearcoatRoughness: 0.075,
   },
 ];
 
@@ -1061,13 +1128,13 @@ export const STUDIO_THEMES: StudioTheme[] = [
     keyIntensity: 0.24,
     hemiSky: '#3b547c',
     hemiGround: '#080b10',
-    hemiIntensity: 0.14,
+    hemiIntensity: 0.20,
     rimColor: '#5c7da8',
-    rimIntensity: 0.14,
+    rimIntensity: 0.22,
     fillColor: '#4e6990',
     fillIntensity: 0.0,
     exposure: 0.90,
-    envIntensity: 0.28,
+    envIntensity: 0.38,
   },
   {
     id: 'midnight',
@@ -1079,16 +1146,16 @@ export const STUDIO_THEMES: StudioTheme[] = [
     floorRoughness: 0.96,
     floorMetalness: 0.0,
     keyColor: '#8eaad4',
-    keyIntensity: 0.09,
+    keyIntensity: 0.16,
     hemiSky: '#16253e',
     hemiGround: '#020306',
-    hemiIntensity: 0.05,
+    hemiIntensity: 0.13,
     rimColor: '#486898',
-    rimIntensity: 0.06,
+    rimIntensity: 0.12,
     fillColor: '#36507a',
     fillIntensity: 0.0,
     exposure: 0.92,
-    envIntensity: 0.14,
+    envIntensity: 0.30,
   },
 ];
 
@@ -1187,6 +1254,7 @@ export const DEFAULT_SHOWROOM_STATE: ShowroomState = {
   studio: 'daylight',
   camera: 'chase',
   doorsOpen: false,
+  hoodOpen: false,
   lightMode: 'drl',
   hazardsOn: false,
   wheelSpin: false,

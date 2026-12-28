@@ -1,5 +1,15 @@
 /**
- * Ultra-Smart Realistic Traffic AI Engine (IDM + MOBIL Anticipatory Lane-Change Microsimulation)
+ * Human-like Traffic AI Engine (IDM + MOBIL with imperfect human drivers)
+ *
+ * Hugo (2026-12-27): "le traffic ai est trop smart il doit être réaliste".
+ * Drivers are seeded individuals, not perfect optimisers: reaction delay
+ * with lagged perception, varied cruise speeds / following gaps, jerk-limited
+ * (progressive) braking, small lateral wander inside the lane, glance-interval
+ * lane-change decisions, 1-2 s of indicator BEFORE any lateral movement,
+ * 3-5 s S-curve lane changes with visible front-wheel steering (turn-in then
+ * counter-steer), indicator kept on until the car has settled in the new lane.
+ * Safety floors remain (no merging into an occupied gap, emergency reflex
+ * braking) so imperfection reads as human, not as absurd chain crashes.
  *
  * Pure TypeScript (zero DOM/Three.js dependencies) so it runs at microseconds per frame
  * and is exhaustively verified by deterministic Node unit tests (`trafficAI.test.ts`).
@@ -15,8 +25,8 @@
  *      * Scans 100 m+ ahead for slow or blocked lanes (stopped car, crashed car, parked player)
  *      * Evaluates adjacent lanes for safe front AND rear gaps (including closing speed of fast
  *        approaching cars or the player!) so it NEVER cuts off another vehicle abruptly
- *      * Pre-signals with Left/Right amber turn indicator (0.55-0.85 s) BEFORE steering
- *      * Executes butter-smooth quintic S-curve lateral lane changes (2.4-3.3 s duration)
+ *      * Pre-signals with Left/Right amber turn indicator (1.1-2.0 s) BEFORE steering
+ *      * Executes butter-smooth quintic S-curve lateral lane changes (3.1-5.0 s duration)
  *        with natural gentle yaw heading and body roll (zero snapping or robotic zig-zags!)
  *      * If a single lane is blocked, smoothly merges around it; if ALL lanes are blocked,
  *        forms a realistic braking queue with brake lights illuminated until a lane clears
@@ -38,7 +48,7 @@ import {
 
 export type TrafficMapMode = 'highway' | 'lago';
 
-export type LaneChangePhase = 'none' | 'signaling' | 'changing';
+export type LaneChangePhase = 'none' | 'signaling' | 'changing' | 'settling';
 
 export interface TrafficVehicleSpec {
   modelId: CarModelId;
@@ -103,6 +113,24 @@ export interface TrafficAgent {
   comfortDecel: number;
   maxAccel: number;
   aggressiveness: number;
+  /** Human driver profile (seeded per driver, rerolled on recycle) */
+  reactionTime: number; // s of perception lag before reacting
+  standstillGap: number; // m bumper gap kept when stopped
+  lateralOffset: number; // m preferred offset inside the lane (+ = driver left)
+  wanderAmp: number; // m slow lateral wander amplitude
+  wanderPhase: number;
+  wanderFreq: number; // rad/s
+  signalLeadTime: number; // s of indicator before steering (1.1-2.0)
+  gapAcceptance: number; // <1 accepts tighter gaps, >1 cautious
+  perceptionBias: number; // perceived leader speed factor (imperfect anticipation)
+  jerkLimit: number; // m/s^3 comfort limit on accel changes
+  cruiseWanderPhase: number;
+  ageSec: number;
+  decisionTimer: number; // glance interval before next lane-change decision
+  settleTimer: number;
+  perceivedFrontExists: boolean;
+  perceivedFrontDist: number;
+  perceivedFrontSpeed: number;
   /** Lane-change state machine */
   laneChangePhase: LaneChangePhase;
   signalTimer: number;
@@ -225,6 +253,81 @@ function smootherstepDeriv(t: number): number {
   return 30 * c * c * (1 - c) * (1 - c);
 }
 
+/** Second derivative of quintic smootherstep (lateral acceleration shape). */
+function smootherstepDeriv2(t: number): number {
+  const c = clamp(t, 0, 1);
+  return 60 * c * (1 - c) * (1 - 2 * c);
+}
+
+export interface DriverProfile {
+  timeHeadway: number;
+  comfortDecel: number;
+  maxAccel: number;
+  aggressiveness: number;
+  reactionTime: number;
+  standstillGap: number;
+  lateralOffset: number;
+  wanderAmp: number;
+  wanderPhase: number;
+  wanderFreq: number;
+  signalLeadTime: number;
+  gapAcceptance: number;
+  perceptionBias: number;
+  jerkLimit: number;
+  cruiseWanderPhase: number;
+  desiredSpeedFactor: number;
+}
+
+/** One seeded human driver: cautious-to-assertive spread, never optimal. */
+export function makeDriverProfile(rand: () => number): DriverProfile {
+  const aggressiveness = 0.15 + rand() * 0.75;
+  return {
+    aggressiveness,
+    // 0.85 s tailgaters .. 2.3 s cautious followers
+    timeHeadway: 2.3 - aggressiveness * 1.45 + (rand() - 0.5) * 0.25,
+    comfortDecel: 1.8 + aggressiveness * 1.5 + rand() * 0.4,
+    maxAccel: 1.6 + aggressiveness * 1.6 + rand() * 0.5,
+    reactionTime: 0.95 - aggressiveness * 0.45 + rand() * 0.25, // ~0.35-1.0 s
+    standstillGap: 5.4 - aggressiveness * 3.2 + rand() * 0.8,
+    lateralOffset: (rand() - 0.5) * 0.55,
+    wanderAmp: 0.04 + rand() * 0.14,
+    wanderPhase: rand() * Math.PI * 2,
+    wanderFreq: 0.25 + rand() * 0.45,
+    signalLeadTime: 2.0 - aggressiveness * 0.75 + rand() * 0.25, // ~1.1-2.1 s
+    gapAcceptance: 1.35 - aggressiveness * 0.55 + (rand() - 0.5) * 0.12,
+    perceptionBias: 0.92 + rand() * 0.13,
+    jerkLimit: 2.1 + aggressiveness * 2.4 + rand() * 0.6,
+    cruiseWanderPhase: rand() * Math.PI * 2,
+    desiredSpeedFactor: 0.84 + rand() * 0.27, // some dawdle, some hurry
+  };
+}
+
+function driverFields(d: DriverProfile) {
+  return {
+    timeHeadway: d.timeHeadway,
+    comfortDecel: d.comfortDecel,
+    maxAccel: d.maxAccel,
+    aggressiveness: d.aggressiveness,
+    reactionTime: d.reactionTime,
+    standstillGap: d.standstillGap,
+    lateralOffset: d.lateralOffset,
+    wanderAmp: d.wanderAmp,
+    wanderPhase: d.wanderPhase,
+    wanderFreq: d.wanderFreq,
+    signalLeadTime: d.signalLeadTime,
+    gapAcceptance: d.gapAcceptance,
+    perceptionBias: d.perceptionBias,
+    jerkLimit: d.jerkLimit,
+    cruiseWanderPhase: d.cruiseWanderPhase,
+    ageSec: 0,
+    decisionTimer: 0,
+    settleTimer: 0,
+    perceivedFrontExists: false,
+    perceivedFrontDist: Infinity,
+    perceivedFrontSpeed: 0,
+  };
+}
+
 interface NeighborScan {
   frontDist: number;
   frontSpeed: number;
@@ -306,7 +409,8 @@ export class SmartTrafficManager {
         }
 
         const spec = this.pickVehicleSpec();
-        const desiredSpeed = corridor.laneSpeeds[0] * (0.9 + this.rand() * 0.2);
+        const driver = makeDriverProfile(this.rand);
+        const desiredSpeed = corridor.laneSpeeds[0] * driver.desiredSpeedFactor;
         const pose = lagoRoadToWorld(sPos, lat);
         const yaw = corridor.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
         const vx = Math.sin(yaw) * desiredSpeed;
@@ -334,10 +438,7 @@ export class SmartTrafficManager {
           laneIndex: 0,
           targetLaneIndex: 0,
           desiredSpeed,
-          timeHeadway: 1.35 + this.rand() * 0.4,
-          comfortDecel: 2.5 + this.rand() * 0.6,
-          maxAccel: 2.3 + this.rand() * 0.7,
-          aggressiveness: 0.4 + this.rand() * 0.4,
+          ...driverFields(driver),
           laneChangePhase: 'none',
           signalTimer: 0,
           signalDuration: 0.6,
@@ -402,8 +503,9 @@ export class SmartTrafficManager {
       }
 
       const spec = this.pickVehicleSpec();
+      const driver = makeDriverProfile(this.rand);
       const baseSpeed = corridor.laneSpeeds[laneIndex];
-      const desiredSpeed = baseSpeed * (0.92 + this.rand() * 0.16);
+      const desiredSpeed = baseSpeed * driver.desiredSpeedFactor;
       const yaw = corridor.dir === 1 ? 0 : Math.PI;
 
       this.agents.push({
@@ -428,10 +530,7 @@ export class SmartTrafficManager {
         laneIndex,
         targetLaneIndex: laneIndex,
         desiredSpeed,
-        timeHeadway: 1.25 + this.rand() * 0.45,
-        comfortDecel: 2.3 + this.rand() * 0.65,
-        maxAccel: 2.2 + this.rand() * 0.8,
-        aggressiveness: 0.35 + this.rand() * 0.5,
+        ...driverFields(driver),
         laneChangePhase: 'none',
         signalTimer: 0,
         signalDuration: 0.65,
@@ -475,12 +574,15 @@ export class SmartTrafficManager {
     desiredSpeed?: number;
     modelId?: CarModelId;
     crashed?: boolean;
+    driver?: Partial<DriverProfile>;
   }): TrafficAgent {
     const corridor = this.corridors[opts.corridorIndex];
     const laneX = corridor.laneXs[opts.laneIndex];
     const spec =
       TRAFFIC_VEHICLE_SPECS.find((s) => s.modelId === opts.modelId) ?? this.pickVehicleSpec();
-    const desiredSpeed = opts.desiredSpeed ?? corridor.laneSpeeds[opts.laneIndex];
+    const driver = { ...makeDriverProfile(this.rand), ...opts.driver };
+    const desiredSpeed =
+      opts.desiredSpeed ?? corridor.laneSpeeds[opts.laneIndex] * driver.desiredSpeedFactor;
     const speed = opts.speed ?? desiredSpeed;
     const yaw = corridor.dir === 1 ? 0 : Math.PI;
     const agent: TrafficAgent = {
@@ -505,10 +607,7 @@ export class SmartTrafficManager {
       laneIndex: opts.laneIndex,
       targetLaneIndex: opts.laneIndex,
       desiredSpeed,
-      timeHeadway: 1.35,
-      comfortDecel: 2.6,
-      maxAccel: 2.5,
-      aggressiveness: 0.55,
+      ...driverFields(driver),
       laneChangePhase: 'none',
       signalTimer: 0,
       signalDuration: 0.6,
@@ -618,7 +717,7 @@ export class SmartTrafficManager {
     const v0 = Math.max(2, desiredSpeedOverride ?? agent.desiredSpeed);
     const a = agent.maxAccel;
     const b = agent.comfortDecel;
-    const s0 = 4.2; // Minimum standstill bumper-to-bumper gap (m)
+    const s0 = agent.standstillGap; // driver-specific standstill bumper gap (m)
     const T = agent.timeHeadway;
 
     const freeTerm = 1 - Math.pow(v / v0, 4);
@@ -642,6 +741,73 @@ export class SmartTrafficManager {
   }
 
   /**
+   * Human perception: the leader is seen through a reaction-time lag and a
+   * small speed misjudgement, so braking starts late and builds progressively
+   * instead of the instant perfect anticipation Hugo called "trop smart".
+   * A closing emergency (low TTC) shortens the lag — reflex, not planning.
+   */
+  private perceive(
+    a: TrafficAgent,
+    frontExists: boolean,
+    frontDist: number,
+    frontSpeed: number,
+    dt: number
+  ): { exists: boolean; dist: number; speed: number } {
+    if (!frontExists) {
+      a.perceivedFrontExists = false;
+      a.perceivedFrontDist = Infinity;
+      return { exists: false, dist: Infinity, speed: a.desiredSpeed };
+    }
+    const dv = Math.max(0, a.speed - frontSpeed);
+    const ttc = dv > 0.5 ? frontDist / dv : Infinity;
+    const tau = a.reactionTime * (ttc < 1.6 ? 0.3 : ttc < 3 ? 0.6 : 1);
+    if (!a.perceivedFrontExists || !Number.isFinite(a.perceivedFrontDist)) {
+      // First sighting: noticed, but distance/speed not yet judged well.
+      a.perceivedFrontDist = frontDist * 1.12;
+      a.perceivedFrontSpeed = frontSpeed * a.perceptionBias + dv * 0.25;
+      a.perceivedFrontExists = true;
+    }
+    const alpha = 1 - Math.exp(-dt / Math.max(0.05, tau));
+    a.perceivedFrontDist += (frontDist - a.perceivedFrontDist) * alpha;
+    a.perceivedFrontSpeed +=
+      (frontSpeed * a.perceptionBias - a.perceivedFrontSpeed) * alpha;
+    return {
+      exists: true,
+      dist: Math.max(0.3, a.perceivedFrontDist),
+      speed: Math.max(0, a.perceivedFrontSpeed),
+    };
+  }
+
+  /** Progressive throttle/brake: accel cannot jump, except emergency reflex. */
+  private applyJerkLimit(
+    a: TrafficAgent,
+    targetAccel: number,
+    dt: number,
+    frontExists: boolean,
+    frontDist: number,
+    frontSpeed: number,
+    decelCap = Infinity,
+    reflexAllowed = true
+  ): number {
+    // A driver escaping into a clear lane lifts off / brakes gently for the
+    // blocked lane instead of standing on the brakes mid-manoeuvre.
+    let target = Math.max(targetAccel, -decelCap);
+    // Reflex floor: whatever the driver misjudged, a bumper about to be hit
+    // gets full braking (keeps imperfection from becoming absurd pile-ups).
+    if (reflexAllowed && frontExists && frontDist < 7) {
+      const dv = Math.max(0, a.speed - Math.max(0, frontSpeed));
+      if (dv > 1.5) {
+        const needed = (dv * dv) / Math.max(1.0, 2 * Math.max(0.6, frontDist - 1.0));
+        target = Math.min(target, -needed);
+      }
+    }
+    const emergency = target < -4.2;
+    const jerk = emergency ? 16 : a.jerkLimit;
+    const next = a.accel + clamp(target - a.accel, -jerk * dt, jerk * dt);
+    return clamp(next, -9.2, a.maxAccel);
+  }
+
+  /**
    * Evaluates whether switching from `agent.laneIndex` to `candLane` is safe AND beneficial
    * (MOBIL-inspired criterion with strict closing-speed safety margin).
    */
@@ -658,7 +824,10 @@ export class SmartTrafficManager {
     const candScan = this.scanLane(agent, candX, laneHalfBand, obstacles);
 
     // 1. Strict side-by-side & front safety check (never merge into an occupied spot!)
-    const minFrontClear = Math.max(7.5, 4.5 + agent.speed * 0.32);
+    const minFrontClear = Math.max(
+      5.5,
+      Math.max(7.5, 4.5 + agent.speed * 0.32) * agent.gapAcceptance
+    );
     if (candScan.frontExists && candScan.frontDist < minFrontClear) {
       return { safe: false, score: -999 };
     }
@@ -671,14 +840,15 @@ export class SmartTrafficManager {
     if (candScan.rearExists) {
       const rearClosing = Math.max(0, candScan.rearSpeed - agent.speed);
       const minRearClear = Math.max(
-        8.5,
-        6.0 + candScan.rearSpeed * 0.42 + rearClosing * 1.45
+        6.5,
+        Math.max(8.5, 6.0 + candScan.rearSpeed * 0.42 + rearClosing * 1.45) *
+          agent.gapAcceptance
       );
       if (candScan.rearDist < minRearClear) {
         return { safe: false, score: -999 };
       }
       // MOBIL politeness check: would the rear car in target lane have to brake dangerously hard?
-      if (rearClosing > 4 && candScan.rearDist < (rearClosing * rearClosing) / 4.5 + 8) {
+      if (rearClosing > 4 && candScan.rearDist < ((rearClosing * rearClosing) / 4.5 + 8) * agent.gapAcceptance) {
         return { safe: false, score: -999 };
       }
     }
@@ -862,6 +1032,7 @@ export class SmartTrafficManager {
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
       const corridor = this.corridors[a.corridorIndex];
+      a.ageSec += clampedDt;
 
       if (a.crashed) {
         a.crashTimer += clampedDt;
@@ -992,9 +1163,31 @@ export class SmartTrafficManager {
 
         // Slow gently into tight alpine curves for authentic cornering speed
         const curSample = lagoRoadToWorld(a.splineS, a.splineLateral).sample;
-        const curveMaxSpd = Math.min(a.desiredSpeed, 14 + 0.16 / (Math.abs(curSample.curvature) + 0.004));
-        const accel = this.computeIdmAccel(a, frontExists, frontDist, frontSpeed, curveMaxSpd);
+        const cruise =
+          a.desiredSpeed *
+          (1 + 0.028 * Math.sin(a.ageSec * 0.11 + a.cruiseWanderPhase));
+        const curveMaxSpd = Math.min(cruise, 14 + 0.16 / (Math.abs(curSample.curvature) + 0.004));
+        const perceived = this.perceive(a, frontExists, frontDist, frontSpeed, clampedDt);
+        const targetAccel = this.computeIdmAccel(
+          a,
+          perceived.exists,
+          perceived.dist,
+          perceived.speed,
+          curveMaxSpd
+        );
+        const accel = this.applyJerkLimit(a, targetAccel, clampedDt, frontExists, frontDist, frontSpeed);
         a.accel = accel;
+        // Small human wander inside the alpine lane (never across the centre line)
+        const baseLat = corridor.laneXs[0];
+        a.splineLateral =
+          baseLat +
+          clamp(
+            a.lateralOffset * 0.6 +
+              a.wanderAmp * Math.sin(a.ageSec * a.wanderFreq + a.wanderPhase),
+            -0.42,
+            0.42
+          ) *
+            a.dir;
         const nextSpeed = Math.max(0, a.speed + accel * clampedDt);
         a.speed = nextSpeed;
         a.splineS = ((a.splineS + nextSpeed * a.dir * clampedDt) % L + L) % L;
@@ -1014,7 +1207,12 @@ export class SmartTrafficManager {
         a.brakeIntensity += (targetBrake - a.brakeIntensity) * (1 - Math.exp(-12 * clampedDt));
 
         const latAccel = pose.sample.curvature * a.dir * nextSpeed * nextSpeed;
-        a.steerAngleRad = clamp(pose.sample.curvature * a.dir * 3.2, -0.35, 0.35);
+        const steerTarget = clamp(pose.sample.curvature * a.dir * 3.2, -0.35, 0.35);
+        a.steerAngleRad += clamp(
+          steerTarget - a.steerAngleRad,
+          -1.1 * clampedDt,
+          1.1 * clampedDt
+        );
         a.pitchRad += (clamp(-accel * 0.0055, -0.04, 0.03) - a.pitchRad) * (1 - Math.exp(-7 * clampedDt));
         a.rollRad += (clamp(-latAccel * 0.0085, -0.055, 0.055) - a.rollRad) * (1 - Math.exp(-7 * clampedDt));
         a.wheelSpinRad += (nextSpeed / a.wheelRadius) * clampedDt;
@@ -1075,7 +1273,8 @@ export class SmartTrafficManager {
       let effectiveFrontDist = currentScan.frontDist;
       let effectiveFrontSpeed = currentScan.frontSpeed;
 
-      if (a.laneChangePhase === 'changing' || a.laneChangePhase === 'signaling') {
+      let escapeDecelCap = Infinity;
+      if (a.laneChangePhase !== 'none') {
         const tgtX = corridor.laneXs[a.targetLaneIndex];
         const tgtScan = this.scanLane(a, tgtX, laneHalfBand, obs);
         // While changing lanes, obey the closer of current-lane & target-lane leaders
@@ -1084,35 +1283,83 @@ export class SmartTrafficManager {
           effectiveFrontDist = tgtScan.frontDist;
           effectiveFrontSpeed = tgtScan.frontSpeed;
         }
+        const targetClear = !tgtScan.frontExists || tgtScan.frontDist > 55;
+        if (targetClear && a.laneChangePhase !== 'settling') {
+          escapeDecelCap =
+            a.comfortDecel * (a.laneChangePhase === 'changing' ? 0.85 : 1.25);
+        }
       }
 
-      // 2. Compute smooth IDM acceleration & realistic braking
+      // 2. Human longitudinal control: lagged perception of the leader,
+      // slowly wandering cruise speed, jerk-limited throttle/brake.
+      const cruise =
+        a.desiredSpeed *
+        (1 +
+          0.028 * Math.sin(a.ageSec * 0.11 + a.cruiseWanderPhase) +
+          0.015 * Math.sin(a.ageSec * 0.043 + a.cruiseWanderPhase * 2));
       const desiredSpd =
         a.laneChangePhase === 'changing'
-          ? Math.max(a.desiredSpeed, corridor.laneSpeeds[a.targetLaneIndex])
-          : a.desiredSpeed;
-      const accel = this.computeIdmAccel(
+          ? Math.max(cruise, corridor.laneSpeeds[a.targetLaneIndex] * 0.98)
+          : cruise;
+      const perceived = this.perceive(
         a,
         effectiveFrontExists,
         effectiveFrontDist,
         effectiveFrontSpeed,
+        clampedDt
+      );
+      const targetAccel = this.computeIdmAccel(
+        a,
+        perceived.exists,
+        perceived.dist,
+        perceived.speed,
         desiredSpd
+      );
+      const accel = this.applyJerkLimit(
+        a,
+        targetAccel,
+        clampedDt,
+        effectiveFrontExists,
+        effectiveFrontDist,
+        effectiveFrontSpeed,
+        escapeDecelCap,
+        // No reflex braking for a car you are already passing beside you.
+        a.laneChangePhase === 'none' ||
+          a.laneChangePhase === 'settling' ||
+          Math.abs(a.x - activeLaneX) < 0.55
       );
       a.accel = accel;
 
-      // 3. Ultra-Smart Anticipatory Lane-Change State Machine
+      // 3. Human lane-change decisions: checked at glance intervals, not
+      // every frame; a stopped lane ahead is spotted from farther away.
+      a.decisionTimer = Math.max(0, a.decisionTimer - clampedDt);
       const canMultiLane = corridor.laneXs.length > 1;
-      if (canMultiLane && a.laneChangePhase === 'none' && a.laneChangeCooldown <= 0) {
+      if (
+        canMultiLane &&
+        a.laneChangePhase === 'none' &&
+        a.laneChangeCooldown <= 0 &&
+        a.decisionTimer <= 0
+      ) {
+        const blockedAhead =
+          currentScan.frontExists &&
+          currentScan.frontIsStopped &&
+          currentScan.frontDist < 135;
         const wantCheck =
+          blockedAhead ||
           (currentScan.frontExists &&
-            (currentScan.frontIsStopped ||
-              currentScan.frontSpeed < a.desiredSpeed * 0.85 ||
+            (currentScan.frontSpeed < a.desiredSpeed * 0.85 ||
               currentScan.frontDist < 68)) ||
           (this.mode === 'highway' && a.laneIndex < corridor.laneXs.length - 1);
+        // Next glance: sooner when blocked, lazy when just cruising.
+        a.decisionTimer = blockedAhead
+          ? 0.25 + (1 - a.aggressiveness) * 0.35
+          : 0.5 + (1 - a.aggressiveness) * 0.9;
 
         if (wantCheck) {
           let bestLane = -1;
-          let bestScore = 0.42; // Hysteresis threshold prevents nervous weaving!
+          // Varied hysteresis: assertive drivers move for small gains,
+          // cautious ones need a clearly better lane.
+          let bestScore = 0.3 + (1 - a.aggressiveness) * 0.55;
 
           // Check left (index - 1) and right (index + 1) adjacent lanes
           const candidates = [a.laneIndex - 1, a.laneIndex + 1];
@@ -1130,12 +1377,23 @@ export class SmartTrafficManager {
             a.targetLaneIndex = bestLane;
             a.laneChangePhase = 'signaling';
             a.signalTimer = 0;
-            // Realistic pre-merge turn signal duration (0.55 - 0.80 s)
-            a.signalDuration = 0.55 + (1 - a.aggressiveness) * 0.28;
+            // Indicator 1.1-2.0 s BEFORE any lateral movement (shorter
+            // when escaping a blocked lane, never a token blink).
+            a.signalDuration = clamp(
+              a.signalLeadTime * (blockedAhead ? 0.8 : 1),
+              1.0,
+              2.0
+            );
             a.laneChangeStartX = a.x;
-            a.laneChangeTargetX = corridor.laneXs[bestLane];
-            // Gradual non-abrupt S-curve lane-change duration (2.4 - 3.2 s)
-            a.laneChangeDuration = 2.4 + (1 - a.aggressiveness) * 0.85;
+            a.laneChangeTargetX =
+              corridor.laneXs[bestLane] + a.lateralOffset * 0.7 * a.dir;
+            // 3.1-5.0 s S-curve: quicker at highway speed / assertive,
+            // slower and lazier at low speed / cautious.
+            a.laneChangeDuration = clamp(
+              4.6 - a.speed * 0.035 + (1 - a.aggressiveness) * 0.7,
+              3.1,
+              5.0
+            );
             a.laneChangeElapsed = 0;
           }
         }
@@ -1143,6 +1401,7 @@ export class SmartTrafficManager {
 
       // Advance signaling -> smooth quintic lane change
       let lateralVel = 0;
+      let lateralAccel = 0;
       if (a.laneChangePhase === 'signaling') {
         a.signalTimer += clampedDt;
         const deltaX = a.laneChangeTargetX - a.x;
@@ -1151,22 +1410,19 @@ export class SmartTrafficManager {
         a.signalLeft = movingDriverLeft;
         a.signalRight = !movingDriverLeft;
 
-        // Re-verify target lane safety right before committing to steer!
-        const recheck = this.evaluateLaneChange(
-          a,
-          corridor,
-          a.targetLaneIndex,
-          currentScan,
-          accel,
-          obs
-        );
-        if (!recheck.safe) {
-          // Abort smoothly if someone surged into the gap!
+        // Human drift inside the lane while signaling (wheels still straight).
+        lateralVel = this.laneKeepingLateralVel(a, corridor, clampedDt);
+        // One last mirror check just before steering: abort if the gap closed.
+        const recheck =
+          a.signalTimer >= a.signalDuration - 0.25
+            ? this.evaluateLaneChange(a, corridor, a.targetLaneIndex, currentScan, accel, obs)
+            : null;
+        if (recheck && !recheck.safe) {
           a.laneChangePhase = 'none';
           a.targetLaneIndex = a.laneIndex;
           a.signalLeft = false;
           a.signalRight = false;
-          a.laneChangeCooldown = 0.9;
+          a.laneChangeCooldown = 1.4 + (1 - a.aggressiveness) * 1.6;
         } else if (a.signalTimer >= a.signalDuration) {
           a.laneChangePhase = 'changing';
           a.laneChangeElapsed = 0;
@@ -1180,28 +1436,44 @@ export class SmartTrafficManager {
         const totalDx = a.laneChangeTargetX - a.laneChangeStartX;
         const nextX = a.laneChangeStartX + totalDx * s;
         lateralVel = (totalDx * dsDu) / a.laneChangeDuration;
+        lateralAccel =
+          (totalDx * smootherstepDeriv2(u)) /
+          (a.laneChangeDuration * a.laneChangeDuration);
         a.x = nextX;
 
+        // Indicator stays on for the WHOLE manoeuvre.
         const movingDriverLeft = totalDx * a.dir > 0;
-        a.signalLeft = movingDriverLeft && u < 0.92;
-        a.signalRight = !movingDriverLeft && u < 0.92;
+        a.signalLeft = movingDriverLeft;
+        a.signalRight = !movingDriverLeft;
 
         if (u >= 1) {
           a.x = a.laneChangeTargetX;
           a.laneIndex = a.targetLaneIndex;
+          // Settle in the new lane with the indicator still on, then cancel.
+          a.laneChangePhase = 'settling';
+          a.settleTimer = 0.35 + (1 - a.aggressiveness) * 0.4;
+          a.laneChangeCooldown = 3.5 + (1 - a.aggressiveness) * 4.5;
+          // Gently adapt desired pace toward new lane's natural flow
+          a.desiredSpeed =
+            a.desiredSpeed * 0.7 +
+            corridor.laneSpeeds[a.laneIndex] *
+              (0.84 + a.aggressiveness * 0.27) *
+              0.3;
+        }
+      } else if (a.laneChangePhase === 'settling') {
+        a.settleTimer -= clampedDt;
+        lateralVel = this.laneKeepingLateralVel(a, corridor, clampedDt);
+        const deltaX = corridor.laneXs[a.laneIndex] - a.laneChangeStartX;
+        const movingDriverLeft = deltaX * a.dir > 0;
+        a.signalLeft = movingDriverLeft;
+        a.signalRight = !movingDriverLeft;
+        if (a.settleTimer <= 0) {
           a.laneChangePhase = 'none';
           a.signalLeft = false;
           a.signalRight = false;
-          a.laneChangeCooldown = 2.6 + (1 - a.aggressiveness) * 2.2;
-          // Gently adapt desired pace toward new lane's natural flow
-          a.desiredSpeed = a.desiredSpeed * 0.65 + corridor.laneSpeeds[a.laneIndex] * 0.35;
         }
       } else {
-        // Gentle lane-centering spring so cars stay dead-centered in their lane
-        const targetX = corridor.laneXs[a.laneIndex];
-        const err = targetX - a.x;
-        lateralVel = clamp(err * 2.8, -1.6, 1.6);
-        a.x += lateralVel * clampedDt;
+        lateralVel = this.laneKeepingLateralVel(a, corridor, clampedDt);
         a.signalLeft = false;
         a.signalRight = false;
       }
@@ -1219,7 +1491,20 @@ export class SmartTrafficManager {
         nextSpeed > 1.2 ? clamp(Math.atan2(lateralVel * a.dir, nextSpeed), -0.22, 0.22) : 0;
       const targetYaw = baseYaw + headingOffset * a.dir;
       a.yaw += (targetYaw - a.yaw) * (1 - Math.exp(-8.5 * clampedDt));
-      a.steerAngleRad = clamp(headingOffset * 1.6, -0.32, 0.32);
+      // Front-wheel steer a human would apply: turn in with the lateral
+      // acceleration, counter-steer to straighten (sign flips mid-change).
+      // Slightly exaggerated vs the geometric angle so the wheels visibly
+      // move at highway speed, as Hugo asked.
+      const steerTarget = clamp(
+        headingOffset * 1.7 + lateralAccel * a.dir * 0.06,
+        -0.26,
+        0.26
+      );
+      a.steerAngleRad += clamp(
+        steerTarget - a.steerAngleRad,
+        -1.15 * clampedDt,
+        1.15 * clampedDt
+      );
 
       // Realistic brake light activation & suspension pitch/roll
       const isDecelerating = accel < -0.65 || (nextSpeed < 0.8 && effectiveFrontExists && effectiveFrontDist < 16);
@@ -1277,6 +1562,27 @@ export class SmartTrafficManager {
     return playerCollision;
   }
 
+  /**
+   * Imperfect lane keeping: preferred offset + slow wander, corrected with
+   * a soft spring. Cars are never dead-centred robots.
+   */
+  private laneKeepingLateralVel(
+    a: TrafficAgent,
+    corridor: LaneCorridor,
+    dt: number
+  ): number {
+    const offset = clamp(
+      a.lateralOffset + a.wanderAmp * Math.sin(a.ageSec * a.wanderFreq + a.wanderPhase),
+      -0.5,
+      0.5
+    );
+    const targetX = corridor.laneXs[a.laneIndex] + offset * a.dir;
+    const err = targetX - a.x;
+    const lateralVel = clamp(err * 1.9, -0.85, 0.85);
+    a.x += lateralVel * dt;
+    return lateralVel;
+  }
+
   private nudgeIfOccupied(agent: TrafficAgent, player: ExternalObstacle): void {
     for (let attempt = 0; attempt < 6; attempt++) {
       let conflict =
@@ -1298,6 +1604,9 @@ export class SmartTrafficManager {
 
   private recycleAgent(agent: TrafficAgent, player: ExternalObstacle): void {
     const corridor = this.corridors[agent.corridorIndex];
+    // A recycled slot is a new car with a new human driver.
+    const driver = makeDriverProfile(this.rand);
+    Object.assign(agent, driverFields(driver));
     if (this.mode === 'lago') {
       const L = LAGO_TRACK.totalLength;
       const pq = queryLagoRoad(player.x, player.z);
@@ -1310,7 +1619,7 @@ export class SmartTrafficManager {
       agent.y = pose.y;
       agent.z = pose.z;
       agent.yaw = agent.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
-      agent.desiredSpeed = corridor.laneSpeeds[0] * (0.9 + this.rand() * 0.2);
+      agent.desiredSpeed = corridor.laneSpeeds[0] * driver.desiredSpeedFactor;
       agent.speed = agent.desiredSpeed;
       agent.vx = Math.sin(agent.yaw) * agent.speed;
       agent.vz = Math.cos(agent.yaw) * agent.speed;
@@ -1328,7 +1637,7 @@ export class SmartTrafficManager {
       agent.y = 0;
       agent.z = spawnAhead;
       agent.yaw = agent.dir === 1 ? 0 : Math.PI;
-      agent.desiredSpeed = corridor.laneSpeeds[laneIdx] * (0.92 + this.rand() * 0.16);
+      agent.desiredSpeed = corridor.laneSpeeds[laneIdx] * driver.desiredSpeedFactor;
       agent.speed = agent.desiredSpeed;
       agent.vx = 0;
       agent.vz = agent.speed * agent.dir;
@@ -1350,7 +1659,9 @@ export class SmartTrafficManager {
     agent.brokenTaillightR = false;
     agent.crashTiltPitch = 0;
     agent.crashTiltRoll = 0;
-    agent.laneChangeCooldown = 1.5 + this.rand() * 2.0;
+    agent.steerAngleRad = 0;
+    agent.accel = 0;
+    agent.laneChangeCooldown = 1.5 + this.rand() * 2.5;
 
     if (this.mode === 'highway') {
       this.nudgeIfOccupied(agent, player);

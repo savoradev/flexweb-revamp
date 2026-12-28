@@ -477,9 +477,247 @@ export const V8_SUV_VF_SETTINGS: VehicleSettings = {
   },
 };
 
+
+// ---------------------------------------------------------------------------
+// New garage cars (2026-12-27): Luxury Sedan / Muscle Demon / Hyper GT.
+// Axle positions/tracks/radii measured from the prepared models after
+// loader normalisation (nose at +2.397 m); powertrains are the real
+// cars' headline figures mapped onto the same VF system.
+// ---------------------------------------------------------------------------
+
+// Touring sedan tire (Luxury Sedan)
+const touringTire: TireSettings = {
+  longitudinal: new Curve([key(0, 0, 6.8), key(0.16, 0.98), key(1, 0.72, 0.007)]),
+  lateral: new Curve([key(0, 0, 15.5), key(0.075, 1.02), key(0.22, 0.97), key(1, 0.76)]),
+  longitudinalRelaxationLength: 0.02,
+  lateralRelaxationLength: 0.014,
+  rollingResistance: 0.011,
+};
+
+// Drag radial (Muscle Demon): huge longitudinal bite, softer lateral.
+const dragTire: TireSettings = {
+  longitudinal: new Curve([key(0, 0, 10.5), key(0.13, 1.55), key(1, 0.98, 0.007)]),
+  lateral: new Curve([key(0, 0, 16.5), key(0.08, 1.05), key(0.22, 0.98), key(1, 0.74)]),
+  longitudinalRelaxationLength: 0.012,
+  lateralRelaxationLength: 0.01,
+  rollingResistance: 0.017,
+};
+
+// Hyper GT tire: highest all-round grip in the garage.
+const hyperTire: TireSettings = {
+  longitudinal: new Curve([key(0, 0, 9.0), key(0.14, 1.32), key(1, 0.9, 0.007)]),
+  lateral: new Curve([key(0, 0, 21.0), key(0.062, 1.38), key(0.2, 1.3), key(1, 0.96)]),
+  longitudinalRelaxationLength: 0.011,
+  lateralRelaxationLength: 0.007,
+  rollingResistance: 0.014,
+};
+
+// Luxury Sedan 2.0L turbo I4 (204 PS / 300 N·m, 6,200 rpm)
+const luxEngine: EngineSettings = {
+  maxTorque: 300,
+  torqueCurve: new Curve([
+    key(0, 0.4, 1.4),
+    key(0.22, 0.82, 1.1),
+    key(0.45, 1.0, 0.15),
+    key(0.72, 0.96, -0.2),
+    key(0.93, 0.8, -0.8),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 750,
+  maxRpm: 6200,
+  engineBrakeTorque: 55,
+  inertia: 0.16,
+};
+
+// Muscle Demon 6.2L supercharged V8 (840 PS / 1,043 N·m, 6,300 rpm)
+const muscleEngine: EngineSettings = {
+  maxTorque: 1043,
+  torqueCurve: new Curve([
+    key(0, 0.58, 1.6),
+    key(0.18, 0.88, 0.8),
+    key(0.45, 1.0, 0.05),
+    key(0.78, 0.97, -0.25),
+    key(0.94, 0.85, -0.8),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 700,
+  maxRpm: 6300,
+  engineBrakeTorque: 130,
+  inertia: 0.34,
+};
+
+// Hyper GT 8.0L quad-turbo W16 (1,500 PS / 1,600 N·m, 6,700 rpm)
+const hyperEngine: EngineSettings = {
+  maxTorque: 1600,
+  torqueCurve: new Curve([
+    key(0, 0.42, 1.5),
+    key(0.2, 0.78, 1.2),
+    key(0.38, 1.0, 0.2),
+    key(0.7, 1.0, -0.05),
+    key(0.92, 0.88, -0.7),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 800,
+  maxRpm: 6700,
+  engineBrakeTorque: 160,
+  inertia: 0.42,
+};
+
+const luxGearbox: GearboxSettings = {
+  gearRatios: [5.35, 3.24, 2.25, 1.64, 1.21, 1.0, 0.865, 0.72, 0.6],
+  reverseRatio: 4.8,
+  finalDriveRatio: 2.47,
+  shiftUpRpm: 6000,
+  shiftDownRpm: 2100,
+};
+
+const muscleGearbox: GearboxSettings = {
+  gearRatios: [4.71, 3.14, 2.11, 1.67, 1.29, 1.0, 0.84, 0.67],
+  reverseRatio: 3.32,
+  finalDriveRatio: 3.09,
+  shiftUpRpm: 6100,
+  shiftDownRpm: 2400,
+};
+
+const hyperGearbox: GearboxSettings = {
+  gearRatios: [3.08, 2.19, 1.65, 1.29, 1.03, 0.84, 0.69],
+  reverseRatio: 2.9,
+  finalDriveRatio: 3.05,
+  shiftUpRpm: 6500,
+  shiftDownRpm: 2800,
+};
+
+export const LUXURY_SEDAN_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 1650,
+  yawInertia: 2700,
+  centerOfMass: { x: 0, y: 0.52, z: 0.1 },
+  turningCircle: 11.1,
+  maxBrakeTorque: 4200,
+  speedLimit: 240,
+  dragArea: 0.58,
+  maxBumpTravelM: 0.15,
+  groundClearanceM: 0.13,
+  engine: luxEngine,
+  gearbox: luxGearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    position: 1.587,
+    trackWidth: 1.53,
+    wheelRadius: 0.326,
+    wheelMass: 20,
+    springRate: 27000,
+    damperRate: 2600,
+    antiRollRate: 9000,
+    driveShare: 0,
+    limitedSlip: 0,
+    tire: touringTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -1.263,
+    trackWidth: 1.53,
+    wheelRadius: 0.326,
+    wheelMass: 20,
+    springRate: 25000,
+    damperRate: 2400,
+    antiRollRate: 7000,
+    driveShare: 1.0,
+    limitedSlip: 0.25,
+    tire: touringTire,
+  },
+};
+
+export const MUSCLE_DEMON_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 1930,
+  yawInertia: 3600,
+  centerOfMass: { x: 0, y: 0.5, z: 0.16 },
+  turningCircle: 12.0,
+  maxBrakeTorque: 5200,
+  maxHandbrakeTorque: 15000,
+  speedLimit: 270,
+  dragArea: 0.88,
+  maxBumpTravelM: 0.14,
+  groundClearanceM: 0.13,
+  engine: muscleEngine,
+  gearbox: muscleGearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    position: 1.459,
+    trackWidth: 1.65,
+    wheelRadius: 0.361,
+    wheelMass: 26,
+    springRate: 34000,
+    damperRate: 3000,
+    antiRollRate: 11000,
+    driveShare: 0,
+    limitedSlip: 0,
+    tire: dragTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -1.503,
+    trackWidth: 1.69,
+    wheelRadius: 0.361,
+    wheelMass: 28,
+    springRate: 32000,
+    damperRate: 2800,
+    antiRollRate: 8000,
+    driveShare: 1.0,
+    limitedSlip: 0.85,
+    tire: dragTire,
+  },
+};
+
+export const HYPER_GT_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 1995,
+  yawInertia: 3100,
+  centerOfMass: { x: 0, y: 0.42, z: -0.05 },
+  turningCircle: 12.6,
+  maxBrakeTorque: 7000,
+  maxHandbrakeTorque: 16000,
+  speedLimit: 420,
+  dragArea: 0.72,
+  maxBumpTravelM: 0.11,
+  groundClearanceM: 0.11,
+  engine: hyperEngine,
+  gearbox: hyperGearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    position: 1.47,
+    trackWidth: 1.76,
+    wheelRadius: 0.338,
+    wheelMass: 24,
+    springRate: 52000,
+    damperRate: 4200,
+    antiRollRate: 18000,
+    driveShare: 0.35,
+    limitedSlip: 0.45,
+    tire: hyperTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -1.239,
+    trackWidth: 1.67,
+    wheelRadius: 0.36,
+    wheelMass: 26,
+    springRate: 56000,
+    damperRate: 4400,
+    antiRollRate: 16000,
+    driveShare: 0.65,
+    limitedSlip: 0.7,
+    tire: hyperTire,
+  },
+};
+
 export function getVehicleVFSettings(modelId: CarModelId): VehicleSettings {
   if (modelId === 'bmw-x7-m60i') return V8_SUV_VF_SETTINGS;
   if (modelId === 'bmw-m4-f82') return CS_COUPE_VF_SETTINGS;
+  if (modelId === 'apex-luxury-sedan') return LUXURY_SEDAN_VF_SETTINGS;
+  if (modelId === 'apex-muscle-demon') return MUSCLE_DEMON_VF_SETTINGS;
+  if (modelId === 'apex-hyper-gt') return HYPER_GT_VF_SETTINGS;
   return BMW_M4_VF_SETTINGS;
 }
 
@@ -802,7 +1040,19 @@ class VFWheel {
     if (this.isRolling && !this.isAntiLockActive && this.load > 10) {
       const wheelTorqueReq = Math.max(Math.abs(this.driveTorque), this.brakeTorque);
       const demandGrip = wheelTorqueReq / (this.radius * this.load);
-      longitudinalTarget = Math.min(this.longitudinalPeakGrip, Math.max(longitudinalTarget, demandGrip));
+      // longitudinalTarget is still in dry-mu units here: the surface
+      // scale is applied once below (longitudinalTarget *= surfaceGrip).
+      // Capping at longitudinalPeakGrip (already surface-scaled) and
+      // comparing against raw demandGrip double-scaled traction on snow
+      // (mu^2: 0-50 km/h took 12.4 s at grip 0.38 while braking, which
+      // takes the ABS branch, scaled once). Divide both by the surface
+      // scale so the single multiply below lands on
+      // min(demand, peak * surfaceGrip). Identity when surfaceGrip = 1.
+      const surf = Math.max(this.surfaceGrip, 0.01);
+      longitudinalTarget = Math.min(
+        this.longitudinalPeakGrip / surf,
+        Math.max(longitudinalTarget, demandGrip / surf)
+      );
     }
 
     if (!isHolding && (isLocked || this.isSpinning)) {
@@ -1560,6 +1810,9 @@ export class VehicleFundamentalsSim {
   wheelCompression: [number, number, number, number] = [0, 0, 0, 0];
 
   // Vehicle Fundamentals assist & speed states
+  /** Active-spoiler aero set by the controller (Hyper GT; 0 = inert). */
+  spoilerDownforceN = 0;
+  spoilerDragN = 0;
   speedForward = 0;
   travelSpeed = 0;
   slideAngle = 0;
@@ -2112,7 +2365,8 @@ export class VehicleFundamentalsSim {
       const staticRear = (s.mass * GRAVITY * Lf) / L;
       const longTransfer = (s.mass * this.lastLongAccel * com.y) / L;
       const fzFrontTotal = clamp(staticFront - longTransfer, 2200, 15500);
-      const fzRearTotal = clamp(staticRear + longTransfer, 2200, 15500);
+      const fzRearTotal =
+        clamp(staticRear + longTransfer, 2200, 15500) + this.spoilerDownforceN;
 
       const swayScale = clamp(suspensionTuning.swayBarStiffness, 0, 2.2);
       const latTransferF =
@@ -2253,6 +2507,12 @@ export class VehicleFundamentalsSim {
       const dragCoeff = 0.5 * AIR_DENSITY * s.dragArea * vMag;
       sumFx -= dragCoeff * localVelX;
       sumFz -= dragCoeff * localVelZ;
+      // Active-spoiler drag (airbrake especially): a measured force
+      // opposing the velocity vector, on top of the body CdA.
+      if (this.spoilerDragN > 0 && vMag > 0.5) {
+        sumFx -= (this.spoilerDragN * localVelX) / vMag;
+        sumFz -= (this.spoilerDragN * localVelZ) / vMag;
+      }
 
       // Integrate rigid body in rotating vehicle frame:
       // dv_z/dt = F_z/m - omega_y * v_x   (left-handed VF: turning right rotates +Z toward +X)

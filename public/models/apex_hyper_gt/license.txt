@@ -1,0 +1,8 @@
+Model Information:
+* title:	Bugatti_chiron_top_edition
+* source:	https://sketchfab.com/3d-models/bugatti-chiron-top-edition-3d1f955d5e7a4df4b44787ceb3e2e975
+* author:	iamsunroy (https://sketchfab.com/iamsunroy)
+
+Model License:
+* license type:	SKETCHFAB Standard (https://sketchfab.com/licenses)
+* requirements:	Under basic restrictions, use worldwide, on all types of media, commercially or not, and in all types of derivative works

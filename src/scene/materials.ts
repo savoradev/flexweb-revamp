@@ -2,13 +2,6 @@ import * as THREE from 'three';
 import { CaliperFinish, LightMode, PaintFinish } from './carConfig';
 import { ProceduralTextureSet } from './textures';
 import { computeDamagedPaintMaterialParams } from './vehicleStateRules';
-import { computeMirrorReflectivity } from './carMirrorReflection';
-import {
-  type RealisticGraphicsConfig,
-  type RealisticSharedUniforms,
-  type RealisticTextureBundle,
-  patchMaterialForRealism,
-} from './realisticGraphics';
 
 /**
  * Adds physically-inspired automotive glass Fresnel opacity: clear straight-in view of the cabin
@@ -111,28 +104,23 @@ export interface CarMaterials {
    * restores the exact factory colours/roughness.
    */
   setSnowAmount: (amount: number, dirt: number) => void;
-  applyRealisticEffects: (
-    config: RealisticGraphicsConfig,
-    bundle: RealisticTextureBundle,
-    sharedUniforms: RealisticSharedUniforms
-  ) => void;
   dispose: () => void;
 }
 
 export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials {
-  // High-gloss metallic clearcoat automotive paint (sharp live CubeCamera reflection without pure chrome look)
+  // Two-stage metallic clearcoat automotive paint (balanced base metallic flop + crisp dielectric clearcoat)
   const paint = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#095a3f'),
     bumpMap: textures.paintFlakeBump,
-    bumpScale: 0,
-    metalness: 0.54,
-    roughness: 0.11,
-    ior: 1.52,
-    reflectivity: 1.0,
+    bumpScale: 0.00032,
+    metalness: 0.12,
+    roughness: 0.19,
+    ior: 1.50,
+    reflectivity: 0.92,
     specularIntensity: 1.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.020,
-    envMapIntensity: 2.15,
+    clearcoatRoughness: 0.070,
+    envMapIntensity: 1.15,
   });
 
   // Rich dark 2x2 twill carbon fiber for mirrors, splitter, skirts & bladed diffuser (readable weave & sculpting!)
@@ -145,8 +133,8 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     roughness: 0.34,
     specularIntensity: 0.55,
     clearcoat: 0.65,
-    clearcoatRoughness: 0.065,
-    envMapIntensity: 1.05,
+    clearcoatRoughness: 0.10,
+    envMapIntensity: 0.85,
   });
 
   // Dedicated near-black woven carbon-fiber roof panel with crisp glossy clearcoat (readable 2x2 twill weave + sky reflection!)
@@ -155,12 +143,12 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     map: textures.carbonColor,
     bumpMap: textures.carbonBump,
     bumpScale: 0.013,
-    metalness: 0.20,
-    roughness: 0.30,
-    specularIntensity: 0.80,
-    clearcoat: 0.96,
-    clearcoatRoughness: 0.030,
-    envMapIntensity: 1.38,
+    metalness: 0.16,
+    roughness: 0.34,
+    specularIntensity: 0.65,
+    clearcoat: 0.88,
+    clearcoatRoughness: 0.055,
+    envMapIntensity: 1.08,
   });
 
   // Identical satin-black kidney grille / window rubber seals (strictly symmetrical, never silvery)
@@ -232,7 +220,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     transparent: true,
     opacity: 0.18,
     depthWrite: false,
-    envMapIntensity: 1.25,
+    envMapIntensity: 1.42,
     side: THREE.DoubleSide,
   });
   applyAutomotiveGlassFresnel(windshieldGlass, 0.16, 0.68); // direct: cabin/cockpit readable; grazing: near-black reflective like the reference
@@ -249,7 +237,7 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     transparent: true,
     opacity: 0.24,
     depthWrite: false,
-    envMapIntensity: 1.30,
+    envMapIntensity: 1.46,
     side: THREE.DoubleSide,
   });
   applyAutomotiveGlassFresnel(tintedGlass, 0.24, 0.74);
@@ -362,8 +350,8 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     bumpMap: textures.tireTreadBump,
     bumpScale: 0.028,
     metalness: 0.0,
-    roughness: 0.94,
-    envMapIntensity: 0.18,
+    roughness: 0.92,
+    envMapIntensity: 0.24,
   });
 
   const tireSidewall = new THREE.MeshStandardMaterial({
@@ -372,8 +360,8 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     bumpMap: textures.tireSidewallBump,
     bumpScale: 0.015,
     metalness: 0.0,
-    roughness: 0.90,
-    envMapIntensity: 0.18,
+    roughness: 0.88,
+    envMapIntensity: 0.24,
   });
 
   // Bi-Color Forged Performance Wheels: diamond-cut metallic spoke faces + rich satin gunmetal barrels
@@ -606,7 +594,6 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
 
   // Snow wheel/dirt state (base colours captured for exact restore).
   let lastSnowAmount = -1;
-  let realisticPatched = false;
   let lastSnowDirt = -1;
   const TIRE_TREAD_BASE = tireTread.color.clone();
   const TIRE_SIDE_BASE = tireSidewall.color.clone();
@@ -667,7 +654,6 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       baseClearcoatRoughness = finish.clearcoatRoughness;
       lastBodyCrushRatio = -1;
       const cleanParams = computeDamagedPaintMaterialParams(finish, 0);
-      const mirrorSpec = computeMirrorReflectivity(finish.clearcoat);
       paint.color.set(finish.hex);
       paint.metalness = finish.metalness;
       paint.roughness = cleanParams.roughness;
@@ -675,7 +661,6 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       paint.clearcoatRoughness = cleanParams.clearcoatRoughness;
       paint.specularIntensity = cleanParams.specularIntensity;
       paint.envMapIntensity = cleanParams.envMapIntensity;
-      paint.bumpScale = mirrorSpec.bumpScale;
       paint.needsUpdate = true;
     },
     applyCaliper(finish: CaliperFinish) {
@@ -765,8 +750,8 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       // rubber to packed-snow grey while the tread pattern still reads.
       tireTread.color.copy(TIRE_TREAD_BASE).lerp(SNOW_TINT, a * 0.92);
       tireSidewall.color.copy(TIRE_SIDE_BASE).lerp(SNOW_TINT, a * 0.88);
-      tireTread.roughness = 0.94 + a * 0.05;
-      tireSidewall.roughness = 0.90 + a * 0.08;
+      tireTread.roughness = 0.92 + a * 0.05;
+      tireSidewall.roughness = 0.88 + a * 0.08;
       // Rims: snow packed in the spokes = pale, matte, less metallic.
       alloyMachined.color.copy(ALLOY_MACHINED_BASE).lerp(SNOW_TINT, a * 0.55);
       alloyMachined.roughness = 0.21 + a * 0.42;
@@ -778,61 +763,6 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
       // Slush dirt low on the car (sills / arch liners / splitter).
       satinBlackTrim.color.copy(SATIN_BASE).lerp(SLUSH_TINT, d * 0.5);
       panelGapDark.color.copy(PANEL_GAP_BASE).lerp(SLUSH_TINT, d * 0.45);
-    },
-    applyRealisticEffects(config, bundle, sharedUniforms) {
-      if (!realisticPatched) {
-        realisticPatched = true;
-        patchMaterialForRealism(paint, sharedUniforms, {
-          key: 'car-paint',
-          noiseScale: 1.6,
-          noiseAmp: 0.02,
-          cavityAmp: 0.08,
-          rimAmp: 0.34,
-          rimPower: 3.6,
-        });
-        patchMaterialForRealism(carbonRoof, sharedUniforms, {
-          key: 'car-carbon',
-          noiseScale: 1.2,
-          noiseAmp: 0.05,
-          cavityAmp: 0.30,
-          rimAmp: 0.28,
-          rimPower: 3.5,
-        });
-        // Bind roughness maps once so toggling swaps 1x1 neutral with 0 shader recompile
-        satinBlackTrim.roughnessMap = bundle.roughnessMap;
-        interiorDark.roughnessMap = bundle.roughnessMap;
-      }
-      // Normal / bump relief toggles (zero recompile) — keep glossy mirror finishes glass-flat!
-      paint.bumpScale = config.normalMapping
-        ? computeMirrorReflectivity(baseClearcoat).bumpScale
-        : 0;
-      carbon.bumpScale = config.normalMapping ? 0.012 : 0;
-      carbonRoof.bumpScale = config.normalMapping ? 0.015 : 0;
-      tireTread.bumpScale = config.normalMapping ? 0.032 : 0;
-      tireSidewall.bumpScale = config.normalMapping ? 0.018 : 0;
-      brakeRotor.bumpScale = config.normalMapping ? 0.010 : 0;
-
-      // Roughness map breakup toggle (zero recompile)
-      const desiredRough = config.roughnessMaps
-        ? bundle.roughnessMap
-        : bundle.neutralRoughnessMap;
-      if (satinBlackTrim.roughnessMap !== desiredRough) {
-        satinBlackTrim.roughnessMap = desiredRough;
-      }
-      if (interiorDark.roughnessMap !== desiredRough) {
-        interiorDark.roughnessMap = desiredRough;
-      }
-
-      // Cheap emissive tint lift for lens SSS without costly MeshPhysicalMaterial sheen BRDF
-      taillightLens.sheen = 0;
-      headlightLens.sheen = 0;
-      if (config.subsurfaceScattering) {
-        taillightLens.attenuationColor.set('#d92626');
-        taillightLens.attenuationDistance = 0.25;
-      } else {
-        taillightLens.attenuationColor.set('#ffffff');
-        taillightLens.attenuationDistance = Infinity;
-      }
     },
     dispose() {
       for (const m of all) m.dispose();

@@ -876,6 +876,16 @@ export class SoftBodyCarPhysics {
     return this.surfaceGripScale;
   }
 
+  /**
+   * Active-spoiler aero (Hyper GT): downforce (N, rear axle load) and
+   * drag (N, opposing velocity) for the free-drive VF sim only. Zero
+   * (every other car / crash path) is bit-identical to before.
+   */
+  public setActiveSpoilerAero(downforceN: number, dragN: number): void {
+    this.vfSim.spoilerDownforceN = Math.max(0, downforceN);
+    this.vfSim.spoilerDragN = Math.max(0, dragN);
+  }
+
   // Permanent Proving Ground lane offset + Live BeamNG 4-Corner Suspension Tuning!
   public laneOffsetX = 0;
   public enableWorldObstacles = false;
@@ -9102,7 +9112,7 @@ export class SoftBodyCarPhysics {
   }
 
   public getCornerAnchorPose(
-    zone: 'headlightL' | 'headlightR' | 'mirrorL' | 'mirrorR',
+    zone: 'headlightL' | 'headlightR' | 'mirrorL' | 'mirrorR' | 'spoiler',
     restX: number,
     restY: number,
     restZ: number
@@ -9142,6 +9152,22 @@ export class SoftBodyCarPhysics {
             : this.getNode(1, 4, 0);
     const dmg = nCorner.damage;
     const isHL = zone === 'headlightL' || zone === 'headlightR';
+    if (zone === 'spoiler') {
+      // Active wing anchor: position rides the deformed rear cage
+      // (evaluateDeformedPoint above), orientation keeps the cabin
+      // pose plus a damage pitch so a crushed rear deck tilts the wing
+      // with the wreck instead of floating level.
+      const rearDmg = this.getNode(1, 8, 2).damage;
+      return {
+        x: pt.x,
+        y: pt.y,
+        z: pt.z,
+        pitch: this.cabinPitchRad + rearDmg * 0.3,
+        yaw: this.cabinYawRad,
+        roll: this.cabinRollRad,
+        damage: rearDmg,
+      };
+    }
     return {
       x: pt.x,
       y: pt.y,

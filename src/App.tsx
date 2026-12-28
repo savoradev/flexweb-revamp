@@ -16,13 +16,6 @@ import {
   ZoneId,
 } from './scene/carConfig';
 import { BMWSceneController, SpawnedVehicleInfo } from './scene/BMWSceneController';
-import {
-  DEFAULT_REALISTIC_GRAPHICS,
-  type RealisticEffectId,
-  type RealisticGraphicsConfig,
-  getPresetRealisticGraphics,
-  normalizeRealisticGraphics,
-} from './scene/realisticGraphics';
 import { AirportCameraMode, AirportSceneController } from './scene/AirportSceneController';
 import { A320_SPEC, FlapSetting, FlightControls, FlightTelemetry } from './scene/flightPhysics';
 import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
@@ -164,7 +157,6 @@ interface SavedPrefs {
   audioMuted?: boolean;
   graphicsQuality?: GraphicsQualityId;
   resolutionScale?: ResolutionScaleId;
-  realisticGraphics?: Partial<RealisticGraphicsConfig>;
   activeMap?: ActiveMapId;
   weather?: WeatherId;
   trafficEnabled?: boolean;
@@ -207,6 +199,7 @@ export default function App() {
     ...DEFAULT_SHOWROOM_STATE,
     ...(saved.state ?? {}),
     doorsOpen: false,
+    hoodOpen: false,
     wheelSpin: false,
     steerDeg: 0,
   };
@@ -233,9 +226,6 @@ export default function App() {
   );
   const [resolutionScale, setResolutionScale] = useState<ResolutionScaleId>(
     saved.resolutionScale ?? 'auto'
-  );
-  const [realisticGraphics, setRealisticGraphics] = useState<RealisticGraphicsConfig>(() =>
-    normalizeRealisticGraphics(saved.realisticGraphics)
   );
   const [webglError, setWebglError] = useState<string | null>(null);
   const [modelLoading, setModelLoading] = useState<boolean>(true);
@@ -271,7 +261,6 @@ export default function App() {
     audioMuted,
     graphicsQuality,
     resolutionScale,
-    realisticGraphics,
     weather,
     trafficEnabled,
   });
@@ -283,7 +272,6 @@ export default function App() {
     audioMuted,
     graphicsQuality,
     resolutionScale,
-    realisticGraphics,
     weather,
     trafficEnabled,
   };
@@ -310,7 +298,6 @@ export default function App() {
         audioMuted,
         graphicsQuality,
         resolutionScale,
-        realisticGraphics,
         activeMap,
         weather,
         trafficEnabled,
@@ -335,7 +322,6 @@ export default function App() {
     audioMuted,
     graphicsQuality,
     resolutionScale,
-    realisticGraphics,
     activeMap,
     weather,
     trafficEnabled,
@@ -375,7 +361,7 @@ export default function App() {
     const mountState = buildMapSwitchShowroomState(cfg.state);
     lastActiveVehicleKeyRef.current = '';
     setState((prev) =>
-      !prev.doorsOpen && !prev.wheelSpin && prev.steerDeg === 0
+      !prev.doorsOpen && !prev.hoodOpen && !prev.wheelSpin && prev.steerDeg === 0
         ? prev
         : buildMapSwitchShowroomState(prev)
     );
@@ -399,7 +385,7 @@ export default function App() {
             setState((prev) => {
               const needsModelSync = prev.carModel !== active.modelId;
               const needsDoorReset =
-                switchedVehicle && (prev.doorsOpen || prev.wheelSpin || prev.steerDeg !== 0);
+                switchedVehicle && (prev.doorsOpen || prev.hoodOpen || prev.wheelSpin || prev.steerDeg !== 0);
               if (!needsModelSync && !needsDoorReset) return prev;
               return switchedVehicle
                 ? buildVehicleSwitchShowroomState(prev, active.modelId)
@@ -434,7 +420,6 @@ export default function App() {
       if (cfg.resolutionScale && cfg.resolutionScale !== 'auto') {
         controller.setResolutionScale(cfg.resolutionScale);
       }
-      controller.setRealisticGraphics(cfg.realisticGraphics);
       if (cfg.weather && cfg.weather !== 'clear') {
         controller.setWeather(cfg.weather);
       }
@@ -478,6 +463,7 @@ export default function App() {
         return {
           ...prev,
           doorsOpen: false,
+          hoodOpen: false,
           steerDeg: 0,
           wheelSpin: false,
           camera: keepWallCam ? prev.camera : 'chase',
@@ -549,6 +535,7 @@ export default function App() {
       return {
         ...prev,
         doorsOpen: false,
+        hoodOpen: false,
         steerDeg: 0,
         wheelSpin: false,
         camera: isOnboard ? prev.camera : 'chase',
@@ -570,6 +557,7 @@ export default function App() {
       return {
         ...prev,
         doorsOpen: false,
+        hoodOpen: false,
         steerDeg: 0,
         wheelSpin: false,
         camera: isOnboard ? prev.camera : 'chase',
@@ -666,23 +654,6 @@ export default function App() {
   const handleChangeResolutionScale = useCallback((scale: ResolutionScaleId) => {
     setResolutionScale(scale);
     controllerRef.current?.setResolutionScale(scale);
-  }, []);
-
-  const handleToggleRealisticEffect = useCallback((id: RealisticEffectId) => {
-    setRealisticGraphics((prev) => {
-      const nextVal = !prev[id];
-      controllerRef.current?.setRealisticEffect(id, nextVal);
-      return { ...prev, [id]: nextVal };
-    });
-  }, []);
-
-  const handleApplyRealisticPreset = useCallback((mode: 'all' | 'perf') => {
-    const nextCfg =
-      mode === 'all'
-        ? { ...DEFAULT_REALISTIC_GRAPHICS }
-        : getPresetRealisticGraphics('low', false);
-    setRealisticGraphics(nextCfg);
-    controllerRef.current?.setRealisticGraphics(nextCfg);
   }, []);
 
   useEffect(() => {
@@ -837,6 +808,11 @@ export default function App() {
         setDockOpen((prev) => !prev);
       } else if (k === 'o') {
         const next = { ...latestConfigRef.current.state, doorsOpen: !latestConfigRef.current.state.doorsOpen };
+        latestConfigRef.current.state = next;
+        setState(next);
+        controllerRef.current?.updateState(next);
+      } else if (k === 'n') {
+        const next = { ...latestConfigRef.current.state, hoodOpen: !latestConfigRef.current.state.hoodOpen };
         latestConfigRef.current.state = next;
         setState(next);
         controllerRef.current?.updateState(next);
@@ -1003,6 +979,11 @@ export default function App() {
     [applyUpdate]
   );
 
+  const handleToggleHood = useCallback(
+    () => applyUpdate((p) => ({ ...p, hoodOpen: !p.hoodOpen })),
+    [applyUpdate]
+  );
+
   const handleLightMode = useCallback(
     (lightMode: LightMode) => applyUpdate((p) => ({ ...p, lightMode })),
     [applyUpdate]
@@ -1033,6 +1014,7 @@ export default function App() {
       data-studio={state.studio}
       data-camera={state.camera}
       data-doors={state.doorsOpen ? 'open' : 'closed'}
+      data-hood={state.hoodOpen ? 'open' : 'closed'}
       data-lights={state.lightMode}
       data-crash-phase={telemetry.phase}
       data-jbeam={showJBeam ? 'on' : 'off'}
@@ -1101,7 +1083,6 @@ export default function App() {
           isFullscreen={isFullscreen}
           graphicsQuality={graphicsQuality}
           resolutionScale={resolutionScale}
-          realisticGraphics={realisticGraphics}
           modelLoading={modelLoading}
           crashSpeedKmh={crashSpeedKmh}
           impactType={impactType}
@@ -1127,8 +1108,6 @@ export default function App() {
           onToggleFullscreen={handleToggleFullscreen}
           onChangeGraphicsQuality={handleChangeGraphicsQuality}
           onChangeResolutionScale={handleChangeResolutionScale}
-          onToggleRealisticEffect={handleToggleRealisticEffect}
-          onApplyRealisticPreset={handleApplyRealisticPreset}
           onChangeCarModel={handleCarModel}
           onSpawnVehicle={handleSpawnVehicle}
           onSelectVehicle={handleSelectVehicle}
@@ -1139,6 +1118,7 @@ export default function App() {
           onChangeStudio={handleStudio}
           onSelectCamera={handleCamera}
           onToggleDoors={handleToggleDoors}
+          onToggleHood={handleToggleHood}
           onChangeLightMode={handleLightMode}
           onToggleHazards={handleToggleHazards}
           onToggleWheelSpin={handleToggleWheelSpin}

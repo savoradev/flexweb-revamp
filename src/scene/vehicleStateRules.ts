@@ -18,6 +18,7 @@ export function buildMapSwitchShowroomState(liveState: ShowroomState): ShowroomS
   return {
     ...liveState,
     doorsOpen: false,
+    hoodOpen: false,
     wheelSpin: false,
     steerDeg: 0,
   };
@@ -36,6 +37,7 @@ export function buildVehicleSwitchShowroomState(
     ...liveState,
     carModel: nextCarModel ?? liveState.carModel,
     doorsOpen: false,
+    hoodOpen: false,
     wheelSpin: false,
     steerDeg: 0,
   };
@@ -50,6 +52,7 @@ export function buildRepairShowroomState(liveState: ShowroomState): ShowroomStat
   return {
     ...liveState,
     doorsOpen: false,
+    hoodOpen: false,
     wheelSpin: false,
     steerDeg: 0,
     camera:
@@ -72,8 +75,9 @@ export function computeDamagedPaintMaterialParams(
   bodyCrushRatio: number
 ): PaintDamageMaterialParams {
   const baseSpecularIntensity = finish.clearcoat > 0.5 ? 1.0 : 0.62;
-  // Strong crisp automotive clearcoat reflections (0 FPS cost)
-  const baseEnvMapIntensity = finish.clearcoat > 0.5 ? 2.15 : 1.05;
+  // Real paint: dielectric basecoat + clearcoat; env reflection comes from the
+  // clearcoat Fresnel, not a boosted metal env term.
+  const baseEnvMapIntensity = finish.clearcoat > 0.5 ? 1.24 : 0.82; // DRFT: crisp sky streak in clearcoat
   const crushT = Math.max(0, Math.min(1, bodyCrushRatio));
 
   if (crushT <= 0.001) {

@@ -78,6 +78,43 @@ const WHEEL_FITMENT_BY_MODEL: Record<CarModelId, ModelWheelFitmentSpec> = {
     bumpCamberPerM: 0.72,
     postCrashMaxUpM: 0.058,
   },
+  'apex-luxury-sedan': {
+    maxVisualSteerDeg: 17,
+    frontStaticTuckM: 0.02,
+    rearStaticTuckM: 0.012,
+    frontHalfWidthM: 0.125,
+    kingpinTuckRatio: 0.9,
+    kingpinLongShiftM: 0.04,
+    steerCamberGainRad: 0.07,
+    maxBumpTravelM: 0.15,
+    bumpCamberPerM: 0.7,
+    postCrashMaxUpM: 0.05,
+  },
+  'apex-muscle-demon': {
+    // Widebody muscle: fat drag radials, generous arch clearance
+    maxVisualSteerDeg: 15,
+    frontStaticTuckM: 0.018,
+    rearStaticTuckM: 0.01,
+    frontHalfWidthM: 0.155,
+    kingpinTuckRatio: 0.8,
+    kingpinLongShiftM: 0.05,
+    steerCamberGainRad: 0.06,
+    maxBumpTravelM: 0.14,
+    bumpCamberPerM: 0.65,
+    postCrashMaxUpM: 0.055,
+  },
+  'apex-hyper-gt': {
+    maxVisualSteerDeg: 14,
+    frontStaticTuckM: 0.016,
+    rearStaticTuckM: 0.01,
+    frontHalfWidthM: 0.145,
+    kingpinTuckRatio: 0.78,
+    kingpinLongShiftM: 0.052,
+    steerCamberGainRad: 0.06,
+    maxBumpTravelM: 0.11,
+    bumpCamberPerM: 0.85,
+    postCrashMaxUpM: 0.045,
+  },
 };
 
 const DEG2RAD = Math.PI / 180;
