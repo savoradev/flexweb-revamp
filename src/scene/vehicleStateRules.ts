@@ -19,6 +19,7 @@ export function buildMapSwitchShowroomState(liveState: ShowroomState): ShowroomS
     ...liveState,
     doorsOpen: false,
     hoodOpen: false,
+    trunkOpen: false,
     wheelSpin: false,
     steerDeg: 0,
   };
@@ -38,6 +39,7 @@ export function buildVehicleSwitchShowroomState(
     carModel: nextCarModel ?? liveState.carModel,
     doorsOpen: false,
     hoodOpen: false,
+    trunkOpen: false,
     wheelSpin: false,
     steerDeg: 0,
   };
@@ -53,6 +55,7 @@ export function buildRepairShowroomState(liveState: ShowroomState): ShowroomStat
     ...liveState,
     doorsOpen: false,
     hoodOpen: false,
+    trunkOpen: false,
     wheelSpin: false,
     steerDeg: 0,
     camera:

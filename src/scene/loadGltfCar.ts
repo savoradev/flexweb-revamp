@@ -218,6 +218,8 @@ export interface AdaptedCarRig {
   detailStats: MuscleDetailStats | null;
   /** Measured hood hinge line (car-local), null when no hood panel. */
   hoodHinge: { y: number; z: number } | null;
+  /** Measured trunk hinge line (front edge of lid), null when no trunk panel. */
+  trunkHinge: { y: number; z: number } | null;
   airbags: AirbagRig;
   hazardLights: HazardLightRig;
   dashboard: LiveDashboardCluster;
@@ -3342,10 +3344,13 @@ export async function loadAdaptedGltfBMW(
   // offsets): eye sits behind/above the real steering wheel, hood cam just
   // above the real hood panel, chase framing from real body height/length.
   const hoodBox = new THREE.Box3();
+  const trunkBox = new THREE.Box3();
   for (const dm of deformableMeshes) {
-    if (dm.panel !== 'hood') continue;
+    if (dm.panel !== 'hood' && dm.panel !== 'trunk') continue;
     dm.mesh.geometry.computeBoundingBox();
-    if (dm.mesh.geometry.boundingBox) hoodBox.union(dm.mesh.geometry.boundingBox);
+    if (!dm.mesh.geometry.boundingBox) continue;
+    if (dm.panel === 'hood') hoodBox.union(dm.mesh.geometry.boundingBox);
+    else trunkBox.union(dm.mesh.geometry.boundingBox);
   }
   const bodyHeight = Math.max(1.1, normBodyBox.max.y);
   const bodyLength = Math.max(3.5, normBodyBox.max.z - normBodyBox.min.z);
@@ -3428,6 +3433,9 @@ export async function loadAdaptedGltfBMW(
     hoodHinge: hoodBox.isEmpty()
       ? null
       : { y: hoodBox.max.y - 0.03, z: hoodBox.min.z + 0.04 },
+    trunkHinge: trunkBox.isEmpty()
+      ? null
+      : { y: trunkBox.max.y - 0.03, z: trunkBox.max.z - 0.04 },
     airbags,
     hazardLights,
     dashboard,

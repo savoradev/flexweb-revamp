@@ -53,6 +53,7 @@ import {
   Palette,
   PanelRight,
   PanelTopOpen,
+  PanelBottomOpen,
   Plane,
   Plus,
   Puzzle,
@@ -166,7 +167,7 @@ const THROW_ICONS: Record<ThrowableKind, LucideIcon> = {
 
 interface ShowroomHUDProps {
   state: ShowroomState;
-  activeMap: 'grid' | 'lago' | 'highway';
+  activeMap: 'grid' | 'lago' | 'highway' | 'downhill';
   weather: WeatherId;
   trafficEnabled: boolean;
   dockOpen: boolean;
@@ -210,6 +211,7 @@ interface ShowroomHUDProps {
   onSelectCamera: (camera: CameraPresetId) => void;
   onToggleDoors: () => void;
   onToggleHood: () => void;
+  onToggleTrunk: () => void;
   onChangeLightMode: (mode: LightMode) => void;
   onToggleHazards: () => void;
   onToggleWheelSpin: () => void;
@@ -226,7 +228,7 @@ interface ShowroomHUDProps {
   onToggleAutoSlowMo: () => void;
   onToggleAudioMuted: () => void;
   onToggleJBeam: () => void;
-  onSwitchMap: (map: 'grid' | 'lago' | 'highway' | 'airport') => void;
+  onSwitchMap: (map: 'grid' | 'lago' | 'highway' | 'downhill') => void;
   onChangeWeather: (weather: WeatherId) => void;
   onToggleTraffic: () => void;
 }
@@ -277,6 +279,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onSelectCamera,
   onToggleDoors,
   onToggleHood,
+  onToggleTrunk,
   onChangeLightMode,
   onToggleHazards,
   onToggleWheelSpin,
@@ -404,7 +407,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
       {/* Top Row: Clean Top-Right Vehicle Selector, Multi-Car Spawner & Control Switcher */}
       <header className="pointer-events-none flex flex-col items-end gap-2">
         <div className="pointer-events-none flex flex-wrap items-start justify-end gap-2">
-          {/* Map Switcher (Grid Map | Lago di Sera | Highway | Airport) */}
+          {/* Map Switcher (Grid Map | Lago di Sera | Highway | Downhill) */}
           <div
             className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
             role="group"
@@ -451,14 +454,16 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             </button>
             <button
               type="button"
-              data-testid="map-airport-btn"
-              aria-label="Airport"
-              aria-pressed="false"
-              onClick={() => onSwitchMap('airport')}
-              title="Switch to Airport Map & Airbus A320 Flight Simulator"
-              className={`${iconBtn} ${inactiveTabBtn}`}
+              data-testid="map-downhill-btn"
+              aria-label="Downhill"
+              aria-pressed={activeMap === 'downhill'}
+              onClick={() => onSwitchMap('downhill')}
+              title="Switch to Downhill Cliff Map"
+              className={`${iconBtn} ${
+                activeMap === 'downhill' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
             >
-              <Plane className="h-5 w-5" aria-hidden="true" />
+              <Mountain className="h-5 w-5" aria-hidden="true" />
             </button>
           </div>
 
@@ -1604,6 +1609,20 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                   }`}
                 >
                   <PanelTopOpen className="h-5 w-5" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleTrunk}
+                  aria-pressed={state.trunkOpen}
+                  aria-label={state.trunkOpen ? 'Close Trunk' : 'Open Trunk'}
+                  title={state.trunkOpen ? 'Close Trunk (T)' : 'Open Trunk (T)'}
+                  data-testid="toggle-trunk-btn"
+                  className={`${dockIconBtn} ${
+                    state.trunkOpen ? pillBtnActive : pillBtnIdle
+                  }`}
+                >
+                  <PanelBottomOpen className="h-5 w-5" aria-hidden="true" />
                 </button>
 
                 <div className="flex items-center gap-1.5">

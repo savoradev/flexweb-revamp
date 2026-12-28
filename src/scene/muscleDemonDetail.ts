@@ -961,6 +961,40 @@ function buildHoodLiner(
   return meshes.map((mesh) => ({ mesh, panel: 'hood' as PanelKind }));
 }
 
+/**
+ * Trunk (Hugo 2026-12-28: "fait le coffre de la dodge"): carpeted tub,
+ * side walls, rear seatback bulkhead, spare wheel + jack, and a lid
+ * liner riding the 'trunk' panel so it opens/detaches with the lid.
+ * Rear deck z -1.55..-2.35, lid underside ~y 0.95.
+ */
+function buildTrunk(
+  mats: Record<string, THREE.Material>,
+  ownedGeometries: THREE.BufferGeometry[]
+): MuscleDetailEntry[] {
+  const tub = new PartBuilder(mats);
+  tub.box('carpet', 1.24, 0.03, 0.82, 0, 0.46, -1.95); // floor
+  tub.box('carpet', 0.03, 0.46, 0.82, -0.62, 0.69, -1.95); // walls
+  tub.box('carpet', 0.03, 0.46, 0.82, 0.62, 0.69, -1.95);
+  tub.box('carpet', 1.24, 0.46, 0.03, 0, 0.69, -1.55); // seatback bulkhead
+  tub.box('carpet', 1.24, 0.4, 0.03, 0, 0.66, -2.35); // rear panel inner
+  tub.box('plasticBlack', 0.5, 0.05, 0.34, -0.3, 0.5, -1.78); // tool tray
+  const tubMeshes = tub.build('mus_trunk_tub', ownedGeometries);
+  const spare = new PartBuilder(mats);
+  spare.cyl('rubber', 0.31, 0.31, 0.16, 0.28, 0.56, -2.02, 'y', 24);
+  spare.cyl('trimDark', 0.17, 0.17, 0.17, 0.28, 0.56, -2.02, 'y', 18);
+  spare.box('plasticBlack', 0.3, 0.07, 0.12, -0.35, 0.52, -2.15); // jack
+  const spareMeshes = spare.build('mus_trunk_spare', ownedGeometries);
+  const liner = new PartBuilder(mats);
+  liner.box('carpet', 1.1, 0.014, 0.72, 0, 0.925, -1.95, -0.04, 0, 0);
+  liner.box('plasticBlack', 0.3, 0.03, 0.08, 0, 0.9, -2.28); // latch cover
+  const linerMeshes = liner.build('mus_trunk_liner', ownedGeometries);
+  return [
+    ...tubMeshes.map((mesh) => ({ mesh, panel: 'body' as PanelKind })),
+    ...spareMeshes.map((mesh) => ({ mesh, panel: 'body' as PanelKind })),
+    ...linerMeshes.map((mesh) => ({ mesh, panel: 'trunk' as PanelKind })),
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // Public entry
 // ---------------------------------------------------------------------------
@@ -976,7 +1010,8 @@ export function buildMuscleDemonDetail(
   const engine = buildEngineBay(mats, ownedGeometries);
   const interior = buildInterior(mats, ownedGeometries, doorPivotL, doorPivotR);
   const liner = buildHoodLiner(mats, ownedGeometries);
-  const entries = [...engine.entries, ...interior.entries, ...liner];
+  const trunk = buildTrunk(mats, ownedGeometries);
+  const entries = [...engine.entries, ...interior.entries, ...liner, ...trunk];
   const engineMeshes = engine.entries.map((e) => e.mesh);
   const interiorMeshes = [
     ...interior.entries.map((e) => e.mesh),

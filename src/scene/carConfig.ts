@@ -477,6 +477,7 @@ export interface ShowroomState {
   camera: CameraPresetId;
   doorsOpen: boolean;
   hoodOpen: boolean;
+  trunkOpen: boolean;
   lightMode: LightMode;
   hazardsOn: boolean;
   wheelSpin: boolean;
@@ -1255,6 +1256,7 @@ export const DEFAULT_SHOWROOM_STATE: ShowroomState = {
   camera: 'chase',
   doorsOpen: false,
   hoodOpen: false,
+  trunkOpen: false,
   lightMode: 'drl',
   hazardsOn: false,
   wheelSpin: false,
