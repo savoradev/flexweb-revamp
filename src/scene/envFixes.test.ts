@@ -81,7 +81,7 @@ test('Mac playtest env fixes: droplets, headlight hotspot, Lago day, gantry sign
 
   const lago = read('./buildLago.ts');
   // Day lifted, road/barrier contained.
-  assert.ok(lago.includes('hemiLight.intensity = 1.15'), 'Lago frank-day hemi');
+  assert.ok(lago.includes('hemiLight.intensity = 1.45'), 'Lago frank-day hemi');
   assert.ok(lago.includes("color: '#8d97a1'"), 'rail no longer near-white');
   assert.ok(lago.includes('currentNight ? 0.68 : 0.22'), 'day road wetness contained');
 

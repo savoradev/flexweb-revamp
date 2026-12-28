@@ -168,12 +168,14 @@ export class StradaGradePipeline {
             vec2 pc = vUv - 0.5;
             float edge = smoothstep(0.18, 0.55, dot(pc, pc));
             vec2 stepUv = pc * (uSpeedBlur * 0.055 * edge);
-            vec3 radial = c;
-            radial += toDisplay(texture2D(tDiffuse, vUv - stepUv * 0.35).rgb);
-            radial += toDisplay(texture2D(tDiffuse, vUv - stepUv * 0.70).rgb);
-            radial += toDisplay(texture2D(tDiffuse, vUv - stepUv * 1.05).rgb);
-            radial += toDisplay(texture2D(tDiffuse, vUv - stepUv * 1.40).rgb);
-            c = mix(c, radial * 0.2, edge * min(1.0, uSpeedBlur * 1.15));
+            // Taps averaged in linear HDR, one toDisplay at the end
+            // (iteration 3: was 5x ACES+pow per pixel fullscreen).
+            vec3 radialLin = texture2D(tDiffuse, vUv).rgb;
+            radialLin += texture2D(tDiffuse, vUv - stepUv * 0.35).rgb;
+            radialLin += texture2D(tDiffuse, vUv - stepUv * 0.70).rgb;
+            radialLin += texture2D(tDiffuse, vUv - stepUv * 1.05).rgb;
+            radialLin += texture2D(tDiffuse, vUv - stepUv * 1.40).rgb;
+            c = mix(c, toDisplay(radialLin * 0.2), edge * min(1.0, uSpeedBlur * 1.15));
           }
           // NaN/Inf guard: one poisoned HDR pixel (undefined GLSL pow,
           // driver quirk) must not black out the whole world. NaN
@@ -189,12 +191,12 @@ export class StradaGradePipeline {
           // without raising exposure or bloom. Amount is small enough
           // to avoid halos on bodywork edges.
           if (uClarity > 0.003) {
-            vec3 blur = (
-              toDisplay(texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb) +
-              toDisplay(texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb) +
-              toDisplay(texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb) +
-              toDisplay(texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb)
-            ) * 0.25;
+            vec3 blur = toDisplay((
+              texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb +
+              texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb +
+              texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb +
+              texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb
+            ) * 0.25);
             blur = clamp(blur, 0.0, 1.0);
             // Midtone-weighted clarity: detail without haloing sky or
             // crushing blacks (photo local contrast, not sharpening).
@@ -374,8 +376,8 @@ export class StradaGradePipeline {
     // 1.35 HDR), so this is invisible but cuts the bloom chain's pixel
     // cost ~4x — the difference that makes 150% resolution viable.
     this.bloomPass.setSize(
-      Math.max(1, Math.round(this.width * this.pixelRatio * 0.5)),
-      Math.max(1, Math.round(this.height * this.pixelRatio * 0.5))
+      Math.max(1, Math.round(this.width * this.pixelRatio * 0.35)),
+      Math.max(1, Math.round(this.height * this.pixelRatio * 0.35))
     );
   }
 

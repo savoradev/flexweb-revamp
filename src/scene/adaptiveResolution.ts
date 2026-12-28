@@ -28,17 +28,33 @@ export function nextAdaptivePixelRatio(
   current: number,
   target: number,
   floor: number,
-  emaFrameMs: number
+  emaFrameMs: number,
+  // Frame budget the mode defends: manual >=125% defends ~50 FPS inside
+  // its narrow band; Auto (Hugo 2026-12-28: "essaie auto") defends
+  // 30 FPS (33 ms) over a wide band down to the floor.
+  budgetMs = 19.5
 ): number {
   const lo = Math.min(floor, target);
-  if (emaFrameMs > 19.5 && current > lo) {
-    const step = emaFrameMs > 26 ? 0.25 : 0.125;
+  if (emaFrameMs > budgetMs && current > lo) {
+    const step = emaFrameMs > budgetMs * 1.35 ? 0.25 : 0.125;
     return Math.max(lo, current - step);
   }
-  if (emaFrameMs < 13.0 && current < target) {
+  if (emaFrameMs < budgetMs * 0.67 && current < target) {
     return Math.min(target, current + 0.125);
   }
   return current;
+}
+
+/**
+ * Auto quality tier stepping (Auto mode only): 0 = full auto quality,
+ * 1 = shadow 512 + MSAA 0, 2 = bloom off + shadows off. Steps down
+ * when the EMA stays over the 30 FPS budget, back up only with real
+ * headroom (hysteresis, timers owned by the caller).
+ */
+export function nextAutoTier(tier: number, emaFrameMs: number): number {
+  if (emaFrameMs > 45 && tier < 2) return tier + 1;
+  if (emaFrameMs < 20 && tier > 0) return tier - 1;
+  return tier;
 }
 
 /**

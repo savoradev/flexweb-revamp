@@ -1920,7 +1920,7 @@ export function buildLagoMap(
         ? 0.94
         : currentWeather === 'snow'
           ? 0.98
-          : 1.08; // frank daylight, normal exposure (was blue-hour dusk)
+          : 1.22; // frank daylight (iter3: still read as shaded underwood at 1.08)
   let lastSnapX = Number.NaN;
   let lastSnapZ = Number.NaN;
   let skyElapsed = 0;
@@ -2184,16 +2184,16 @@ export function buildLagoMap(
 
       // Daylight sun key + bright sky/ground hemisphere fill.
       keyLight.color.set('#fff1dc');
-      keyLight.intensity = 3.1;
+      keyLight.intensity = 3.6;
       hemiLight.color.set('#bcd6ea');
       hemiLight.groundColor.set('#5a6b52');
-      hemiLight.intensity = 1.15;
+      hemiLight.intensity = 1.45;
       rimLight.color.set('#cfe4f4');
       rimLight.intensity = 0.28;
 
       warmLanternMat.emissiveIntensity = 0.25; // lanterns off by day
       leafUniforms.uLeafStrength.value = 0.22;
-      leafUniforms.uLeafTint.value.setRGB(0.92, 1.0, 0.94);
+      leafUniforms.uLeafTint.value.setRGB(1.12, 1.18, 1.05);
       leafUniforms.uLeafDesat.value = 0.08;
       leafUniforms.uLeafSnow.value = 0.0;
       wheelPatchMat.opacity = 0.60;
@@ -2269,7 +2269,7 @@ export function buildLagoMap(
           ? 0.55
           : currentWeather === 'snow'
             ? 0.8
-            : 1.05
+            : 1.3
         : currentWeather === 'snow'
           ? 0.42
           : 0.34,

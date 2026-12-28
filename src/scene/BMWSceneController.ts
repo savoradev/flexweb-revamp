@@ -38,6 +38,7 @@ import {
 import { buildLagoMap } from './buildLago';
 import { LAGO_SPEC, sampleLagoGroundHeight } from './lagoLayout';
 import { buildHighwayMap } from './buildHighway';
+import { buildDownhillMap, DOWNHILL_SPEC, groundHeightAt as downhillGroundHeightAt } from './buildDownhill';
 import { HIGHWAY_SPEC } from './highwayLayout';
 import { ExternalObstacle, SmartTrafficManager } from './trafficAI';
 import { TrafficCarRenderer } from './trafficRenderer';
@@ -75,6 +76,7 @@ import {
   adaptiveAdjustIntervalMs,
   msaaSamplesForQuality,
   nextAdaptivePixelRatio,
+  nextAutoTier,
   nextFrameEmaMs,
 } from './adaptiveResolution';
 import { PerfOverlay, type PerfSnapshot } from './perfOverlay';
@@ -149,6 +151,7 @@ import {
 
 /** Hood showcase opening angle (~53 deg, gas-strut pose). */
 const HOOD_OPEN_ANGLE_RAD = 0.92;
+const TRUNK_OPEN_ANGLE_RAD = 0.85;
 const _targetCamPos = new THREE.Vector3();
 const _targetLookAt = new THREE.Vector3();
 const _wheelBasisX = new THREE.Vector3();
@@ -246,7 +249,7 @@ declare global {
         pose: 'signal' | 'turnin' | 'mid' | 'counter' | 'settled' | 'front' | 'side',
         aheadM?: number
       ) => boolean;
-      getMapMode: () => 'grid' | 'lago' | 'highway';
+      getMapMode: () => 'grid' | 'lago' | 'highway' | 'downhill';
       getPlayerPos: () => { x: number; z: number };
       setTrafficEnabled: (enabled: boolean) => void;
       getVehicleStateSnapshot: () => {
@@ -429,6 +432,7 @@ export class BMWSceneController {
   private impactType: ImpactType = 'full';
   private currentDoorAngle = 0;
   private currentHoodAngle = 0;
+  private currentTrunkAngle = 0;
   private hoodPoseFrozen = false;
   private currentSteerRad = 0;
   private cameraAnimating = false;
@@ -510,6 +514,14 @@ export class BMWSceneController {
   private lastTriangles = 0;
   private lastSimDtMs = 0;
   private lastRawFrameMs = 16.6;
+  // Section decomposition EMAs (iteration 3): where the frame ms go.
+  private emaCpuStepMs = 0;
+  private emaPhysicsMs = 0;
+  private emaRenderSubmitMs = 0;
+  private emaGpuMs = -1;
+  private physicsMsThisFrame = 0;
+  private gpuTimerExt: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null | undefined;
+  private gpuTimerQueries: WebGLQuery[] = [];
   /** True when the previous RAF callback immediately queued this one
    *  (continuous animation), as opposed to an on-demand render after
    *  an idle gap. Only continuous frames feed the adaptive EMA, so a
@@ -531,6 +543,9 @@ export class BMWSceneController {
     active: false,
   };
   private shadowDirty = true;
+  private shadowFrameParity = false;
+  private autoTier = 0;
+  private autoTierSinceMs = 0;
 
   private frameId = 0;
   private renderBusy = false;
@@ -542,7 +557,7 @@ export class BMWSceneController {
   private onContextLostHandler: (e: Event) => void;
   private onContextRestoredHandler: () => void;
 
-  private readonly mapMode: 'grid' | 'lago' | 'highway';
+  private readonly mapMode: 'grid' | 'lago' | 'highway' | 'downhill';
   private readonly rainSystem: GpuRainSystem;
   private readonly snowSystem: GpuSnowSystem;
   private readonly snowSpray: SnowSpraySystem;
@@ -660,7 +675,7 @@ export class BMWSceneController {
     onModelLoading?: (loading: boolean) => void,
     onVehiclesChange?: (vehicles: SpawnedVehicleInfo[]) => void,
     onSuspensionChange?: (tuning: SuspensionTuning) => void,
-    mapMode: 'grid' | 'lago' | 'highway' = 'grid'
+    mapMode: 'grid' | 'lago' | 'highway' | 'downhill' = 'grid'
   ) {
     this.mapMode = mapMode;
     this.container = container;
@@ -707,6 +722,12 @@ export class BMWSceneController {
       simDtMs: this.lastSimDtMs,
       timeScale:
         this.lastRawFrameMs > 0 ? this.lastSimDtMs / this.lastRawFrameMs : 1,
+      cpuStepMs: this.emaCpuStepMs,
+      physicsMs: this.emaPhysicsMs,
+      renderSubmitMs: this.emaRenderSubmitMs,
+      gpuMs: this.emaGpuMs,
+      canvasW: this.renderer.domElement.width,
+      canvasH: this.renderer.domElement.height,
     }));
     window.__perf = {
       stats: () => this.perfOverlay.snapshot(),
@@ -830,8 +851,16 @@ export class BMWSceneController {
             this.maxAniso,
             this.cloudRenderTarget.texture
           )
-        : this.mapMode === 'highway'
-          ? buildHighwayMap(
+        : this.mapMode === 'downhill'
+          ? buildDownhillMap(
+              this.scene,
+              this.textures,
+              this.isSoftwareGl,
+              this.maxAniso,
+              this.cloudRenderTarget.texture
+            )
+          : this.mapMode === 'highway'
+            ? buildHighwayMap(
               this.scene,
               this.textures,
               this.isSoftwareGl,
@@ -866,6 +895,13 @@ export class BMWSceneController {
         LAGO_SPEC.spawnY + 0.95,
         LAGO_SPEC.spawnZ + fwdZ * 4.5
       );
+      this.controls.update();
+    } else if (this.mapMode === 'downhill') {
+      this.physics.setDownhillMapMode(true);
+      this.physics.startFreeDrive();
+      this.state.camera = 'chase';
+      this.camera.position.set(DOWNHILL_SPEC.spawn.x, DOWNHILL_SPEC.spawn.y + 2.25, DOWNHILL_SPEC.spawn.z - 6.6);
+      this.controls.target.set(DOWNHILL_SPEC.spawn.x, DOWNHILL_SPEC.spawn.y + 0.95, DOWNHILL_SPEC.spawn.z + 5.0);
       this.controls.update();
     } else if (this.mapMode === 'highway') {
       this.physics.setHighwayMapMode(true);
@@ -1553,6 +1589,8 @@ export class BMWSceneController {
       const phys = new SoftBodyCarPhysics();
       if (this.mapMode === 'lago') {
         phys.setLagoMapMode(true);
+      } else if (this.mapMode === 'downhill') {
+        phys.setDownhillMapMode(true);
       } else if (this.mapMode === 'highway') {
         phys.setHighwayMapMode(true);
       } else {
@@ -2604,13 +2642,17 @@ export class BMWSceneController {
         ? LAGO_SPEC.spawnX
         : this.mapMode === 'highway'
           ? HIGHWAY_SPEC.spawnX
-          : 0;
+          : this.mapMode === 'downhill'
+            ? DOWNHILL_SPEC.spawn.x
+            : 0;
     const sz =
       this.mapMode === 'lago'
         ? LAGO_SPEC.spawnZ
         : this.mapMode === 'highway'
           ? HIGHWAY_SPEC.spawnZ
-          : 0;
+          : this.mapMode === 'downhill'
+            ? DOWNHILL_SPEC.spawn.z
+            : 0;
     this.studio.updateCarShadow(sx, sz, 1, 0, resetYaw);
 
     if (this.activeEntry) {
@@ -3219,6 +3261,7 @@ export class BMWSceneController {
 
   private throwableGroundY(x: number, z: number): number {
     if (this.mapMode === 'lago') return sampleLagoGroundHeight(x, z);
+    if (this.mapMode === 'downhill') return downhillGroundHeightAt(x, z);
     if (this.mapMode === 'grid') return sampleWorldGroundHeight(x, z);
     return 0;
   }
@@ -4306,6 +4349,22 @@ export class BMWSceneController {
     this.shadowDirty = true;
   }
 
+  private applyTrunkPose(angle: number): void {
+    if (!this.activeEntry) return;
+    const hinge = this.activeEntry.rig.trunkHinge;
+    if (!hinge) return;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const py = hinge.y - (hinge.y * cos - hinge.z * sin);
+    const pz = hinge.z - (hinge.y * sin + hinge.z * cos);
+    for (const dm of this.activeEntry.rig.deformableMeshes) {
+      if (dm.panel !== 'trunk') continue;
+      dm.mesh.rotation.set(angle, 0, 0);
+      dm.mesh.position.set(0, py, pz);
+    }
+    this.shadowDirty = true;
+  }
+
   private applySteerPose(rad: number): void {
     if (!this.activeEntry) return;
     const modelId = this.activeModelId;
@@ -5142,6 +5201,14 @@ export class BMWSceneController {
     } else if (q === 'high') {
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
       this.studio.setShadowQuality(true, 1536);
+    } else if (this.autoTier >= 2) {
+      // Auto tier 2 (EMA > 45 ms sustained): shadows off, bloom off
+      // below. Only in Auto mode, restored automatically with headroom.
+      this.renderer.shadowMap.enabled = false;
+      this.studio.setShadowQuality(false, 512);
+    } else if (this.autoTier === 1) {
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.studio.setShadowQuality(true, 512);
     } else {
       // 'auto': balanced 1024 shadow map + 4-tap PCF for smooth 60 FPS even during screen recording
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
@@ -5219,14 +5286,17 @@ export class BMWSceneController {
       q === 'low' || this.isSoftwareGl ? 0 : q === 'medium' ? 0.55 : 1;
     if (this.gradePipeline) {
       this.gradePipeline.setBloomEnabled(
-        !this.isSoftwareGl && q !== 'low' && q !== 'medium'
+        !this.isSoftwareGl && q !== 'low' && q !== 'medium' &&
+          !(q === 'auto' && this.autoTier >= 2)
       );
       // The composer bypasses the canvas' native AA: give its render
       // targets MSAA per tier ('low' renders direct and keeps native
       // AA), capped at high pixel ratios where supersampling already
       // antialiases (150% + MSAA 2 reads like 100% + MSAA 8, far cheaper).
       this.gradePipeline.setSamples(
-        msaaSamplesForQuality(q, this.currentPixelRatio, this.isSoftwareGl)
+        q === 'auto' && this.autoTier >= 1
+          ? 0
+          : msaaSamplesForQuality(q, this.currentPixelRatio, this.isSoftwareGl)
       );
       this.gradePipeline.setClarity(clarityForQuality(q, this.isSoftwareGl));
       this.gradePipeline.setPixelRatio(this.currentPixelRatio);
@@ -5279,12 +5349,16 @@ export class BMWSceneController {
       const phase = this.physics.phase;
       // Update shadow map EVERY frame while moving/crashing so shadows never lag or flicker behind the car,
       // and skip completely when parked/settled.
+      // Half-rate shadow refresh while driving (iteration 3): the
+      // shadow frustum follows the car texel-snapped, so a one-frame
+      // lag is invisible at speed and halves shadow-pass GPU cost.
+      // Impact keeps every frame (debris/panels move fast).
+      this.shadowFrameParity = !this.shadowFrameParity;
       const needShadow =
         this.shadowDirty ||
         phase === 'impact' ||
-        phase === 'driving' ||
-        phase === 'accelerating' ||
-        phase === 'cruising';
+        ((phase === 'driving' || phase === 'accelerating' || phase === 'cruising') &&
+          this.shadowFrameParity);
       if (needShadow) {
         this.renderer.shadowMap.needsUpdate = true;
         this.shadowDirty = false;
@@ -5839,7 +5913,7 @@ export class BMWSceneController {
 
       if (anySimActive) {
         if (isC2C) {
-          SoftBodyCarPhysics.stepCarToCar(this.physics, this.opponentPhysics, simDt);
+          this.timedSolver(() => SoftBodyCarPhysics.stepCarToCar(this.physics, this.opponentPhysics, simDt));
           if (
             this.autoSlowMo &&
             (this.physics.hasImpacted || this.opponentPhysics.hasImpacted) &&
@@ -5859,7 +5933,7 @@ export class BMWSceneController {
             this.stepDetachedWheelsFor(this.opponentEntry, simDt);
           }
         } else {
-          this.physics.step(simDt);
+          this.timedSolver(() => this.physics.step(simDt));
           this.drainEventsFor(this.physics, this.activeEntry, true);
           if (this.activeEntry) {
             this.activeEntry.deformer.stepDetachedParts(simDt, this.physics);
@@ -5917,13 +5991,13 @@ export class BMWSceneController {
                 fv.physics.impactType = 'c2c-headon';
                 fv.physics.phase = 'impact';
               }
-              SoftBodyCarPhysics.stepCarToCar(this.physics, fv.physics, simDt);
+              this.timedSolver(() => SoftBodyCarPhysics.stepCarToCar(this.physics, fv.physics, simDt));
               this.drainEventsFor(this.physics, this.activeEntry, true);
               this.drainEventsFor(fv.physics, fv.activeEntry, true);
               this.syncSingleCarVisuals(fv.activeEntry, fv.physics, fv.materials, true, simDt, false, true);
             } else if (fv.physics.phase !== 'idle' && fv.physics.phase !== 'settled') {
               fvMoved = true;
-              fv.physics.step(simDt);
+              this.timedSolver(() => fv.physics.step(simDt));
               this.drainEventsFor(fv.physics, fv.activeEntry, true);
               fv.activeEntry.deformer.stepDetachedParts(simDt, fv.physics);
               this.stepDetachedWheelsFor(fv.activeEntry, simDt);
@@ -6182,6 +6256,15 @@ export class BMWSceneController {
           this.currentHoodAngle = targetHood;
           this.applyHoodPose(this.currentHoodAngle);
         }
+        const targetTrunk = this.state.trunkOpen ? TRUNK_OPEN_ANGLE_RAD : 0;
+        if (Math.abs(this.currentTrunkAngle - targetTrunk) > 0.0015) {
+          this.currentTrunkAngle = dampValue(this.currentTrunkAngle, targetTrunk, 6.5, dt);
+          this.applyTrunkPose(this.currentTrunkAngle);
+          stillActive = true;
+        } else if (this.currentTrunkAngle !== targetTrunk) {
+          this.currentTrunkAngle = targetTrunk;
+          this.applyTrunkPose(this.currentTrunkAngle);
+        }
       }
     }
 
@@ -6217,6 +6300,52 @@ export class BMWSceneController {
     }
     this.recordReplayFrame(dt * this.getEffectiveSlowMoScale());
     return stillActive;
+  }
+
+  /** Solver timing for the perf decomposition (overlay only reads EMAs). */
+  private timedSolver(fn: () => void): void {
+    const t0 = performance.now();
+    fn();
+    this.physicsMsThisFrame += performance.now() - t0;
+  }
+
+  /**
+   * GPU frame time via EXT_disjoint_timer_query_webgl2, only while the
+   * perf overlay is visible (zero cost in normal play). Queries are
+   * polled a few frames later; disjoint results are discarded.
+   */
+  private beginGpuTimer(): WebGLQuery | null {
+    if (!this.perfOverlay.isVisible || this.isSoftwareGl) return null;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (this.gpuTimerExt === undefined) {
+      this.gpuTimerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    }
+    if (!this.gpuTimerExt) return null;
+    // Poll finished queries from earlier frames.
+    while (this.gpuTimerQueries.length > 0) {
+      const q = this.gpuTimerQueries[0];
+      if (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) break;
+      this.gpuTimerQueries.shift();
+      const disjoint = gl.getParameter(this.gpuTimerExt.GPU_DISJOINT_EXT);
+      if (!disjoint) {
+        const ns = gl.getQueryParameter(q, gl.QUERY_RESULT) as number;
+        const ms = ns / 1e6;
+        this.emaGpuMs = this.emaGpuMs < 0 ? ms : this.emaGpuMs * 0.9 + ms * 0.1;
+      }
+      gl.deleteQuery(q);
+    }
+    if (this.gpuTimerQueries.length > 8) return null;
+    const query = gl.createQuery();
+    if (!query) return null;
+    gl.beginQuery(this.gpuTimerExt.TIME_ELAPSED_EXT, query);
+    return query;
+  }
+
+  private endGpuTimer(query: WebGLQuery | null): void {
+    if (!query || !this.gpuTimerExt) return;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    gl.endQuery(this.gpuTimerExt.TIME_ELAPSED_EXT);
+    this.gpuTimerQueries.push(query);
   }
 
   public requestRender(): void {
@@ -6290,14 +6419,26 @@ export class BMWSceneController {
         adaptiveActive &&
         now - this.lastDprAdjustMs >= adaptiveAdjustIntervalMs(this.emaFrameMs)
       ) {
+        const isAutoMode = this.resolutionScale === 'auto' && this.graphicsQuality === 'auto';
         const floor =
-          manualScale >= 1.25 ? Math.max(1.0, manualScale - 0.25) : 0.65;
+          manualScale >= 1.25 ? Math.max(1.0, manualScale - 0.25) : 0.5;
         const nextDpr = nextAdaptivePixelRatio(
           this.currentPixelRatio,
           this.maxPixelRatio,
           floor,
-          this.emaFrameMs
+          this.emaFrameMs,
+          isAutoMode ? 30 : 19.5
         );
+        // Auto quality tiers: defend 30 FPS when resolution alone is
+        // not enough (Hugo: try Auto). Sustained EMA only, 2 s dwell.
+        if (isAutoMode && now - this.autoTierSinceMs > 2000) {
+          const tier = nextAutoTier(this.autoTier, this.emaFrameMs);
+          if (tier !== this.autoTier) {
+            this.autoTier = tier;
+            this.autoTierSinceMs = now;
+            this.applyQualityAndResolution();
+          }
+        }
         if (nextDpr !== this.currentPixelRatio) {
           this.currentPixelRatio = nextDpr;
           this.renderer.setPixelRatio(nextDpr);
@@ -6308,14 +6449,25 @@ export class BMWSceneController {
         }
       }
 
+      this.physicsMsThisFrame = 0;
+      const cpuT0 = performance.now();
       const animActive = this.stepAnimations(dt);
+      const cpuStepMs = performance.now() - cpuT0;
       const dampingChanged = this.controls.update();
       this.applyCameraShakeOffset();
       // Sum draw calls/triangles across shadow + composer passes for
       // the perf overlay (autoReset would keep only the grade pass).
       this.renderer.info.autoReset = false;
       this.renderer.info.reset();
+      const gpuQuery = this.beginGpuTimer();
+      const submitT0 = performance.now();
       this.renderFrame();
+      const renderSubmitMs = performance.now() - submitT0;
+      this.endGpuTimer(gpuQuery);
+      const emaK = 0.1;
+      this.emaCpuStepMs += (cpuStepMs - this.emaCpuStepMs) * emaK;
+      this.emaPhysicsMs += (this.physicsMsThisFrame - this.emaPhysicsMs) * emaK;
+      this.emaRenderSubmitMs += (renderSubmitMs - this.emaRenderSubmitMs) * emaK;
       this.lastDrawCalls = this.renderer.info.render.calls;
       this.lastTriangles = this.renderer.info.render.triangles;
       this.renderer.info.autoReset = true;

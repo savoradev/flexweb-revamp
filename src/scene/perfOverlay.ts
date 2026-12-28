@@ -24,8 +24,29 @@ export interface PerfFrameStats {
   framesOver50Ms: number;
 }
 
+/**
+ * Per-section frame decomposition (iteration 3, 2026-12-28: frames stayed
+ * 100-235 ms even at ~330 draws, so "draw calls" alone could not explain
+ * it). All values are EMA ms/frame supplied by the controller; gpuMs is
+ * -1 when EXT_disjoint_timer_query_webgl2 is unavailable, in which case
+ * frame - cpu is the GPU/throttle remainder.
+ */
+export interface PerfSectionStats {
+  /** stepAnimations total (physics + sync + traffic + fx + cameras). */
+  cpuStepMs: number;
+  /** Soft-body solver only, inside cpuStepMs. */
+  physicsMs: number;
+  /** renderFrame JS submission (shadow + scene + post enqueue). */
+  renderSubmitMs: number;
+  /** GPU timer query result, -1 = unavailable. */
+  gpuMs: number;
+  /** Canvas backing-store size actually rendered. */
+  canvasW: number;
+  canvasH: number;
+}
+
 /** Extra live values the controller supplies at readout time. */
-export interface PerfExtraStats {
+export interface PerfExtraStats extends PerfSectionStats {
   /** Effective render scale actually used (adaptive), percent. */
   resolutionPct: number;
   /** Selected target scale, percent. */
@@ -177,7 +198,13 @@ export class PerfOverlay {
       `ema ${ex.emaFrameMs.toFixed(1)}ms\n` +
       `draws ${ex.drawCalls}  tris ${(ex.triangles / 1000).toFixed(0)}k  ` +
       `phase ${ex.physicsPhase}\n` +
-      `sim dt ${ex.simDtMs.toFixed(1)}ms  time x${ex.timeScale.toFixed(2)}`;
+      `sim dt ${ex.simDtMs.toFixed(1)}ms  time x${ex.timeScale.toFixed(2)}\n` +
+      `cpu step ${ex.cpuStepMs.toFixed(1)}ms (phys ${ex.physicsMs.toFixed(1)})  ` +
+      `submit ${ex.renderSubmitMs.toFixed(1)}ms\n` +
+      (ex.gpuMs >= 0
+        ? `gpu ${ex.gpuMs.toFixed(1)}ms`
+        : `gpu n/a (frame-cpu ${(st.avgFrameMs - ex.cpuStepMs - ex.renderSubmitMs).toFixed(1)}ms)`) +
+      `  canvas ${ex.canvasW}x${ex.canvasH}`;
   }
 
   public dispose(): void {
