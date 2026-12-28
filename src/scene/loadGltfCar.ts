@@ -239,12 +239,25 @@ function buildSculptedAirbagGeo(
  * Builds matte woven-nylon sculpted SRS airbags (driver steering-wheel cushion, passenger dash bolster,
  * and dual 4-chamber baffled side-curtain airbags) aligned snugly inside the car's cockpit.
  */
+/**
+ * Side-curtain centre height: tucked inside the roof rail, but never
+ * closer than 20 cm to the measured roof peak. Low cars (Hyper GT
+ * roof ~1.22 m) used to get the coupe floor of 1.07 m, so the beige
+ * curtains poked through the crushed roof skin after a hard crash.
+ */
+export function airbagCurtainY(steerY: number, roofY?: number): number {
+  const desired = Math.max(1.07, steerY + 0.29);
+  if (roofY === undefined || !Number.isFinite(roofY)) return desired;
+  return Math.min(desired, Math.max(steerY + 0.12, roofY - 0.20));
+}
+
 export function buildAirbagRig(
   cabinParent: THREE.Group,
   ownedGeos: THREE.BufferGeometry[],
   ownedMats: THREE.Material[],
   anchors?: AirbagAnchors,
-  ownedTextures?: THREE.Texture[]
+  ownedTextures?: THREE.Texture[],
+  roofY?: number
 ): AirbagRig {
   const textile = createAirbagTextileTextures();
   if (ownedTextures) {
@@ -292,7 +305,7 @@ export function buildAirbagRig(
   // Dual 4-chamber baffled upper side-curtain airbags tucked neatly inside the left & right roof window rails
   const curtainGeo = buildSculptedAirbagGeo('curtain', 0.122, 0.15, 0.48, 1.92);
   const curtainZ = steerZ - 0.24;
-  const curtainY = Math.max(1.07, steerY + 0.29);
+  const curtainY = airbagCurtainY(steerY, roofY);
 
   const sideCurtainL = new THREE.Mesh(curtainGeo, bagMat);
   sideCurtainL.position.set(0.53 - xOff, curtainY - yOff, curtainZ - zOff);
@@ -1494,7 +1507,12 @@ function upgradeGltfMaterial(
       mesh.material = materials.brakeCaliper;
       return;
     }
-    if (matName === 'body') {
+    if (
+      matName === 'body' ||
+      nodeName === 'hyp_body_shell' ||
+      nodeName === 'hyp_body_side' ||
+      nodeName === 'hyp_body_fender'
+    ) {
       mesh.material = materials.paint;
       return;
     }
@@ -1564,7 +1582,7 @@ function upgradeGltfMaterial(
     }
     if (matName === 'metal_int') {
       mesh.material = nodeName === 'hyp_body_metal'
-        ? materials.blackChrome
+        ? materials.satinBlackTrim
         : materials.interiorTrim;
       return;
     }
@@ -2972,6 +2990,17 @@ export async function loadAdaptedGltfBMW(
       const dashEntry = deformableMeshes.find((d) => /dashscreen/i.test(d.mesh.name));
       const srcMat = dashEntry?.mesh.material as THREE.MeshStandardMaterial | undefined;
       const srcImage = srcMat?.map?.image as CanvasImageSource | undefined;
+      if (dashEntry && srcMat && srcMat.map && !srcImage) {
+        // Composite unavailable: still light the original digital
+        // texture itself (no added analog cluster over it).
+        srcMat.emissive = new THREE.Color('#ffffff');
+        srcMat.emissiveMap = srcMat.map;
+        srcMat.emissiveIntensity = 0.95;
+        srcMat.roughness = 0.25;
+        srcMat.metalness = 0;
+        srcMat.needsUpdate = true;
+        ownedMaterials.push(srcMat);
+      }
       if (dashEntry && srcMat && srcImage) {
         const canvas = document.createElement('canvas');
         canvas.width = 1024;
@@ -3194,7 +3223,8 @@ export async function loadAdaptedGltfBMW(
       steerPos: measuredSteerPos,
       dashPos: measuredDashPos,
     },
-    ownedTextures
+    ownedTextures,
+    normBodyBox.max.y
   );
 
   const rearY = !rearLightBox.isEmpty() ? (rearLightBox.min.y + rearLightBox.max.y) * 0.5 : variant === 'x7' ? 1.12 : variant === 'hyper' ? 0.72 : 0.85;

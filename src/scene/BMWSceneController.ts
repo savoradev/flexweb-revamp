@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   BMW_DIMS,
+  CAR_MODELS,
   CRASH_EXTENSION_SPEC,
   CaliperId,
   CameraPresetId,
@@ -71,9 +72,12 @@ import {
 } from './activeSpoiler';
 import { clarityForQuality, photorealGradeParams } from './photorealGrade';
 import {
+  adaptiveAdjustIntervalMs,
   msaaSamplesForQuality,
   nextAdaptivePixelRatio,
+  nextFrameEmaMs,
 } from './adaptiveResolution';
+import { PerfOverlay, type PerfSnapshot } from './perfOverlay';
 import {
   computeChaseCameraRig,
   computeHighSpeedRoadShake,
@@ -93,7 +97,7 @@ import {
   SoftBodyCarPhysics,
   sampleWorldGroundHeight,
 } from './softBodyPhysics';
-import { CrashAudioEngine } from './crashAudio';
+import { CrashAudioEngine, type EngineAudioState } from './crashAudio';
 import {
   GrabVec3,
   applyGrabberForce,
@@ -155,6 +159,18 @@ const _wheelBaseQuat = new THREE.Quaternion();
 const _wheelLocalQuat = new THREE.Quaternion();
 const _wheelLocalEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
+/** Corona sprite pose; module-level so updateVehicleLighting allocates nothing. */
+function setHaloSprite(sp: THREE.Sprite, opacity: number, scale: number): void {
+  sp.visible = opacity > 0.01;
+  (sp.material as THREE.SpriteMaterial).opacity = Math.min(0.55, opacity);
+  sp.scale.set(scale, scale, 1);
+}
+
+function setStreakMesh(mesh: THREE.Mesh, opacity: number, hasCar: boolean): void {
+  mesh.visible = opacity > 0.01 && hasCar;
+  (mesh.material as THREE.MeshBasicMaterial).opacity = Math.min(0.38, opacity);
+}
+
 function detectSoftwareWebGL(): boolean {
   try {
     const probe = document.createElement('canvas');
@@ -172,6 +188,13 @@ function detectSoftwareWebGL(): boolean {
 
 declare global {
   interface Window {
+    /** Perf instrumentation: F9 / ?perf=1 overlay + programmatic stats. */
+    __perf?: {
+      stats: () => PerfSnapshot;
+      snapshot: () => PerfSnapshot;
+      reset: () => void;
+      toggle: () => boolean;
+    };
     __bmwCrashTest?: {
       launchCrash: (
         speedKmh: number,
@@ -479,6 +502,34 @@ export class BMWSceneController {
   private currentPixelRatio = 1.25;
   private emaFrameMs = 16.6;
   private lastDprAdjustMs = 0;
+  // Perf instrumentation (F9 / ?perf=1, window.__perf). Draw stats are
+  // captured around renderFrame with info.autoReset off, so composer
+  // passes + shadow map are summed instead of only the final grade pass.
+  private perfOverlay: PerfOverlay;
+  private lastDrawCalls = 0;
+  private lastTriangles = 0;
+  private lastSimDtMs = 0;
+  private lastRawFrameMs = 16.6;
+  /** True when the previous RAF callback immediately queued this one
+   *  (continuous animation), as opposed to an on-demand render after
+   *  an idle gap. Only continuous frames feed the adaptive EMA, so a
+   *  parked showroom cannot poison it, while genuinely dilated
+   *  driving frames (>= 120 ms) finally count. */
+  private rafChainContinuous = false;
+  // Idle fetch-only preload of the other garage cars (see
+  // scheduleIdleCarPreload): one AbortController for the whole queue.
+  private preloadAbort: AbortController | null = null;
+  private preloadStarted = false;
+  // Per-frame scratch objects (zero allocation in stepAnimations).
+  private readonly trafficPlayerObstacle: ExternalObstacle = {
+    x: 0, z: 0, vx: 0, vz: 0, length: 0, width: 0,
+  };
+  private readonly trafficObstaclePool: ExternalObstacle[] = [];
+  private readonly engineAudioScratch: EngineAudioState = {
+    rpm: 0, throttle: 0, speedKmh: 0, boostBar: 0, tireSlip: 0,
+    driftAngleDeg: 0, snowAmount: 0, engineSmoke: 0, slowMoScale: 1,
+    active: false,
+  };
   private shadowDirty = true;
 
   private frameId = 0;
@@ -519,12 +570,21 @@ export class BMWSceneController {
   private atmoNightAmount = 0;
   private atmoGrainAmount = 0.0022;
   private atmoSnowDensity = 0;
-  // Snow accumulation (slower than the 5 s sky transition): ground
-  // cover ~22 s to full / ~28 s melt, car cover ~14 s / ~20 s, slush
+  // Snow accumulation (slower than the 2.8 s sky transition): ground
+  // cover ~52 s to full / ~75 s melt, car cover ~35 s / ~50 s, slush
   // dirt builds while driving in snow and fades slowly out of it.
   private snowGroundAmount = 0;
   private snowCarAmount = 0;
   private snowDirtAmount = 0;
+  // Last amounts actually pushed to the rig/car shaders. Compared
+  // against the INTEGRATED amount (not the per-frame delta): the old
+  // per-frame delta gate (>0.0004) never fired at >=60 fps for the
+  // ground (1/52 s rise = 0.00032/frame at 60, 0.00016 at 120), so
+  // the ground shader and snow grip never received the accumulation
+  // on a fast Mac — snow fell but nothing whitened.
+  private appliedSnowGround = -1;
+  private appliedSnowCar = -1;
+  private appliedSnowDirt = -1;
   private appliedSnowGrip = 1;
   private atmoHeadlightBoost = 0.45;
   private atmoTailLightBoost = 0.35;
@@ -635,6 +695,23 @@ export class BMWSceneController {
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.setAttribute('data-testid', 'bmw-canvas');
     container.appendChild(this.renderer.domElement);
+    this.perfOverlay = new PerfOverlay(container, () => ({
+      resolutionPct: this.currentPixelRatio * 100,
+      targetResolutionPct: this.maxPixelRatio * 100,
+      drawCalls: this.lastDrawCalls,
+      triangles: this.lastTriangles,
+      physicsPhase: this.physics ? this.physics.phase : 'boot',
+      emaFrameMs: this.emaFrameMs,
+      simDtMs: this.lastSimDtMs,
+      timeScale:
+        this.lastRawFrameMs > 0 ? this.lastSimDtMs / this.lastRawFrameMs : 1,
+    }));
+    window.__perf = {
+      stats: () => this.perfOverlay.snapshot(),
+      snapshot: () => this.perfOverlay.snapshot(),
+      reset: () => this.perfOverlay.reset(),
+      toggle: () => this.perfOverlay.toggle(),
+    };
 
     this.scene = new THREE.Scene();
 
@@ -857,7 +934,7 @@ export class BMWSceneController {
     this.rainSystem = new GpuRainSystem(650);
     this.rainSystem.applyTheme(initialState.studio);
     this.scene.add(this.rainSystem.mesh);
-    this.snowSystem = new GpuSnowSystem(2600);
+    this.snowSystem = new GpuSnowSystem(4200);
     this.snowSystem.applyTheme(initialState.studio);
     this.snowSystem.setPixelRatio(this.currentPixelRatio);
     this.scene.add(this.snowSystem.mesh);
@@ -993,13 +1070,16 @@ export class BMWSceneController {
       return sp;
     };
 
-    // High-power twin LED projector beams illuminating 90+ meters of night asphalt & wall
+    // Twin LED projector beams. Decay 1.25 (was 1.05) + lower base
+    // below: the old pair put ~59x at a white wall 5 m ahead (bloom
+    // threshold 1.35, unchanged) and washed it out in rain/night;
+    // now ~23x there, still ~4x on asphalt at 20 m.
     this.headlightSpotL = makeSpot(
       '#eef6ff',
       128,
       Math.PI * 0.25,
       0.56,
-      1.05,
+      1.25,
       [0.68, 0.72, 2.22],
       [1.35, -0.35, 28.0]
     );
@@ -1008,7 +1088,7 @@ export class BMWSceneController {
       128,
       Math.PI * 0.25,
       0.56,
-      1.05,
+      1.25,
       [-0.68, 0.72, 2.22],
       [-1.35, -0.35, 28.0]
     );
@@ -1018,7 +1098,7 @@ export class BMWSceneController {
       34,
       Math.PI * 0.48,
       0.78,
-      1.25,
+      1.45,
       [0, 0.74, 2.1],
       [0, -0.6, 7.5]
     );
@@ -1566,7 +1646,7 @@ export class BMWSceneController {
     } finally {
       this.spawningVehicle = false;
       if (!this.disposed) {
-        this.onModelLoading?.(false);
+        this.refreshModelLoading();
         this.requestRender();
       }
     }
@@ -1652,11 +1732,10 @@ export class BMWSceneController {
     this.chaseDirX = p.fx / fLen;
     this.chaseDirZ = p.fz / fLen;
 
-    if (this.state.camera === 'chase') {
-      this.updateCrashChaseCamera(1.0);
-    } else if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
-      this.updateOnboardCamera(this.state.camera, 1.0);
-    }
+    this.frameCarOnSelection(
+      this.physics.phase !== 'idle' &&
+        this.physics.phase !== 'driving'
+    );
 
     this.emitVehiclesList();
     this.onSuspensionChange?.({ ...this.physics.suspensionTuning });
@@ -1721,6 +1800,53 @@ export class BMWSceneController {
     this.opponentMaterials.applyLightMode(this.state.lightMode);
   }
 
+  /**
+   * Single source of truth for the HUD loading flag: it is on exactly
+   * while the DESIRED model of the ACTIVE vehicle is still streaming
+   * (or a fleet spawn is in flight). Every load path recomputes it
+   * instead of blindly emitting true/false, so overlapping loads
+   * (model swap during a preload, opponent preload finishing after
+   * the player car, spawn finishing during a model load) can neither
+   * strand the spinner on a loaded car nor clear it early.
+   */
+  private refreshModelLoading(): void {
+    if (this.disposed) return;
+    const activeKey = `${this.activeVehicleId}:${this.desiredModelId}`;
+    this.onModelLoading?.(
+      this.spawningVehicle || this.gltfLoadingPromises.has(activeKey)
+    );
+  }
+
+  /**
+   * Frame the car on selection (playtest: Demon selected with a fixed
+   * orbit preset left the camera inside/away from the model = black
+   * screen; only chase/cockpit/hood used to snap). Onboard presets
+   * snap onboard; every other preset becomes a snapped chase view.
+   * Exception: swapping mid-crash-run keeps the fixed lab presets
+   * (wall/grid/overview) the crash was launched from.
+   */
+  private frameCarOnSelection(preserveFixedLabPresets: boolean): void {
+    if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
+      this.cameraAnimating = false;
+      this.updateOnboardCamera(this.state.camera, 1.0);
+      return;
+    }
+    if (
+      preserveFixedLabPresets &&
+      (this.state.camera === 'wall-side' ||
+        this.state.camera === 'wall-34' ||
+        this.state.camera === 'grid100' ||
+        this.state.camera === 'overview')
+    ) {
+      return;
+    }
+    this.state.camera = 'chase';
+    this.cameraAnimating = false;
+    this.userOrbitedDuringCrash = false;
+    this.hasPrevFollow = false;
+    this.updateCrashChaseCamera(1.0);
+  }
+
   private async ensureGltfLoaded(id: CarModelId): Promise<void> {
     const targetVehicle = this.getActiveFleetVehicle();
     if (!targetVehicle) return;
@@ -1732,7 +1858,12 @@ export class BMWSceneController {
     }
     const loadKey = `${targetVehicle.id}:${id}`;
     const existing = this.gltfLoadingPromises.get(loadKey);
-    if (existing) return existing;
+    if (existing) {
+      // Re-selecting a model already streaming (after a cached car
+      // cleared the flag in between) must show loading again.
+      this.refreshModelLoading();
+      return existing;
+    }
 
     const spec = getCarModel(id);
     if (!spec.modelUrl) return;
@@ -1782,6 +1913,7 @@ export class BMWSceneController {
           // Preload the contrasting 2nd HD vehicle in background so Car-to-Car switches are instant!
           if (!this.isSoftwareGl) {
             void this.ensureOpponentLoaded(this.getDesiredOpponentModelId());
+            this.scheduleIdleCarPreload();
           }
         }
       } catch (err) {
@@ -1791,8 +1923,7 @@ export class BMWSceneController {
       } finally {
         this.gltfLoadingPromises.delete(loadKey);
         if (!this.disposed) {
-          const activeKey = `${this.activeVehicleId}:${this.desiredModelId}`;
-          this.onModelLoading?.(this.gltfLoadingPromises.has(activeKey));
+          this.refreshModelLoading();
           this.requestRender();
         }
       }
@@ -1800,6 +1931,114 @@ export class BMWSceneController {
 
     this.gltfLoadingPromises.set(loadKey, loadPromise);
     return loadPromise;
+  }
+
+  /**
+   * Idle preload of the OTHER garage cars, fetch-only (2026-12-28).
+   *
+   * Why not fully parse all 6 cars like the opponent preload does for
+   * one? The garage totals ~86 MB on disk (G82 29 MB, F82 23 MB, X7
+   * 18 MB, Demon 7 MB, Sedan 5 MB, Hyper 3.5 MB); keeping every rig +
+   * deformer record + texture set resident is a real memory risk on
+   * the tablet-class GPUs Hugo targets, and each parse is a main-
+   * thread hitch of its own. Instead, one car at a time during idle
+   * time, we fetch its .gltf, read the buffer/image URIs from the
+   * JSON, and fetch those too, discarding the bytes chunk by chunk.
+   * That warms the service-worker cache (public/sw.js, cache-first
+   * for /models/*) and the HTTP cache, so a later garage switch pays
+   * only parse + GPU upload, not the network. Transient memory is one
+   * network chunk; nothing is retained. The .glb (X7) is fetched as
+   * a single file. Skipped on software GL, on Save-Data / 2G
+   * connections, and for cars already loaded or loading; aborted on
+   * dispose. Shader prewarm needs nothing extra here: activation
+   * already calls renderer.compile (which traverses invisible rigs
+   * too), and the opponent preload compiles its materials early.
+   */
+  private scheduleIdleCarPreload(): void {
+    if (this.preloadStarted || this.isSoftwareGl || this.disposed) return;
+    const conn = (
+      navigator as Navigator & {
+        connection?: { saveData?: boolean; effectiveType?: string };
+      }
+    ).connection;
+    if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') {
+      return;
+    }
+    this.preloadStarted = true;
+    const abort = new AbortController();
+    this.preloadAbort = abort;
+    const queue = CAR_MODELS.map((m) => m.id).filter(
+      (id) => id !== this.desiredModelId
+    );
+    const idle = (cb: () => void): void => {
+      const ric = (
+        window as Window & {
+          requestIdleCallback?: (
+            cb: () => void,
+            opts?: { timeout: number }
+          ) => number;
+        }
+      ).requestIdleCallback;
+      if (ric) ric(cb, { timeout: 4000 });
+      else window.setTimeout(cb, 1500);
+    };
+    const step = (): void => {
+      if (this.disposed || abort.signal.aborted) return;
+      const id = queue.shift();
+      if (!id) return;
+      const alreadyResident =
+        this.gltfEntries.has(id) ||
+        this.opponentEntries.has(id) ||
+        [...this.gltfLoadingPromises.keys()].some((k) => k.endsWith(`:${id}`)) ||
+        this.opponentLoadingPromises.has(id);
+      if (alreadyResident || id === this.desiredModelId) {
+        idle(step);
+        return;
+      }
+      void this.fetchCarFilesToCache(getCarModel(id).modelUrl, abort.signal)
+        .catch(() => undefined) // preload is best-effort, never surfaces
+        .then(() => idle(step));
+    };
+    idle(step);
+  }
+
+  /** Fetch one car's files into the SW/HTTP cache, retaining nothing. */
+  private async fetchCarFilesToCache(
+    modelUrl: string,
+    signal: AbortSignal
+  ): Promise<void> {
+    const drain = async (url: string): Promise<string | null> => {
+      const res = await fetch(url, { signal, credentials: 'same-origin' });
+      if (!res.ok || !res.body) return null;
+      if (url.endsWith('.gltf')) return res.text();
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done } = await reader.read();
+        if (done) break; // chunks dropped immediately: no retention
+      }
+      return null;
+    };
+    const gltfText = await drain(modelUrl);
+    if (!gltfText) return; // .glb: the single fetch already warmed it
+    let doc: {
+      buffers?: Array<{ uri?: string }>;
+      images?: Array<{ uri?: string }>;
+    };
+    try {
+      doc = JSON.parse(gltfText) as typeof doc;
+    } catch {
+      return;
+    }
+    const base = modelUrl.slice(0, modelUrl.lastIndexOf('/') + 1);
+    const uris = [
+      ...(doc.buffers ?? []).map((b) => b.uri),
+      ...(doc.images ?? []).map((i) => i.uri),
+    ];
+    for (const uri of uris) {
+      if (signal.aborted || this.disposed) return;
+      if (!uri || uri.startsWith('data:')) continue;
+      await drain(new URL(uri, new URL(base, window.location.href)).href);
+    }
   }
 
   private async ensureOpponentLoaded(id: CarModelId): Promise<MountedCarEntry | null> {
@@ -1855,6 +2094,7 @@ export class BMWSceneController {
       } finally {
         this.opponentLoadingPromises.delete(id);
         if (!this.disposed) {
+          this.refreshModelLoading();
           this.requestRender();
         }
       }
@@ -1933,7 +2173,16 @@ export class BMWSceneController {
     this.physics.setVehicleModel(id);
 
     if (wasIntact) {
-      this.physics.spawnAt(keepX, keepZ, keepYaw);
+      // Grid Map selection resets to the spawn (playtest expectation:
+      // the swapped car used to appear at the previous car's current
+      // position, away from the fixed lab cameras). Open-world maps
+      // keep the current position so swapping while driving Lago /
+      // Highway never teleports the player back to the start.
+      if (this.mapMode === 'grid') {
+        this.physics.spawnAt(0, 0, 0);
+      } else {
+        this.physics.spawnAt(keepX, keepZ, keepYaw);
+      }
       if (wasDriving || this.mapMode === 'lago' || this.mapMode === 'highway') {
         this.physics.phase = 'driving';
       }
@@ -1986,12 +2235,9 @@ export class BMWSceneController {
     this.chaseDirZ = p.fz / fLen;
     this.studio.updateCarShadow(p.x, p.z, 1, 0, Math.atan2(p.fx, p.fz));
 
-    // Snap active follow/onboard camera straight onto the swapped vehicle so it is NEVER out of frame!
-    if (this.state.camera === 'chase') {
-      this.updateCrashChaseCamera(1.0);
-    } else if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
-      this.updateOnboardCamera(this.state.camera, 1.0);
-    }
+    // Always frame the swapped vehicle (chase unless onboard); fixed
+    // lab presets survive only when swapping mid-crash-run.
+    this.frameCarOnSelection(!wasIntact);
 
     this.emitVehiclesList();
 
@@ -2017,8 +2263,8 @@ export class BMWSceneController {
 
     const cached = this.gltfEntries.get(id);
     if (cached) {
-      this.onModelLoading?.(false);
       this.activateCarEntry(id, cached);
+      this.refreshModelLoading();
     } else {
       void this.ensureGltfLoaded(id);
     }
@@ -2061,7 +2307,7 @@ export class BMWSceneController {
       if (!cachedOpp) {
         this.onModelLoading?.(true);
         void this.ensureOpponentLoaded(oppId).then((loaded) => {
-          this.onModelLoading?.(false);
+          this.refreshModelLoading();
           if (loaded && !this.disposed && this.isCarToCarMode(this.impactType)) {
             this.launchCrash(speedKmh, startDistFromWallM, this.impactType);
           }
@@ -2291,6 +2537,8 @@ export class BMWSceneController {
     // re-accumulate over ~35 s if it is still snowing).
     this.snowCarAmount = 0;
     this.snowDirtAmount = 0;
+    this.appliedSnowCar = 0;
+    this.appliedSnowDirt = 0;
     this.snowTracks.clear();
     this.trafficSnowTracks.clear();
     this.snowSpray.clear();
@@ -2469,6 +2717,20 @@ export class BMWSceneController {
     // Show the first recorded frame immediately (intact approach pose),
     // not one frame of live wreck before the next animation tick.
     this.stepReplayPlayback(0);
+    // Readable default framing (playtest: replay opened inside/at the
+    // hood, car almost invisible): onboard presets snap onboard,
+    // everything else snaps to chase behind the replayed car. Grabbing
+    // the camera or picking a preset during playback still takes over
+    // with the chosen angle preserved (replayCamera.ts).
+    if (this.state.camera === 'cockpit' || this.state.camera === 'hood') {
+      this.updateOnboardCamera(this.state.camera, 1.0);
+    } else {
+      this.state.camera = 'chase';
+      this.cameraAnimating = false;
+      this.userOrbitedDuringCrash = false;
+      this.hasPrevFollow = false;
+      this.updateCrashChaseCamera(1.0);
+    }
     this.requestRender();
     return true;
   }
@@ -2813,10 +3075,16 @@ export class BMWSceneController {
         this.state.camera === 'cockpit' ||
         this.state.camera === 'hood')
     ) {
+      // dt = 0 is the first replay frame: snap (alpha 1), a zero lerp
+      // left the camera at the live wreck while the car replayed its
+      // approach tens of metres away.
       if (this.state.camera === 'chase') {
-        this.updateCrashChaseCamera(1 - Math.exp(-5.5 * dt));
+        this.updateCrashChaseCamera(dt <= 0 ? 1.0 : 1 - Math.exp(-5.5 * dt));
       } else {
-        this.updateOnboardCamera(this.state.camera, 1 - Math.exp(-18.0 * dt));
+        this.updateOnboardCamera(
+          this.state.camera,
+          dt <= 0 ? 1.0 : 1 - Math.exp(-18.0 * dt)
+        );
       }
     } else if (this.replayCamHasPrev) {
       // User-grabbed chase/onboard, plus car-relative presets
@@ -4435,8 +4703,11 @@ export class BMWSceneController {
     const isUpright = cabinPose.uy > 0.35;
 
     const modelId = this.getModelIdForEntry(entry);
+    // phys.hasImpacted is the same flag telemetry reports, without
+    // building a whole CrashTelemetry (beams loop + allocation) here;
+    // the real telemetry is built once below.
     const isDeformed =
-      phys.phase === 'impact' || phys.phase === 'settled' || phys.getTelemetry().hasImpacted;
+      phys.phase === 'impact' || phys.phase === 'settled' || phys.hasImpacted;
 
     const mechState = phys.getMechanicalDamageState();
     for (const w of entry.rig.wheels) {
@@ -4636,8 +4907,8 @@ export class BMWSceneController {
     const healthL = Math.max(0, 1 - dmgL * 1.15);
     const healthR = Math.max(0, 1 - dmgR * 1.15);
 
-    const beamBase = mode === 'full' ? 255 : mode === 'drl' ? 24 : 0;
-    const fillBase = mode === 'full' ? 112 : mode === 'drl' ? 14 : 0;
+    const beamBase = mode === 'full' ? 140 : mode === 'drl' ? 24 : 0;
+    const fillBase = mode === 'full' ? 55 : mode === 'drl' ? 14 : 0;
 
     this.headlightSpotL.intensity = beamBase * nightBoost * healthL;
     this.headlightSpotR.intensity = beamBase * nightBoost * healthR;
@@ -4676,26 +4947,18 @@ export class BMWSceneController {
       tailIntensity > 0.2 && this.activeEntry
         ? (0.02 + tailNight * 0.12 + bokeh * 0.06) * (isBrakingNow ? 1.4 : 1)
         : 0;
-    const setHalo = (sp: THREE.Sprite, opacity: number, scale: number) => {
-      sp.visible = opacity > 0.01;
-      (sp.material as THREE.SpriteMaterial).opacity = Math.min(0.55, opacity);
-      sp.scale.set(scale, scale, 1);
-    };
     const bokehScale = 1 + bokeh * 0.85;
-    setHalo(this.headlightSpriteL, hlHalo * healthL, 0.42 * bokehScale);
-    setHalo(this.headlightSpriteR, hlHalo * healthR, 0.42 * bokehScale);
-    setHalo(this.taillightSpriteL, tlHalo, (isBrakingNow ? 0.56 : 0.44) * bokehScale);
-    setHalo(this.taillightSpriteR, tlHalo, (isBrakingNow ? 0.56 : 0.44) * bokehScale);
+    setHaloSprite(this.headlightSpriteL, hlHalo * healthL, 0.42 * bokehScale);
+    setHaloSprite(this.headlightSpriteR, hlHalo * healthR, 0.42 * bokehScale);
+    setHaloSprite(this.taillightSpriteL, tlHalo, (isBrakingNow ? 0.56 : 0.44) * bokehScale);
+    setHaloSprite(this.taillightSpriteR, tlHalo, (isBrakingNow ? 0.56 : 0.44) * bokehScale);
     // Wet-road light streaks (additive ground planes, wet x night).
     const streakBase = this.atmoWetAmount * Math.min(1, nightBoost + 0.25);
-    const setStreak = (mesh: THREE.Mesh, opacity: number) => {
-      mesh.visible = opacity > 0.01 && !!this.activeEntry;
-      (mesh.material as THREE.MeshBasicMaterial).opacity = Math.min(0.38, opacity);
-    };
-    setStreak(this.headlightStreak, anyHeadlightOn ? streakBase * 0.34 : 0);
-    setStreak(
+    setStreakMesh(this.headlightStreak, anyHeadlightOn ? streakBase * 0.34 : 0, !!this.activeEntry);
+    setStreakMesh(
       this.taillightStreak,
-      tailIntensity > 0.2 ? streakBase * (isBrakingNow ? 0.30 : 0.20) : 0
+      tailIntensity > 0.2 ? streakBase * (isBrakingNow ? 0.30 : 0.20) : 0,
+      !!this.activeEntry
     );
 
     if (!anyHeadlightOn && tailIntensity <= 0.2) return;
@@ -4939,6 +5202,11 @@ export class BMWSceneController {
       );
     }
     this.shadowDirty = true;
+    // Fresh EMA + adjustment clock: a newly selected scale (e.g.
+    // switching to 150%) is tried at its true target first, and the
+    // fast down-path reacts within ~250 ms if the GPU cannot hold it.
+    this.emaFrameMs = 16.6;
+    this.lastDprAdjustMs = performance.now();
     this.requestRender();
   }
 
@@ -5239,9 +5507,6 @@ export class BMWSceneController {
    */
   private stepSnow(dt: number): boolean {
     const snowing = this.weather === 'snow';
-    const prevGround = this.snowGroundAmount;
-    const prevCar = this.snowCarAmount;
-    const prevDirt = this.snowDirtAmount;
     // Slow build (Hugo 2026-12-27): ground blanket + depth over
     // ~52 s, bodywork over ~35 s, melt slower still. Was 22/14 s.
     this.snowGroundAmount = stepAccumulation(
@@ -5263,7 +5528,10 @@ export class BMWSceneController {
       this.snowDirtAmount = stepAccumulation(this.snowDirtAmount, 0, dt, 0, 1 / 45);
     }
 
-    if (Math.abs(this.snowGroundAmount - prevGround) > 0.0004) {
+    // Push to shaders/grip whenever the integrated amount has moved
+    // enough since the last push (~every 0.1 s of build), at any fps.
+    if (Math.abs(this.snowGroundAmount - this.appliedSnowGround) > 0.002) {
+      this.appliedSnowGround = this.snowGroundAmount;
       this.studio.setSnowAmount?.(this.snowGroundAmount);
       const grip = snowGripForAmount(this.snowGroundAmount);
       if (Math.abs(grip - this.appliedSnowGrip) > 0.002) {
@@ -5274,9 +5542,11 @@ export class BMWSceneController {
       }
     }
     if (
-      Math.abs(this.snowCarAmount - prevCar) > 0.0004 ||
-      Math.abs(this.snowDirtAmount - prevDirt) > 0.0004
+      Math.abs(this.snowCarAmount - this.appliedSnowCar) > 0.002 ||
+      Math.abs(this.snowDirtAmount - this.appliedSnowDirt) > 0.002
     ) {
+      this.appliedSnowCar = this.snowCarAmount;
+      this.appliedSnowDirt = this.snowDirtAmount;
       this.applyWetCarState();
     }
 
@@ -5426,29 +5696,36 @@ export class BMWSceneController {
 
       const pPose = this.physics.livePose;
       const pFwdSpd = this.physics.carForwardSpeedMs;
-      const playerObs: ExternalObstacle = {
-        x: this.physics.cabinCenterX,
-        z: this.physics.cabinCenterZ,
-        vx: pPose.fx * pFwdSpd,
-        vz: pPose.fz * pFwdSpd,
-        length: getCarModel(this.activeModelId).lengthM,
-        width: getCarModel(this.activeModelId).widthM,
-      };
+      const playerSpec = getCarModel(this.activeModelId);
+      const playerObs = this.trafficPlayerObstacle;
+      playerObs.x = this.physics.cabinCenterX;
+      playerObs.z = this.physics.cabinCenterZ;
+      playerObs.vx = pPose.fx * pFwdSpd;
+      playerObs.vz = pPose.fz * pFwdSpd;
+      playerObs.length = playerSpec.lengthM;
+      playerObs.width = playerSpec.widthM;
 
       // Include any extra spawned fleet cars as obstacles so AI smartly changes lanes around parked cars too!
+      // Scratch pool: obstacle objects are reused frame to frame.
       this.trafficExtraObstacles.length = 0;
       for (const fv of this.fleet) {
         if (fv.id === this.activeVehicleId) continue;
         const fPose = fv.physics.livePose;
         const fSpd = fv.physics.carForwardSpeedMs;
-        this.trafficExtraObstacles.push({
-          x: fv.physics.cabinCenterX,
-          z: fv.physics.cabinCenterZ,
-          vx: fPose.fx * fSpd,
-          vz: fPose.fz * fSpd,
-          length: getCarModel(fv.modelId).lengthM,
-          width: getCarModel(fv.modelId).widthM,
-        });
+        const slot = this.trafficExtraObstacles.length;
+        let obs = this.trafficObstaclePool[slot];
+        if (!obs) {
+          obs = { x: 0, z: 0, vx: 0, vz: 0, length: 0, width: 0 };
+          this.trafficObstaclePool[slot] = obs;
+        }
+        const fSpec = getCarModel(fv.modelId);
+        obs.x = fv.physics.cabinCenterX;
+        obs.z = fv.physics.cabinCenterZ;
+        obs.vx = fPose.fx * fSpd;
+        obs.vz = fPose.fz * fSpd;
+        obs.length = fSpec.lengthM;
+        obs.width = fSpec.widthM;
+        this.trafficExtraObstacles.push(obs);
       }
 
       const hit = this.trafficManager.step(trafficDt, playerObs, this.trafficExtraObstacles);
@@ -5769,22 +6046,23 @@ export class BMWSceneController {
       this.physics.phase === 'driving'
         ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
         : Math.abs(this.physics.carForwardSpeedMs) * 3.6;
-    this.crashAudio.updateContinuousAudio({
-      rpm: this.physics.driveRpm,
-      throttle: audioThrottle,
-      speedKmh: liveSpeedKmh,
-      boostBar:
-        this.physics.phase === 'accelerating' || this.physics.phase === 'cruising'
-          ? Math.max(0.45, this.physics.driveBoostBar)
-          : this.physics.driveBoostBar,
-      tireSlip: this.physics.phase === 'driving' ? this.physics.driveTireSlip : 0,
-      driftAngleDeg:
-        this.physics.phase === 'driving' ? this.physics.driveDriftAngleDeg : 0,
-      snowAmount: this.snowGroundAmount,
-      engineSmoke: this.physics.engineSmokeIntensity,
-      slowMoScale: effSlowMoAudio,
-      active: engineAudioActive,
-    });
+    const audioState = this.engineAudioScratch;
+    audioState.rpm = this.physics.driveRpm;
+    audioState.throttle = audioThrottle;
+    audioState.speedKmh = liveSpeedKmh;
+    audioState.boostBar =
+      this.physics.phase === 'accelerating' || this.physics.phase === 'cruising'
+        ? Math.max(0.45, this.physics.driveBoostBar)
+        : this.physics.driveBoostBar;
+    audioState.tireSlip =
+      this.physics.phase === 'driving' ? this.physics.driveTireSlip : 0;
+    audioState.driftAngleDeg =
+      this.physics.phase === 'driving' ? this.physics.driveDriftAngleDeg : 0;
+    audioState.snowAmount = this.snowGroundAmount;
+    audioState.engineSmoke = this.physics.engineSmokeIntensity;
+    audioState.slowMoScale = effSlowMoAudio;
+    audioState.active = engineAudioActive;
+    this.crashAudio.updateContinuousAudio(audioState);
 
     // 0B. Automatic Post-Crash & Manual Hazard Warning Lights (~1.3 Hz authentic automotive flasher)
     const hazardsActive =
@@ -5823,18 +6101,6 @@ export class BMWSceneController {
         this.applyDoorPose(this.currentDoorAngle);
       }
 
-      // Hood hinge kinematics (engine showcase, idle only)
-      if (!this.hoodPoseFrozen) {
-        const targetHood = this.state.hoodOpen ? HOOD_OPEN_ANGLE_RAD : 0;
-        if (Math.abs(this.currentHoodAngle - targetHood) > 0.0015) {
-          this.currentHoodAngle = dampValue(this.currentHoodAngle, targetHood, 6.5, dt);
-          this.applyHoodPose(this.currentHoodAngle);
-          stillActive = true;
-        } else if (this.currentHoodAngle !== targetHood) {
-          this.currentHoodAngle = targetHood;
-          this.applyHoodPose(this.currentHoodAngle);
-        }
-      }
 
       // 2. Exponentially damped front wheel steering + interior steering wheel
       const targetSteer = THREE.MathUtils.degToRad(this.state.steerDeg);
@@ -5856,6 +6122,32 @@ export class BMWSceneController {
         }
         this.studio.updateFloorRotation(dt * 0.14);
         stillActive = true;
+      }
+    }
+
+    // Hood hinge kinematics (engine showcase): idle, or intact free
+    // drive stopped / crawling. Selecting a car leaves physics in
+    // 'driving' even parked, which used to freeze the hood shut while
+    // the HUD toggled. Never after an impact / while frozen: crash
+    // deformation and replay own the panel from there.
+    if (!this.hoodPoseFrozen && !this.physics.hasImpacted) {
+      const hoodSpeedKmh =
+        this.physics.phase === 'driving'
+          ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
+          : 0;
+      if (
+        this.physics.phase === 'idle' ||
+        (this.physics.phase === 'driving' && hoodSpeedKmh < 15)
+      ) {
+        const targetHood = this.state.hoodOpen ? HOOD_OPEN_ANGLE_RAD : 0;
+        if (Math.abs(this.currentHoodAngle - targetHood) > 0.0015) {
+          this.currentHoodAngle = dampValue(this.currentHoodAngle, targetHood, 6.5, dt);
+          this.applyHoodPose(this.currentHoodAngle);
+          stillActive = true;
+        } else if (this.currentHoodAngle !== targetHood) {
+          this.currentHoodAngle = targetHood;
+          this.applyHoodPose(this.currentHoodAngle);
+        }
       }
     }
 
@@ -5904,6 +6196,8 @@ export class BMWSceneController {
     this.frameId = window.requestAnimationFrame((now) => {
       if (this.disposed) return;
       this.renderDirty = false;
+      const continuous = this.rafChainContinuous;
+      this.rafChainContinuous = false;
       if (document.hidden) {
         this.lastTickMs = now;
         this.renderBusy = false;
@@ -5912,28 +6206,56 @@ export class BMWSceneController {
       }
       const rawFrameMs = this.lastTickMs > 0 ? now - this.lastTickMs : 16.6;
       // Preserve true 1:1 real-time driving speed even at 15–35 FPS (prevents silent slow-motion!)
+      // NOTE (dilation cause, 2026-12-28 playtest): dt is capped at
+      // 66 ms (50 ms in impact), so any frame longer than that runs
+      // the simulation slower than wall-clock by rawFrameMs/66. The
+      // fix is making frames shorter (adaptive resolution below +
+      // allocation/upload work), never raising the cap: physics
+      // substeps and crash thresholds stay exactly as tuned.
       const dt = computeRealTimeFrameDt(rawFrameMs, this.physics.phase === 'impact');
       this.lastTickMs = now;
+      this.lastRawFrameMs = rawFrameMs;
+      this.lastSimDtMs = dt * 1000;
+      // Stats cover rendered animation, not idle showroom gaps
+      // between on-demand renders (a parked minute is not a frame).
+      if (continuous || rawFrameMs < 250) {
+        this.perfOverlay.record(rawFrameMs, now);
+      }
 
-      if (!this.isSoftwareGl && rawFrameMs > 2 && rawFrameMs < 120) {
-        this.emaFrameMs = this.emaFrameMs * 0.85 + rawFrameMs * 0.15;
+      // Feed the EMA on continuous animation frames only. The old
+      // `rawFrameMs < 120` guard also dropped the worst frames: at
+      // ~235 ms/frame (dilated playtest) the EMA never rose, so the
+      // resolution never stepped down. Continuous severe frames now
+      // count (clamped to 100 ms inside nextFrameEmaMs); an idle
+      // showroom gap still cannot poison the EMA.
+      const emaSampleValid = rawFrameMs > 2 && (rawFrameMs < 120 || continuous);
+      if (!this.isSoftwareGl && emaSampleValid) {
+        this.emaFrameMs = nextFrameEmaMs(this.emaFrameMs, rawFrameMs);
       }
 
       // Adaptive resolution: Auto/Auto as before, plus manual scales
-      // >= 125% (Hugo: 150% without lag). Honest dynamic resolution —
-      // the selected scale is the target and is rendered truly while
-      // the GPU keeps up; under sustained load it steps down by 0.125
-      // to a floor (150% -> 125%) and climbs back when frames recover.
-      // Physics timestep/substeps are never touched by this.
+      // >= 125% (Hugo: 150% without lag, and no visible quality drop:
+      // the floor for a 150% target stays 125%, never 100%). Honest
+      // dynamic resolution — the selected scale is the target and is
+      // rendered truly while the GPU keeps up; under sustained load
+      // it steps down inside the band (250 ms between down-steps,
+      // 0.25 at once when the EMA is very long) and climbs back
+      // progressively (1000 ms between up-steps, 0.125 each).
+      // Physics timestep/substeps are never touched by this. MSAA
+      // samples are deliberately NOT retuned per step: changing them
+      // reallocates the composer targets (a visible hitch), and the
+      // samples chosen for the target remain correct at the floor.
       const manualScale =
         this.resolutionScale === 'auto' ? 0 : parseFloat(this.resolutionScale);
       const adaptiveActive =
         !this.isSoftwareGl &&
-        rawFrameMs > 2 &&
-        rawFrameMs < 120 &&
+        emaSampleValid &&
         ((this.resolutionScale === 'auto' && this.graphicsQuality === 'auto') ||
           manualScale >= 1.25);
-      if (adaptiveActive && now - this.lastDprAdjustMs > 500) {
+      if (
+        adaptiveActive &&
+        now - this.lastDprAdjustMs >= adaptiveAdjustIntervalMs(this.emaFrameMs)
+      ) {
         const floor =
           manualScale >= 1.25 ? Math.max(1.0, manualScale - 0.25) : 0.65;
         const nextDpr = nextAdaptivePixelRatio(
@@ -5946,6 +6268,8 @@ export class BMWSceneController {
           this.currentPixelRatio = nextDpr;
           this.renderer.setPixelRatio(nextDpr);
           this.gradePipeline?.setPixelRatio(nextDpr);
+          this.snowSystem?.setPixelRatio(nextDpr);
+          this.snowSpray?.setPixelRatio(nextDpr);
           this.lastDprAdjustMs = now;
         }
       }
@@ -5953,13 +6277,21 @@ export class BMWSceneController {
       const animActive = this.stepAnimations(dt);
       const dampingChanged = this.controls.update();
       this.applyCameraShakeOffset();
+      // Sum draw calls/triangles across shadow + composer passes for
+      // the perf overlay (autoReset would keep only the grade pass).
+      this.renderer.info.autoReset = false;
+      this.renderer.info.reset();
       this.renderFrame();
+      this.lastDrawCalls = this.renderer.info.render.calls;
+      this.lastTriangles = this.renderer.info.render.triangles;
+      this.renderer.info.autoReset = true;
       this.clearCameraShakeOffset();
 
       const done = () => {
         this.renderBusy = false;
         if (this.disposed) return;
         if (this.renderDirty || animActive || (!this.isSoftwareGl && dampingChanged)) {
+          this.rafChainContinuous = true;
           this.requestRender();
         }
       };
@@ -5974,6 +6306,10 @@ export class BMWSceneController {
 
   public dispose(): void {
     this.disposed = true;
+    this.preloadAbort?.abort();
+    this.preloadAbort = null;
+    this.perfOverlay.dispose();
+    if (window.__perf) delete window.__perf;
     delete window.__bmwCrashTest;
     window.cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);

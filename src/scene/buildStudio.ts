@@ -60,7 +60,7 @@ export interface StudioRig {
   setWeather?: (weather: WeatherId) => void;
   /**
    * Accumulated ground snow cover 0..1 (controller-integrated over
-   * ~20 s, slower than the 5 s sky transition). Rigs write it straight
+   * ~52 s, slower than the 2.8 s sky transition). Rigs write it straight
    * to their ground shader uniform; sky/light still blend via the
    * atmosphere blender.
    */
@@ -1443,7 +1443,11 @@ export function buildAutomotiveStudio(
            float snMask = sn1 * 0.55 + sn2 * 0.30 + sn3 * 0.15;
            // Patchy first, then a full blanket: grid paint disappears
            // under the cover as accumulation completes.
-           gridSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
+           gridSnow = smoothstep(0.92 - uSnowAmount * 1.06, 1.18 - uSnowAmount * 1.06, snMask);
+           // Early dusting: a thin uniform whitening in the first
+           // seconds (patch mask alone was ~invisible for 10-15 s of
+           // the 52 s build), then the patchy blanket takes over.
+           gridSnow = max(gridSnow, smoothstep(0.01, 0.16, uSnowAmount) * 0.18 * (0.5 + 0.5 * sn3));
            // Deep phase: drift mounds shade blue in the hollows and
            // brighten on the crests, so the layer reads THICK once it
            // has built up (early dusting stays flat, paint/lines read).

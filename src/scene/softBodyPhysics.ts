@@ -17,6 +17,14 @@ import { getVehicleVFSettings, VehicleFundamentalsSim } from './vehicleFundament
 import { LAGO_SPEC, sampleLagoGroundHeight, testLagoBarrierContact } from './lagoLayout';
 import { HIGHWAY_SPEC, testHighwayBarrierContact } from './highwayLayout';
 
+/**
+ * Shared empty result for the drain* event queues: they are drained
+ * every frame (x2 in car-to-car) and almost always empty, so returning
+ * a fresh [] each time was pure GC churn. Callers only iterate / read
+ * .length; the array is frozen so accidental mutation fails loudly.
+ */
+const EMPTY_EVENTS: readonly never[] = Object.freeze([]);
+
 export type NodeZone =
   | 'bumper'
   | 'frontRail'
@@ -1185,7 +1193,7 @@ export class SoftBodyCarPhysics {
   }
 
   public drainDriveAudioEvents(): DriveAudioEvent[] {
-    if (this.pendingDriveAudioEvents.length === 0) return [];
+    if (this.pendingDriveAudioEvents.length === 0) return EMPTY_EVENTS as unknown as DriveAudioEvent[];
     const out = this.pendingDriveAudioEvents;
     this.pendingDriveAudioEvents = [];
     return out;
@@ -4164,28 +4172,28 @@ export class SoftBodyCarPhysics {
   }
 
   public drainImpactBursts(): ImpactBurstEvent[] {
-    if (this.pendingBursts.length === 0) return [];
+    if (this.pendingBursts.length === 0) return EMPTY_EVENTS as unknown as ImpactBurstEvent[];
     const out = this.pendingBursts;
     this.pendingBursts = [];
     return out;
   }
 
   public drainBreakGroupEvents(): BreakGroupEvent[] {
-    if (this.pendingBreakEvents.length === 0) return [];
+    if (this.pendingBreakEvents.length === 0) return EMPTY_EVENTS as unknown as BreakGroupEvent[];
     const out = this.pendingBreakEvents;
     this.pendingBreakEvents = [];
     return out;
   }
 
   public drainGlassShatterEvents(): GlassShatterEvent[] {
-    if (this.pendingGlassEvents.length === 0) return [];
+    if (this.pendingGlassEvents.length === 0) return EMPTY_EVENTS as unknown as GlassShatterEvent[];
     const out = this.pendingGlassEvents;
     this.pendingGlassEvents = [];
     return out;
   }
 
   public drainScrapeSparkEvents(): ScrapeSparkEvent[] {
-    if (this.pendingSparkEvents.length === 0) return [];
+    if (this.pendingSparkEvents.length === 0) return EMPTY_EVENTS as unknown as ScrapeSparkEvent[];
     const out = this.pendingSparkEvents;
     this.pendingSparkEvents = [];
     return out;

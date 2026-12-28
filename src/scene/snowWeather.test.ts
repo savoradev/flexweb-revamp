@@ -207,3 +207,34 @@ test('snow roof zone is facing-gated: headliner/visors stay clean, roof skin sno
   assert.ok(zoneRoof(1.34, 0.4) > 0.99, 'roof shoulder');
   assert.ok(zoneRoof(1.35, 0.88) > 0.99, 'windshield top (wiper area)');
 });
+
+test('accumulation reaches shaders/grip at high fps (per-frame delta gate regression)', () => {
+  // Mac playtest: snow fell but ground/car never whitened. Cause: the
+  // controller pushed amounts only when the PER-FRAME delta exceeded
+  // 0.0004, but the 52 s ground rise moves 0.00032/frame at 60 fps
+  // (0.00016 at 120) — the gate never fired. Pushes must key off the
+  // integrated amount vs the last applied value.
+  assert.ok(1 / SNOW_GROUND_RISE_SEC / 60 < 0.0004, 'old gate dead at 60 fps');
+  assert.ok(1 / SNOW_CAR_RISE_SEC / 120 < 0.0004, 'old gate dead at 120 fps');
+  const ctrl = readFileSync(new URL('./BMWSceneController.ts', import.meta.url), 'utf8');
+  assert.ok(ctrl.includes('appliedSnowGround'), 'tracks last applied ground amount');
+  assert.ok(
+    ctrl.includes('Math.abs(this.snowGroundAmount - this.appliedSnowGround) > 0.002'),
+    'ground push keys off integrated amount'
+  );
+  assert.ok(!ctrl.includes('prevGround'), 'per-frame delta gate removed');
+  // Early dusting terms: perceptible whitening in the first seconds
+  // of the slow build, on every ground shader and the car body.
+  for (const f of ['./buildStudio.ts', './buildLago.ts', './buildHighway.ts']) {
+    const src = readFileSync(new URL(f, import.meta.url), 'utf8');
+    assert.ok(
+      src.includes('smoothstep(0.01, 0.16, uSnowAmount) * 0.18'),
+      `${f} early ground dusting`
+    );
+    assert.ok(!src.includes('1.04 - uSnowAmount * 1.18'), `${f} old invisible mask gone`);
+  }
+  const skin = readFileSync(new URL('./jbeamGpuSkinning.ts', import.meta.url), 'utf8');
+  assert.ok(skin.includes('smoothstep(0.01, 0.20, amount) * 0.22'), 'car early dusting');
+  // Falling snow density/size up (sparse on retina, pixel ratio cap 1).
+  assert.ok(ctrl.includes('new GpuSnowSystem(4200)'), 'denser snowfall');
+});

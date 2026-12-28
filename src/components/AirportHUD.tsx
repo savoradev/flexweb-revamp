@@ -1,21 +1,32 @@
 import React, { useRef } from 'react';
 import {
-  Camera,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  CircleDot,
+  CircleGauge,
   Eye,
   EyeOff,
+  Gauge,
+  Grid,
   Maximize2,
   Minimize2,
+  Moon,
+  Octagon,
   Plane,
   PlaneLanding,
   RotateCcw,
   Route,
+  Sun,
+  Sunset,
+  TowerControl,
   Trees,
+  Undo2,
+  Video,
   Volume2,
   VolumeX,
+  Wind,
 } from 'lucide-react';
 import { FlapSetting, FlightControls, FlightTelemetry } from '../scene/flightPhysics';
 import { AirportCameraMode } from '../scene/AirportSceneController';
@@ -144,12 +155,11 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
     return (
       <div className="pointer-events-none fixed inset-0 z-10 flex items-start justify-end p-4">
         <div className={`pointer-events-auto flex items-center gap-1.5 rounded-xl border px-2 py-1.5 opacity-55 hover:opacity-100 ${dockBg}`}>
-          <button type="button" onClick={onToggleGuiHidden} className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs font-medium cursor-pointer ${pillIdle}`}>
-            <Eye className="h-3.5 w-3.5" />
-            <span>GUI</span>
+          <button type="button" onClick={onToggleGuiHidden} aria-label="Show GUI" title="Show GUI (U)" className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${pillIdle}`}>
+            <Eye className="h-5 w-5" aria-hidden="true" />
           </button>
-          <button type="button" onClick={onToggleFullscreen} className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border cursor-pointer ${isFullscreen ? pillActive : pillIdle}`}>
-            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          <button type="button" onClick={onToggleFullscreen} aria-label="Fullscreen" title="Fullscreen" className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${isFullscreen ? pillActive : pillIdle}`}>
+            {isFullscreen ? <Minimize2 className="h-5 w-5" aria-hidden="true" /> : <Maximize2 className="h-5 w-5" aria-hidden="true" />}
           </button>
         </div>
       </div>
@@ -255,81 +265,99 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
               type="button"
               data-testid="map-grid-btn"
               onClick={onSwitchToGridMap}
-              className="rounded-md px-2.5 py-1 text-xs font-medium opacity-70 hover:opacity-100 cursor-pointer"
+              aria-label="Grid Map"
+              title="Grid Map"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md opacity-70 hover:opacity-100 cursor-pointer"
             >
-              Grid Map
+              <Grid className="h-5 w-5" aria-hidden="true" />
             </button>
             <button
               type="button"
               data-testid="map-lago-btn"
               onClick={onSwitchToLagoMap}
-              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium opacity-70 hover:opacity-100 cursor-pointer"
+              aria-label="Lago di Sera"
+              title="Lago di Sera"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md opacity-70 hover:opacity-100 cursor-pointer"
             >
-              <Trees className="h-3.5 w-3.5" />
-              <span>Lago di Sera</span>
+              <Trees className="h-5 w-5" aria-hidden="true" />
             </button>
             <button
               type="button"
               data-testid="map-highway-btn"
               onClick={onSwitchToHighwayMap}
-              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium opacity-70 hover:opacity-100 cursor-pointer"
+              aria-label="Highway"
+              title="Highway"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md opacity-70 hover:opacity-100 cursor-pointer"
             >
-              <Route className="h-3.5 w-3.5" />
-              <span>Highway</span>
+              <Route className="h-5 w-5" aria-hidden="true" />
             </button>
             <button
               type="button"
               data-testid="map-airport-btn"
               aria-pressed="true"
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer ${pillActive}`}
+              aria-label="Airport"
+              title="Airport"
+              className={`inline-flex h-10 w-10 items-center justify-center rounded-md cursor-pointer ${pillActive}`}
             >
-              <Plane className="h-3.5 w-3.5" />
-              <span>Airport</span>
+              <Plane className="h-5 w-5" aria-hidden="true" />
             </button>
           </div>
 
           {/* Camera Mode */}
           <div className="inline-flex items-center gap-0.5 rounded-lg bg-current/8 p-0.5">
-            {(['chase', 'cockpit', 'tower'] as AirportCameraMode[]).map((m) => (
+            {([
+              { m: 'chase', Icon: Video },
+              { m: 'cockpit', Icon: CircleGauge },
+              { m: 'tower', Icon: TowerControl },
+            ] as const).map(({ m, Icon }) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => onSetCameraMode(m)}
                 data-testid={`cam-${m}-btn`}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium capitalize cursor-pointer ${
+                aria-label={`${m} camera`}
+                aria-pressed={cameraMode === m}
+                title={`${m} camera`}
+                className={`inline-flex h-10 w-10 items-center justify-center rounded-md cursor-pointer ${
                   cameraMode === m ? pillActive : 'opacity-70 hover:opacity-100'
                 }`}
               >
-                {m === 'chase' && <Camera className="h-3 w-3" />}
-                {m}
+                <Icon className="h-5 w-5" aria-hidden="true" />
               </button>
             ))}
           </div>
 
           {/* Lighting Mood */}
           <div className="inline-flex items-center gap-0.5 rounded-lg bg-current/8 p-0.5">
-            {([['daylight', 'Day'], ['dark', 'Dusk'], ['midnight', 'Night']] as const).map(([id, lbl]) => (
+            {([
+              ['daylight', 'Day', Sun],
+              ['dark', 'Dusk', Sunset],
+              ['midnight', 'Night', Moon],
+            ] as const).map(([id, lbl, Icon]) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => onChangeStudio(id)}
-                className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                aria-label={lbl}
+                aria-pressed={studio === id}
+                title={lbl}
+                className={`inline-flex h-10 w-10 items-center justify-center rounded-md cursor-pointer ${
                   studio === id ? pillActive : 'opacity-70 hover:opacity-100'
                 }`}
               >
-                {lbl}
+                <Icon className="h-5 w-5" aria-hidden="true" />
               </button>
             ))}
           </div>
 
-          <button type="button" onClick={onToggleMuted} className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border cursor-pointer ${pillIdle}`} title="Audio">
-            {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+          <button type="button" onClick={onToggleMuted} className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${pillIdle}`} title="Audio">
+            {muted ? <VolumeX className="h-5 w-5" aria-hidden="true" /> : <Volume2 className="h-5 w-5" aria-hidden="true" />}
           </button>
-          <button type="button" onClick={onToggleGuiHidden} className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border cursor-pointer ${pillIdle}`} title="Hide GUI">
-            <EyeOff className="h-3.5 w-3.5" />
+          <button type="button" onClick={onToggleGuiHidden} className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${pillIdle}`} title="Hide GUI">
+            <EyeOff className="h-5 w-5" aria-hidden="true" />
           </button>
-          <button type="button" onClick={onToggleFullscreen} className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border cursor-pointer ${isFullscreen ? pillActive : pillIdle}`} title="Fullscreen">
-            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          <button type="button" onClick={onToggleFullscreen} className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${isFullscreen ? pillActive : pillIdle}`} title="Fullscreen">
+            {isFullscreen ? <Minimize2 className="h-5 w-5" aria-hidden="true" /> : <Maximize2 className="h-5 w-5" aria-hidden="true" />}
           </button>
         </div>
       </div>
@@ -341,8 +369,8 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
             <div className="text-sm font-medium text-red-400">{errorMsg}</div>
           ) : (
             <div className="flex items-center gap-3 text-sm font-medium">
-              <Plane className="h-4 w-4 animate-pulse text-sky-400" />
-              <span>Loading Airbus A320… {loadingPct}%</span>
+              <Plane className="h-5 w-5 animate-pulse text-sky-400" aria-hidden="true" />
+              <span className="font-mono tabular-nums" title="Loading Airbus A320" aria-label={`Loading Airbus A320 ${loadingPct}%`}>{loadingPct}%</span>
             </div>
           )}
         </div>
@@ -397,7 +425,7 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
           className={`pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-2 rounded-2xl border px-3 py-2 shadow-xl ${dockBg}`}
         >
           <div className="flex items-center gap-2">
-            <span className={`text-[10px] font-semibold uppercase ${mutedText}`}>THR</span>
+            <span className={mutedText} title="Throttle" aria-hidden="true"><Gauge className="h-5 w-5" /></span>
             <input
               type="range"
               min={0}
@@ -415,7 +443,7 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
                 key={f}
                 type="button"
                 onClick={() => onSetFlaps(f)}
-                className={`rounded-lg border px-2 py-1 text-[10px] font-semibold cursor-pointer ${
+                className={`inline-flex h-10 min-w-10 items-center justify-center rounded-lg border px-1.5 text-[10px] font-semibold cursor-pointer ${
                   t.flaps === f ? pillActive : pillIdle
                 }`}
               >
@@ -427,56 +455,68 @@ export const AirportHUD: React.FC<AirportHUDProps> = ({
           <button
             type="button"
             onClick={onToggleGear}
-            className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+            aria-label={`Landing gear ${t.gearDown ? 'down' : 'up'}`}
+            aria-pressed={t.gearDown}
+            title={`Gear ${t.gearDown ? 'DN' : 'UP'}`}
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${
               t.gearDown ? 'bg-emerald-600 text-white border-emerald-600' : pillIdle
             }`}
           >
-            GEAR {t.gearDown ? 'DN' : 'UP'}
+            <CircleDot className="h-5 w-5" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={onToggleBrakes}
-            className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+            aria-label="Brakes (BRK)"
+            aria-pressed={t.brakesOn}
+            title="Brakes (BRK)"
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${
               t.brakesOn ? 'bg-red-600 text-white border-red-600' : pillIdle
             }`}
           >
-            BRK
+            <Octagon className="h-5 w-5" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={onToggleReverse}
-            className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+            aria-label="Reverse thrust (REV)"
+            aria-pressed={t.reverseActive}
+            title="Reverse thrust (REV)"
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${
               t.reverseActive ? 'bg-amber-500 text-black border-amber-500' : pillIdle
             }`}
           >
-            REV
+            <Undo2 className="h-5 w-5" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={onToggleSpoilers}
-            className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
+            aria-label="Speed brake (SPD BRK)"
+            aria-pressed={t.spoilersOn}
+            title="Speed brake (SPD BRK)"
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${
               t.spoilersOn ? 'bg-sky-600 text-white border-sky-600' : pillIdle
             }`}
           >
-            SPD BRK
+            <Wind className="h-5 w-5" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={onFinalApproach}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${pillIdle}`}
-            title="Start on 3° final approach (L)"
+            aria-label="Final approach"
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${pillIdle}`}
+            title="Final approach — start on 3° final (L)"
           >
-            <PlaneLanding className="h-3.5 w-3.5" />
-            <span>Final</span>
+            <PlaneLanding className="h-5 w-5" aria-hidden="true" />
           </button>
           <button
             type="button"
             onClick={onResetRunway}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${pillIdle}`}
+            aria-label="Reset"
+            className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border cursor-pointer ${pillIdle}`}
             title="Reset to Runway 36 (R)"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Reset</span>
+            <RotateCcw className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
 

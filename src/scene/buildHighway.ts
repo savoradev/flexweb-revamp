@@ -37,9 +37,11 @@ function createHighwaySignTexture(
   aniso: number
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 256;
+  // 2048x512 (was 1024x256): text garbled at gantry distance/mips.
+  c.width = 2048;
+  c.height = 512;
   const g = c.getContext('2d')!;
+  g.scale(2, 2);
 
   // Classic Interstate FHWA green reflective sheeting
   g.fillStyle = '#0e5a37';
@@ -69,14 +71,23 @@ function createHighwaySignTexture(
   g.font = 'bold 64px sans-serif';
   g.fillText(routeBadge, 109, 148);
 
-  // Destination typography
+  // Destination typography, shrunk to fit before the arrows
+  // (long lines used to run into/under them and read garbled).
+  const fitFont = (text: string, weight: string, px: number, maxW: number) => {
+    let size = px;
+    g.font = `${weight} ${size}px sans-serif`;
+    while (size > 20 && g.measureText(text).width > maxW) {
+      size -= 2;
+      g.font = `${weight} ${size}px sans-serif`;
+    }
+  };
   g.textAlign = 'left';
   g.fillStyle = '#f8fafc';
-  g.font = 'bold 64px sans-serif';
+  fitFont(line1, 'bold', 64, 590);
   g.fillText(line1, 214, 106);
 
   g.fillStyle = '#d1fae5';
-  g.font = '600 40px sans-serif';
+  fitFont(line2, '600', 40, 590);
   g.fillText(line2, 214, 178);
 
   // Downward lane arrows on right
@@ -254,7 +265,11 @@ export function buildHighwayMap(
              float sn2 = hwNoise(vHwWorldPos.xz * vec2(0.3, 0.18) + vec2(5.1, 3.3));
              float sn3 = hwNoise(vHwWorldPos.xz * 1.5 + vec2(9.7, 4.2));
              float snMask = sn1 * 0.55 + sn2 * 0.30 + sn3 * 0.15;
-             hwSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
+             hwSnow = smoothstep(0.92 - uSnowAmount * 1.06, 1.18 - uSnowAmount * 1.06, snMask);
+             // Early dusting: a thin uniform whitening in the first
+             // seconds (patch mask alone was ~invisible for 10-15 s of
+             // the 52 s build), then the patchy blanket takes over.
+             hwSnow = max(hwSnow, smoothstep(0.01, 0.16, uSnowAmount) * 0.18 * (0.5 + 0.5 * sn3));
              // Deep phase drift shading (see Grid): thick layer reads
              // through blue hollows / bright crests, dusting stays flat.
              float snDepth = smoothstep(0.45, 1.0, uSnowAmount);
@@ -545,18 +560,33 @@ export function buildHighwayMap(
     { line1: 'PACIFIC COAST', line2: 'EXIT 42 · DOWNTOWN 2 MI', badge: '101' },
     { line1: 'AIRPORT EXPRESS', line2: 'KEEP RIGHT EXCEPT TO PASS', badge: '5' },
   ];
+  // Plain panel back/edges: one material on all box faces stretched
+  // the texture over the sides and mirrored the text on the back
+  // (EXIT read garbled/mirrored from behind/southbound).
+  const signBackMat = new THREE.MeshStandardMaterial({
+    color: '#3d4a42',
+    roughness: 0.7,
+    metalness: 0.25,
+    envMapIntensity: 0.4,
+  });
+  disposables.push(signBackMat);
   const signMats = signSpecs.map((sp) => {
     const tex = createHighwaySignTexture(sp.line1, sp.line2, sp.badge, aniso);
-    const mat = new THREE.MeshStandardMaterial({
+    const face = new THREE.MeshStandardMaterial({
       map: tex,
       emissiveMap: tex,
       emissive: '#ffffff',
       emissiveIntensity: 0.08,
-      roughness: 0.36,
-      metalness: 0.08,
+      // Contained env/roughness: glossy face + env 1.35 washed the
+      // green panel to white/empty at sun angles in playtest.
+      roughness: 0.55,
+      metalness: 0.0,
+      envMapIntensity: 0.25,
     });
-    disposables.push(tex, mat);
-    return mat;
+    disposables.push(tex, face);
+    // Box face order +x,-x,+y,-y,+z,-z; panel is rotated PI so the
+    // +z face (index 4) faces approaching northbound drivers.
+    return [signBackMat, signBackMat, signBackMat, signBackMat, face, signBackMat];
   });
 
   // Shared chunk geometries (built ONCE, shared across all 7 recycled chunks!)
@@ -1117,7 +1147,8 @@ export function buildHighwayMap(
   regNum(() => lightPoolMat.opacity, (v) => { lightPoolMat.opacity = v; });
   regNum(() => reflectorAmberMat.emissiveIntensity, (v) => { reflectorAmberMat.emissiveIntensity = v; });
   for (const sm of signMats) {
-    regNum(() => sm.emissiveIntensity, (v) => { sm.emissiveIntensity = v; });
+    const face = sm[4];
+    regNum(() => face.emissiveIntensity, (v) => { face.emissiveIntensity = v; });
   }
   regNum(() => streetLampIntensity, (v) => { streetLampIntensity = v; });
   regNum(() => puddleUniforms.uRainAmount.value, (v) => { puddleUniforms.uRainAmount.value = v; });
@@ -1204,7 +1235,7 @@ export function buildHighwayMap(
     lightPoolMat.opacity = isNight ? (isRain || isSnow ? 0.56 : 0.46) : isSunset ? 0.24 : isSnow ? 0.20 : 0.0;
     reflectorAmberMat.emissiveIntensity = isNight ? 1.8 : isSunset ? 1.0 : 0.45;
     for (const sm of signMats) {
-      sm.emissiveIntensity = isNight ? 0.24 : isSunset ? 0.14 : 0.03;
+      sm[4].emissiveIntensity = isNight ? 0.24 : isSunset ? 0.14 : 0.03;
     }
 
     streetLampIntensity = isNight ? 72 : isSunset ? 24 : isSnow ? 14 : isRain ? 8 : 0;

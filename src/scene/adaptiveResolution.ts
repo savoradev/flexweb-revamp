@@ -1,14 +1,28 @@
 /**
  * Adaptive resolution stepping (Hugo, 2026-12-24: graphics at 150%
- * without lag, physics untouched).
+ * without lag, physics untouched; 2026-12-28: optimise WITHOUT
+ * breaking the graphics — no visible quality drop for FPS).
  *
- * Honest dynamic resolution: the selected scale is the TARGET. When
- * the frame-time EMA says the GPU cannot hold it, the effective pixel
- * ratio steps down by 0.125 (never below `floor`) until frames recover,
- * then steps back up to the target. At 150% the floor is 125%, so a
- * struggling GPU trades a little supersampling for a stable framerate
- * instead of lagging at a fixed 150%; a GPU that keeps up renders a
- * true 150% the whole time. Pure function, unit-tested.
+ * Honest dynamic resolution: the selected scale is the TARGET and is
+ * rendered truly while the GPU keeps up. Under sustained load the
+ * effective pixel ratio steps down inside a narrow band only: at a
+ * 150% target the floor stays 125% (never 100% — that blur is
+ * perceptible and Hugo rejected it). The 2026-12-28 playtest showed
+ * the old reaction was too slow to matter (500 ms between 0.125 steps,
+ * EMA alpha 0.15, and frames >= 120 ms excluded from the EMA entirely,
+ * so the worst lag never triggered a step-down at all). Reaction is
+ * now faster inside the same 125-150% band:
+ *   - EMA is asymmetric: alpha 0.35 while frames worsen, 0.08 while
+ *     they recover (fast to protect, slow to climb back);
+ *   - severe frames feed the EMA clamped to 100 ms instead of being
+ *     dropped (the controller only feeds continuous animation frames,
+ *     so an idle showroom gap cannot poison it);
+ *   - step-downs may adjust every 250 ms, and a very long EMA
+ *     (> 26 ms) steps 0.25 at once (150% -> 125% in one adjustment);
+ *   - step-ups need 1000 ms between adjustments and only ever move
+ *     0.125, with a 13.0-19.5 ms dead band — hysteresis against
+ *     oscillation, progressive return to the promised target.
+ * Pure functions, unit-tested.
  */
 export function nextAdaptivePixelRatio(
   current: number,
@@ -18,12 +32,37 @@ export function nextAdaptivePixelRatio(
 ): number {
   const lo = Math.min(floor, target);
   if (emaFrameMs > 19.5 && current > lo) {
-    return Math.max(lo, current - 0.125);
+    const step = emaFrameMs > 26 ? 0.25 : 0.125;
+    return Math.max(lo, current - step);
   }
   if (emaFrameMs < 13.0 && current < target) {
     return Math.min(target, current + 0.125);
   }
   return current;
+}
+
+/**
+ * Asymmetric frame-time EMA. Worsening frames move it fast (alpha
+ * 0.35: ~3 bad frames dominate), recovering frames move it slowly
+ * (alpha 0.08) so a brief lull mid-crash does not bounce the
+ * resolution back up. Input is clamped to 100 ms: a 235 ms dilated
+ * frame counts as severe without one tab-switch hitch (seconds)
+ * pinning the EMA at the floor for half a minute.
+ */
+export function nextFrameEmaMs(emaFrameMs: number, rawFrameMs: number): number {
+  const sample = Math.min(rawFrameMs, 100);
+  const alpha = sample > emaFrameMs ? 0.35 : 0.08;
+  return emaFrameMs + (sample - emaFrameMs) * alpha;
+}
+
+/**
+ * Minimum delay between resolution adjustments. Down-steps (EMA over
+ * the 19.5 ms threshold) may fire every 250 ms; up-steps and dead-band
+ * checks wait 1000 ms from the last adjustment, so recovery is
+ * progressive and cannot oscillate against the fast down path.
+ */
+export function adaptiveAdjustIntervalMs(emaFrameMs: number): number {
+  return emaFrameMs > 19.5 ? 250 : 1000;
 }
 
 /**

@@ -282,8 +282,11 @@ export function createCarMaterials(textures: ProceduralTextureSet): CarMaterials
     toneMapped: false,
   });
 
+  // Smoked lens when off: a bright orange diffuse made the model's own
+  // flash optics (Luxury mirror/rear) read as permanently orange lights;
+  // the amber comes from the emissive while blinking.
   const turnSignalAmber = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#ff9500'),
+    color: new THREE.Color('#2e1c08'),
     emissive: new THREE.Color('#ff7b00'),
     emissiveIntensity: 0.0,
     roughness: 0.14,

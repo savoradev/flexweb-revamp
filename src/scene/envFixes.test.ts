@@ -65,3 +65,29 @@ test('detached panels get late settle damping, lamp head is readable', () => {
   const studio = read('./buildStudio.ts');
   assert.ok(studio.includes('new THREE.BoxGeometry(0.8, 0.17, 0.36)'));
 });
+
+test('Mac playtest env fixes: droplets, headlight hotspot, Lago day, gantry signs', () => {
+  const skin = read('./jbeamGpuSkinning.ts');
+  // Windshield droplets raise local glass alpha (were ~3% blend in cockpit).
+  assert.ok(skin.includes('jbRainMask * 0.62'), 'droplet alpha on transparent glass');
+  assert.ok(skin.includes('diffuseColor.a < 0.72'), 'opaque trim untouched');
+
+  const ctrl = read('./BMWSceneController.ts');
+  // Headlight hotspot contained without touching bloom threshold 1.35.
+  assert.ok(ctrl.includes("mode === 'full' ? 140"), 'beam base reduced');
+  assert.ok(ctrl.includes("mode === 'full' ? 55"), 'fill base reduced');
+  const grade = read('./stradaGrade.ts');
+  assert.ok(/1\.35/.test(grade), 'bloom threshold 1.35 kept');
+
+  const lago = read('./buildLago.ts');
+  // Day lifted, road/barrier contained.
+  assert.ok(lago.includes('hemiLight.intensity = 1.05'), 'Lago day hemi lifted');
+  assert.ok(lago.includes("color: '#8d97a1'"), 'rail no longer near-white');
+  assert.ok(lago.includes('currentNight ? 0.68 : 0.22'), 'day road wetness contained');
+
+  const highway = read('./buildHighway.ts');
+  // Gantry sign: plain back (no mirrored EXIT), contained env wash.
+  assert.ok(highway.includes('signBackMat'), 'plain sign back/edges');
+  assert.ok(highway.includes('envMapIntensity: 0.25'), 'sign face env contained');
+  assert.ok(highway.includes('c.width = 2048'), 'sign texture resolution up');
+});

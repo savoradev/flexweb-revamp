@@ -8,7 +8,8 @@ import {
 } from './atmosphereTransition';
 
 // Hugo: changing weather or day/night must be SEEN — clouds covering the
-// sky, light dropping, rain starting — over ~5 s, and the Grid needs
+// sky, light dropping, rain starting — over ~2.8 s (5 s read slow/grey
+// in Mac playtest), and the Grid needs
 // lamps at night. These tests pin the blender contract every rig relies
 // on: exact settled state, monotone approach, interruption with no jump.
 
@@ -18,9 +19,14 @@ test('easing: smoothstep bounds and midpoint', () => {
   assert.equal(atmosphereEase(0.5), 0.5);
   assert.equal(atmosphereEase(-2), 0);
   assert.equal(atmosphereEase(3), 1);
-  // Gentle ends: first 10% of time covers far less than 10% of value.
-  assert.ok(atmosphereEase(0.1) < 0.05);
-  assert.ok(atmosphereEase(0.9) > 0.95);
+  // Frank start (playtest: slow/grey): first 10% of time already
+  // covers >5% of value, symmetric settle, monotone.
+  assert.ok(atmosphereEase(0.1) > 0.05 && atmosphereEase(0.1) < 0.1);
+  assert.ok(atmosphereEase(0.9) > 0.9 && atmosphereEase(0.9) < 0.95);
+  assert.ok(
+    ATMOSPHERE_TRANSITION_SEC >= 2.5 && ATMOSPHERE_TRANSITION_SEC <= 3.2,
+    `transition ${ATMOSPHERE_TRANSITION_SEC} s in the frank band`
+  );
 });
 
 test('transition: displayed state restored at begin, exact target at end', () => {
@@ -82,7 +88,9 @@ test('transition: monotone coverage rise and light fall, frame by frame', () => 
 
   let prevCoverage = coverage;
   let prevLight = light;
-  for (let i = 0; i < 300; i++) {
+  // 302 frames: 300 x 1/60 sums to 4.999... in float, just short of
+  // the 5 s settle step that writes exact targets.
+  for (let i = 0; i < 302; i++) {
     blender.step(1 / 60);
     assert.ok(coverage >= prevCoverage, `coverage regressed at frame ${i}`);
     assert.ok(light <= prevLight, `light rose at frame ${i}`);

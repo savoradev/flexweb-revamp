@@ -858,10 +858,10 @@ export function patchMaterialForJBeamGpuSkinning(
 ): void {
   const prevCompile = mat.onBeforeCompile;
   const cacheSuffix = isDepthOnly
-    ? 'jbeam-gpu-depth-v13'
+    ? 'jbeam-gpu-depth-v14'
     : isCarPaint
-      ? 'jbeam-gpu-paint-v13'
-      : 'jbeam-gpu-std-v13';
+      ? 'jbeam-gpu-paint-v14'
+      : 'jbeam-gpu-std-v14';
 
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
@@ -1179,7 +1179,11 @@ export function patchMaterialForJBeamGpuSkinning(
         float patchN = n1 * 0.65 + n2 * 0.35;
         float topFace = smoothstep(0.46, 0.82, restNorm.y);
         float heightGate = smoothstep(0.52, 0.92, restPos.y);
-        float cover = smoothstep(1.02 - amount * 1.15, 1.22 - amount * 1.15, patchN);
+        float cover = smoothstep(0.90 - amount * 1.02, 1.10 - amount * 1.02, patchN);
+        // Early dusting (see ground shaders): thin whitening within
+        // the first seconds of the 35 s build; the patch mask alone
+        // was ~invisible for the first ~10 s.
+        cover = max(cover, smoothstep(0.01, 0.20, amount) * 0.22 * (0.5 + 0.5 * n2));
         // Positional hood/trunk zones in car space carry the cover
         // where skin normals mislead: restNorm is baked car-space
         // (loadGltfCar bake), but hood/trunk top skin normals are
@@ -1481,6 +1485,16 @@ export function patchMaterialForJBeamGpuSkinning(
             float pinpoint = jbRainCrest * jbRainCrest;
             float localLit = clamp(jbGlassLuma * 0.65 + 0.05, 0.05, 0.30);
             outgoingLight += vec3(0.84, 0.91, 0.98) * pinpoint * localLit * (0.30 + jbGlassRim * 0.55);
+            // Cockpit readability: windshield alpha is ~0.16 head-on,
+            // so the bead shading above blended to ~3% and droplets
+            // were invisible from inside. On transparent glass only,
+            // a bead locally raises alpha (refractive meniscus) so it
+            // reads against the road; wiper-cleared sector already
+            // scaled jbRainMask down. Opaque trim is untouched.
+            if (diffuseColor.a < 0.72) {
+              diffuseColor.a = max(diffuseColor.a,
+                clamp(jbRainMask * 0.62 + jbRainCrest * 0.18, 0.0, 0.78));
+            }
           }
         }
         #include <opaque_fragment>`

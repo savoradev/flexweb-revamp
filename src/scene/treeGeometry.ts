@@ -168,7 +168,10 @@ function lobeGeometry(radius: number, detail: TreeDetail, seed: number): THREE.B
     const len = v.length() || 1;
     const d = v.clone().divideScalar(len);
     const n = dirNoise(d.x, d.y, d.z, seed);
-    let r = radius * (1 + n * 0.16);
+    // 0.23 (was 0.16): satellite lobes are detail-0 icospheres even
+    // on GPU and read as smooth balls in playtest; stronger
+    // displacement breaks the sphere silhouette at zero tri cost.
+    let r = radius * (1 + n * 0.23);
     // Flatten the underside, keep a domed top.
     if (d.y < -0.25) r *= 1 - (-d.y - 0.25) * 0.35;
     v.copy(d).multiplyScalar(r);
@@ -201,7 +204,15 @@ function canopyFromLobes(
       detail === 1 && l.tier === 0 ? 1 : 0,
       seed + i * 7.3
     ),
-    matrix: m4(l.x, l.y, l.z, 1, 1, 1, i * 1.37),
+    // Per-lobe anisotropic scale (deterministic): crowns are not
+    // stacks of equal spheres.
+    matrix: m4(
+      l.x, l.y, l.z,
+      0.92 + (((i + 3) * 37) % 10) * 0.025,
+      0.86 + ((i * 53) % 10) * 0.022,
+      0.94 + ((i * 29) % 10) * 0.024,
+      i * 1.37
+    ),
     tint: new THREE.Color(l.tint, l.tint, l.tint),
     gradient: { ...gradient, yMin, yMax },
   }));

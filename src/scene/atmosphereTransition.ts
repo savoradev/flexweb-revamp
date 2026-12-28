@@ -7,7 +7,9 @@
  * numeric / colour value its instant applyTheme/setWeather writes, then
  * `begin(applyTarget)` captures the currently DISPLAYED state, runs the
  * existing instant apply to capture the target state, restores the
- * displayed state, and `step(dt)` eases displayed -> target over ~5 s.
+ * displayed state, and `step(dt)` eases displayed -> target over ~2.8 s
+ * (was 5 s: Mac playtest read it as slow/grey, the change must land
+ * frankly while still being seen).
  * Re-beginning mid-transition re-captures the displayed state, so an
  * interruption (rain toggled back, day->night->rain) never jumps.
  * The final step writes the captured target values EXACTLY (no lerp
@@ -16,12 +18,18 @@
  * preallocated at registration time.
  */
 
-export const ATMOSPHERE_TRANSITION_SEC = 5.0;
+export const ATMOSPHERE_TRANSITION_SEC = 2.8;
 
-/** Smoothstep easing: slow cloud build-up, slow settle, no linear ramp. */
+/**
+ * Frank easing: half linear, half smoothstep. Pure smoothstep spent
+ * most of the old 5 s in the grey middle (slow ends); this reaches
+ * visible change immediately, crosses the midpoint at the midpoint,
+ * and still settles without a hard linear stop.
+ */
 export function atmosphereEase(t: number): number {
   const c = t <= 0 ? 0 : t >= 1 ? 1 : t;
-  return c * c * (3 - 2 * c);
+  const smooth = c * c * (3 - 2 * c);
+  return c * 0.5 + smooth * 0.5;
 }
 
 export interface ColorLike {

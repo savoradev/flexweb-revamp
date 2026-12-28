@@ -781,7 +781,11 @@ export function buildLagoMap(
            float sn2 = lgNoise(vLagoWorldPos.xz * vec2(0.3, 0.24) + vec2(6.2, 1.8));
            float sn3 = lgNoise(vLagoWorldPos.xz * 1.6 + vec2(2.4, 8.8));
            float snMask = sn1 * 0.55 + sn2 * 0.30 + sn3 * 0.15;
-           lgSnow = smoothstep(1.04 - uSnowAmount * 1.18, 1.30 - uSnowAmount * 1.18, snMask);
+           lgSnow = smoothstep(0.92 - uSnowAmount * 1.06, 1.18 - uSnowAmount * 1.06, snMask);
+           // Early dusting: a thin uniform whitening in the first
+           // seconds (patch mask alone was ~invisible for 10-15 s of
+           // the 52 s build), then the patchy blanket takes over.
+           lgSnow = max(lgSnow, smoothstep(0.01, 0.16, uSnowAmount) * 0.18 * (0.5 + 0.5 * sn3));
            // Deep phase drift shading (see Grid).
            float snDepth = smoothstep(0.45, 1.0, uSnowAmount);
            float snDrift = lgNoise(vLagoWorldPos.xz * vec2(0.13, 0.11) + vec2(8.6, 3.2));
@@ -851,11 +855,14 @@ export function buildLagoMap(
   group.add(markingsMesh);
   disposables.push(markingsMat);
 
+  // Galvanised rail, contained: was near-white metal (0.76 metalness,
+  // env 1.1) reading as an emissive white barrier against the dark
+  // blue-hour day in Mac playtest.
   const steelRailMat = new THREE.MeshStandardMaterial({
-    color: '#b4bdc6',
-    roughness: 0.34,
-    metalness: 0.76,
-    envMapIntensity: 1.1,
+    color: '#8d97a1',
+    roughness: 0.46,
+    metalness: 0.55,
+    envMapIntensity: 0.7,
   });
   const leftRailMesh = new THREE.Mesh(leftRailGeo, steelRailMat);
   const rightRailMesh = new THREE.Mesh(rightRailGeo, steelRailMat);
@@ -869,7 +876,7 @@ export function buildLagoMap(
     map: atlas.sidewalkMap,
     bumpMap: atlas.sidewalkBump,
     bumpScale: 0.025,
-    color: '#b7b3a8',
+    color: '#98938a',
     roughness: 0.84,
     metalness: 0.0,
   });
@@ -897,9 +904,9 @@ export function buildLagoMap(
     roughness: 0.2,
   });
   const reflWhiteMat = new THREE.MeshStandardMaterial({
-    color: '#f8fafc',
+    color: '#e8edf2',
     emissive: '#e2e8f0',
-    emissiveIntensity: 0.65,
+    emissiveIntensity: 0.32,
     roughness: 0.2,
   });
 
@@ -1907,7 +1914,7 @@ export function buildLagoMap(
         ? 0.94
         : currentWeather === 'snow'
           ? 0.98
-          : 1.07; // blue-hour dusk, still readable
+          : 1.14; // blue-hour dusk, lifted: day read very dark on Mac
   let lastSnapX = Number.NaN;
   let lastSnapZ = Number.NaN;
   let skyElapsed = 0;
@@ -1918,7 +1925,7 @@ export function buildLagoMap(
   const bgColor = new THREE.Color('#c2d0da');
   const fogObj = new THREE.FogExp2('#c2d0da', 0.00165);
   const atmosphere = new AtmosphereBlender();
-  let displayedExposure = 1.07;
+  let displayedExposure = 1.14;
   let displayedEnvBase = 1.05;
   let envQualityFactor = 1;
   const setDisplayedExposure = (v: number) => {
@@ -1995,9 +2002,9 @@ export function buildLagoMap(
     const isSnow = currentWeather === 'snow';
     // Clear day reads dry (0.16); full wet mirror is reserved for rain,
     // damp sheen at night; snow cover replaces the wet look entirely.
-    roadUniforms.uWetness.value = isSnow ? 0.10 : isRain ? 1.0 : currentNight ? 0.68 : 0.34;
-    roadMat.envMapIntensity = isSnow ? 0.32 : isRain ? 0.95 : currentNight ? 0.70 : 0.68;
-    roadMat.color.set(isSnow ? (currentNight ? '#a7b4c0' : '#e2e8ec') : '#9ca2a8');
+    roadUniforms.uWetness.value = isSnow ? 0.10 : isRain ? 1.0 : currentNight ? 0.68 : 0.22;
+    roadMat.envMapIntensity = isSnow ? 0.32 : isRain ? 0.95 : currentNight ? 0.70 : 0.50;
+    roadMat.color.set(isSnow ? (currentNight ? '#a7b4c0' : '#e2e8ec') : currentNight || isRain ? '#9ca2a8' : '#828a91');
     roadUniforms.uIsNight.value = currentNight ? 1.0 : 0.0;
 
     if (currentNight) {
@@ -2142,8 +2149,8 @@ export function buildLagoMap(
       // sky, diffuse cold light, no hard sun; warm lanterns/lights carry
       // the amber side. Day stays readable and transitions to Night/Rain
       // through the same blender values.
-      skyUniforms.uZenith.value.set('#2c4f66');
-      skyUniforms.uMidSky.value.set('#5f8496');
+      skyUniforms.uZenith.value.set('#38607c');
+      skyUniforms.uMidSky.value.set('#6f95a8');
       skyUniforms.uHorizon.value.set('#c3d6d8');
       skyUniforms.uGround.value.set('#22302c');
       skyUniforms.uCloudLit.value.set('#cfdde0');
@@ -2171,10 +2178,10 @@ export function buildLagoMap(
       // Diffuse cold key (overcast dusk): soft shadows, no hard sun disc
       // glare; hemi sky fill carries the blue-grey ambient.
       keyLight.color.set('#cfe0ea');
-      keyLight.intensity = 2.35;
-      hemiLight.color.set('#7d99ac');
-      hemiLight.groundColor.set('#26332a');
-      hemiLight.intensity = 0.88;
+      keyLight.intensity = 2.6;
+      hemiLight.color.set('#8ba7ba');
+      hemiLight.groundColor.set('#2e3d31');
+      hemiLight.intensity = 1.05;
       rimLight.color.set('#a8c8d8');
       rimLight.intensity = 0.24;
 
@@ -2247,7 +2254,7 @@ export function buildLagoMap(
       const a = Math.max(0, Math.min(1, amount));
       roadUniforms.uSnowAmount.value = a;
       // Canopy snow builds with the ground layer (~52 s), not with
-      // the 5 s weather transition that used to whiten trees at once.
+      // the 2.8 s weather transition that used to whiten trees at once.
       leafUniforms.uLeafSnow.value = a * 0.85;
     },
     setWeather: (weather: WeatherId) => {

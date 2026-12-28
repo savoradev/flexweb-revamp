@@ -81,7 +81,11 @@ const WHEEL_FITMENT_BY_MODEL: Record<CarModelId, ModelWheelFitmentSpec> = {
   'apex-luxury-sedan': {
     maxVisualSteerDeg: 17,
     frontStaticTuckM: 0.02,
-    rearStaticTuckM: 0.012,
+    // Negative = outboard: measured tire outer face sits ~20 mm inside
+    // the rear arch lip on this model, the old +12 mm tuck made the
+    // rear wheels look deeply recessed (playtest). -12 mm puts the
+    // outer face flush with the arch, top still tucked by camber.
+    rearStaticTuckM: -0.012,
     frontHalfWidthM: 0.125,
     kingpinTuckRatio: 0.9,
     kingpinLongShiftM: 0.04,

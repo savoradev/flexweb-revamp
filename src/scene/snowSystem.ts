@@ -77,11 +77,13 @@ export function stepAccumulation(
 
 /**
  * 100% GPU-animated falling snow (zero per-frame CPU buffer uploads,
- * 1 draw call). ~2600 soft round flakes in a 52 m x 24 m x 52 m volume
- * following the car; slow fall (1.1-2.6 m/s), sinusoidal sway, gentle
- * wind drift. Density is progressive: a flake is only drawn when its
- * phase is below uDensity, so the snowfall thickens/thins with the
- * ~5 s atmosphere transition instead of popping.
+ * 1 draw call). ~4200 soft round flakes in a 52 m x 24 m x 52 m volume
+ * following the car (was 2600 small flakes: Mac playtest read sparse,
+ * partly because pixel ratio is capped at 1 on retina); slow fall
+ * (1.1-2.6 m/s), sinusoidal sway, gentle wind drift. Density is
+ * progressive: a flake is only drawn when its phase is below
+ * uDensity, so the snowfall thickens/thins with the ~2.8 s
+ * atmosphere transition instead of popping.
  */
 export class GpuSnowSystem {
   public readonly mesh: THREE.Points;
@@ -98,7 +100,7 @@ export class GpuSnowSystem {
   private density = 0;
   private baseOpacity = 0.9;
 
-  constructor(flakeCount = 2600) {
+  constructor(flakeCount = 4200) {
     const positions = new Float32Array(flakeCount * 3);
     const phases = new Float32Array(flakeCount);
     const speeds = new Float32Array(flakeCount);
@@ -119,7 +121,7 @@ export class GpuSnowSystem {
       positions[i * 3 + 2] = (rand() - 0.5) * spanXZ;
       phases[i] = rand();
       speeds[i] = 1.1 + rand() * 1.5;
-      sizes[i] = 0.55 + rand() * 1.15;
+      sizes[i] = 0.75 + rand() * 1.35;
       sways[i] = rand() * Math.PI * 2;
     }
 
@@ -172,12 +174,12 @@ export class GpuSnowSystem {
           vec4 mv = modelViewMatrix * vec4(worldPos, 1.0);
           float dist = max(0.1, -mv.z);
           // Soft fade at box edges / near ground / very close to camera.
-          float edgeFade = 1.0 - smoothstep(17.0, 26.0, length(vec2(x, z)));
+          float edgeFade = 1.0 - smoothstep(20.0, 26.0, length(vec2(x, z)));
           float groundFade = smoothstep(0.0, 0.9, y);
           float nearFade = smoothstep(0.35, 1.6, dist);
           vAlpha = on * edgeFade * groundFade * nearFade;
 
-          gl_PointSize = on * clamp(aSize * 38.0 * uPixelRatio / dist, 1.0, 26.0 * uPixelRatio);
+          gl_PointSize = on * clamp(aSize * 46.0 * uPixelRatio / dist, 1.5, 30.0 * uPixelRatio);
           gl_Position = projectionMatrix * mv;
         }
       `,
