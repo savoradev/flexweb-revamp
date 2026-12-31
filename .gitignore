@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+captures-w203/
+captures/

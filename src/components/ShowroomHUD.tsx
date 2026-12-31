@@ -17,6 +17,7 @@ import {
   ChevronsUp,
   CircleDot,
   CircleGauge,
+  CloudFog,
   CloudRain,
   Columns3,
   CornerUpRight,
@@ -75,6 +76,7 @@ import {
   Sunset,
   Timer,
   TrafficCone,
+  TreePine,
   Trees,
   TrendingDown,
   TrendingUp,
@@ -135,6 +137,7 @@ const CAR_SHORT: Record<string, string> = {
   'apex-luxury-sedan': 'Sedan',
   'apex-muscle-demon': 'Demon',
   'apex-hyper-gt': 'Hyper',
+  'apex-classic-sedan': 'Classic',
 };
 const IMPACT_ICONS: Record<string, LucideIcon> = {
   full: BrickWall, offset40: BrickWall, small25: BrickWall, pole: Milestone,
@@ -167,7 +170,7 @@ const THROW_ICONS: Record<ThrowableKind, LucideIcon> = {
 
 interface ShowroomHUDProps {
   state: ShowroomState;
-  activeMap: 'grid' | 'lago' | 'highway' | 'downhill';
+  activeMap: 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist';
   weather: WeatherId;
   trafficEnabled: boolean;
   dockOpen: boolean;
@@ -228,7 +231,7 @@ interface ShowroomHUDProps {
   onToggleAutoSlowMo: () => void;
   onToggleAudioMuted: () => void;
   onToggleJBeam: () => void;
-  onSwitchMap: (map: 'grid' | 'lago' | 'highway' | 'downhill') => void;
+  onSwitchMap: (map: 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist') => void;
   onChangeWeather: (weather: WeatherId) => void;
   onToggleTraffic: () => void;
 }
@@ -407,7 +410,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
       {/* Top Row: Clean Top-Right Vehicle Selector, Multi-Car Spawner & Control Switcher */}
       <header className="pointer-events-none flex flex-col items-end gap-2">
         <div className="pointer-events-none flex flex-wrap items-start justify-end gap-2">
-          {/* Map Switcher (Grid Map | Lago di Sera | Highway | Downhill) */}
+          {/* Map Switcher (Grid | Lago | Highway | Downhill | Forest | Forest Mist) */}
           <div
             className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
             role="group"
@@ -464,6 +467,32 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               }`}
             >
               <Mountain className="h-5 w-5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="map-forest-btn"
+              aria-label="Forest Highway"
+              aria-pressed={activeMap === 'forest'}
+              onClick={() => onSwitchMap('forest')}
+              title="Switch to Forest Highway (golden hour forest loop)"
+              className={`${iconBtn} ${
+                activeMap === 'forest' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
+            >
+              <TreePine className="h-5 w-5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="map-forest-mist-btn"
+              aria-label="Forest Mist"
+              aria-pressed={activeMap === 'forest-mist'}
+              onClick={() => onSwitchMap('forest-mist')}
+              title="Switch to Forest Mist (after rain, reverse direction)"
+              className={`${iconBtn} ${
+                activeMap === 'forest-mist' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
+            >
+              <CloudFog className="h-5 w-5" aria-hidden="true" />
             </button>
           </div>
 

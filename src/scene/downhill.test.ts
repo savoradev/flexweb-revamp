@@ -7,6 +7,7 @@ import {
   downhillGradientAt,
   downhillRoadCenterX,
   downhillSectionAt,
+  downhillSurfaceGripAt,
   estimateDownhillBudget,
   groundHeightAt,
 } from './buildDownhill';
@@ -20,15 +21,15 @@ import type { ProceduralTextureSet } from './textures';
 
 const { sections, topY, bottomY, descentStartZ, descentEndZ } = DOWNHILL_SPEC;
 
-test('spec: six distinct descent types side by side, no overlap', () => {
-  assert.equal(sections.length, 6);
+test('spec: eight distinct descent types side by side, no overlap (giant)', () => {
+  assert.equal(sections.length, 8);
   assert.deepEqual(
     sections.map((s) => s.type),
-    ['smooth', 'cascade', 'switchbacks', 'vertical', 'rocky', 'launch']
+    ['smooth', 'cascade', 'switchbacks', 'vertical', 'rocky', 'halfpipe', 'ice', 'launch']
   );
   for (let i = 0; i < sections.length; i++) {
     const s = sections[i];
-    assert.ok(s.width >= 16, `${s.id} wide enough for a car`);
+    assert.ok(s.width >= 40, `${s.id} wide enough for a car`);
     assert.ok(Math.abs(s.maxX - s.minX - s.width) < 1e-9);
     assert.ok(Math.abs((s.minX + s.maxX) / 2 - s.centerX) < 1e-9);
     assert.ok(s.name.length > 3);
@@ -41,9 +42,10 @@ test('spec: six distinct descent types side by side, no overlap', () => {
       );
     }
   }
-  assert.equal(DOWNHILL_SPEC.height, 120);
-  assert.equal(DOWNHILL_SPEC.length, 260);
-  assert.ok(Math.abs(DOWNHILL_SPEC.totalWidth - (sections[5].maxX - sections[0].minX)) < 1e-9);
+  assert.equal(DOWNHILL_SPEC.height, 420);
+  assert.equal(DOWNHILL_SPEC.length, 950);
+  assert.ok(DOWNHILL_SPEC.totalWidth > 480, 'giant face width');
+  assert.ok(Math.abs(DOWNHILL_SPEC.totalWidth - (sections[7].maxX - sections[0].minX)) < 1e-9);
 });
 
 test('spawn: summit plateau, flat across every gate', () => {
@@ -54,11 +56,11 @@ test('spawn: summit plateau, flat across every gate', () => {
   assert.equal(groundHeightAt(spawn.x, spawn.z), topY);
   for (const s of sections) {
     assert.equal(groundHeightAt(s.spawn.x, s.spawn.z), topY, `${s.id} gate spawn flat`);
-    assert.equal(groundHeightAt(s.centerX, -10), topY, `${s.id} plateau flat`);
+    assert.equal(groundHeightAt(s.centerX, -30), topY, `${s.id} plateau flat`);
   }
   // Plateau spans the gullies too: player can drive sideways to a gate.
-  assert.equal(groundHeightAt(-52, -20), topY);
-  assert.equal(groundHeightAt(0, -20), topY);
+  assert.equal(groundHeightAt(-200, -60), topY);
+  assert.equal(groundHeightAt(0, -60), topY);
 });
 
 test('groundHeightAt: top at descent start, bottom at runout, flat after', () => {
@@ -67,8 +69,8 @@ test('groundHeightAt: top at descent start, bottom at runout, flat after', () =>
     assert.equal(groundHeightAt(s.centerX, descentEndZ), bottomY, s.id);
     assert.equal(groundHeightAt(s.centerX, descentEndZ + 60), bottomY, `${s.id} runout`);
   }
-  assert.equal(groundHeightAt(0, 320), bottomY);
-  assert.equal(groundHeightAt(-200, 320), bottomY, 'valley floor');
+  assert.equal(groundHeightAt(0, 1300), bottomY);
+  assert.equal(groundHeightAt(-400, 1300), bottomY, 'valley floor');
 });
 
 test('groundHeightAt: monotone non-increasing downhill per section', () => {
@@ -86,7 +88,7 @@ test('groundHeightAt: monotone non-increasing downhill per section', () => {
     ];
     for (const lineX of lines) {
       let prev = groundHeightAt(lineX(descentStartZ), descentStartZ);
-      for (let z = descentStartZ + 1; z <= descentEndZ; z += 1) {
+      for (let z = descentStartZ + 2; z <= descentEndZ; z += 2) {
         const y = groundHeightAt(lineX(z), z);
         assert.ok(
           y <= prev + 1e-9,
@@ -103,62 +105,72 @@ test('section character: cascade terraces, vertical drop, launch lip', () => {
   // Cascade: flat terrace then a real drop, repeated.
   const casc = byId.cascade;
   const terraceFlat =
-    groundHeightAt(casc.centerX, 8) - groundHeightAt(casc.centerX, 16);
-  assert.ok(Math.abs(terraceFlat) < 0.01, 'first terrace is flat');
+    groundHeightAt(casc.centerX, 20) - groundHeightAt(casc.centerX, 45);
+  assert.ok(Math.abs(terraceFlat) < 0.05, 'first terrace is flat');
   const cascadeDrop =
-    groundHeightAt(casc.centerX, 20) - groundHeightAt(casc.centerX, 37);
-  assert.ok(cascadeDrop > 12, `terrace edge drops hard (${cascadeDrop} m)`);
+    groundHeightAt(casc.centerX, 60) - groundHeightAt(casc.centerX, 105);
+  assert.ok(cascadeDrop > 35, `giant terrace edge drops hard (${cascadeDrop} m)`);
   // Vertical: most of the cliff gone by 45% of the length.
   const vert = byId.vertical;
   assert.ok(groundHeightAt(vert.centerX, 0.45 * descentEndZ) < topY * 0.22);
   // Launch: lip flattens, then the ground falls away (big air).
   const launch = byId.launch;
   const lipSlope =
-    (groundHeightAt(launch.centerX, 150) - groundHeightAt(launch.centerX, 163)) / 13;
+    (groundHeightAt(launch.centerX, 540) - groundHeightAt(launch.centerX, 595)) / 55;
   const cliffSlope =
-    (groundHeightAt(launch.centerX, 166) - groundHeightAt(launch.centerX, 182)) / 16;
+    (groundHeightAt(launch.centerX, 610) - groundHeightAt(launch.centerX, 680)) / 70;
   assert.ok(lipSlope < 0.45, `lip is a ramp, not a wall (${lipSlope})`);
-  assert.ok(cliffSlope > 1.6, `ground falls away after lip (${cliffSlope})`);
+  assert.ok(cliffSlope > 1.2, `ground falls away after lip (${cliffSlope})`);
   // Smooth: steepest around mid-descent, gentle at both ends.
   const smooth = byId.smooth;
   const midSlope =
-    (groundHeightAt(smooth.centerX, 120) - groundHeightAt(smooth.centerX, 140)) / 20;
+    (groundHeightAt(smooth.centerX, 440) - groundHeightAt(smooth.centerX, 510)) / 70;
   const entrySlope =
-    (groundHeightAt(smooth.centerX, 0) - groundHeightAt(smooth.centerX, 20)) / 20;
-  assert.ok(midSlope > 0.75, `smooth mid slope steep (${midSlope})`);
+    (groundHeightAt(smooth.centerX, 0) - groundHeightAt(smooth.centerX, 70)) / 70;
+  assert.ok(midSlope > 0.6, `smooth mid slope steep (${midSlope})`);
   assert.ok(entrySlope < midSlope * 0.5, 'smooth entry is gentle');
   // Switchbacks: road centre meanders, walls rise beside the road.
   const sw = byId.switchbacks;
-  assert.ok(Math.abs(downhillRoadCenterX(sw, 13) - sw.centerX) > 4);
-  assert.ok(Math.abs(downhillRoadCenterX(sw, 39) - sw.centerX) > 4);
-  const roadY = groundHeightAt(downhillRoadCenterX(sw, 130), 130);
-  const wallY = groundHeightAt(sw.minX + 0.5, 130);
-  assert.ok(wallY > roadY + 2, `switchback wall above road (${wallY} vs ${roadY})`);
+  assert.ok(Math.abs(downhillRoadCenterX(sw, 47) - sw.centerX) > 8);
+  assert.ok(Math.abs(downhillRoadCenterX(sw, 142) - sw.centerX) > 8);
+  const roadY = groundHeightAt(downhillRoadCenterX(sw, 475), 475);
+  const wallY = groundHeightAt(sw.minX + 0.5, 475);
+  assert.ok(wallY > roadY + 6, `switchback wall above road (${wallY} vs ${roadY})`);
+  // Half-pipe: lips well above the floor mid-descent.
+  const hp = byId.halfpipe;
+  const hpFloor = groundHeightAt(hp.centerX, 475);
+  const hpLip = groundHeightAt(hp.maxX - 1, 475);
+  assert.ok(hpLip > hpFloor + 8, `halfpipe lip above floor (${hpLip} vs ${hpFloor})`);
+  // Ice: grip factor only on the ice chute.
+  const ice = byId.ice;
+  assert.equal(downhillSurfaceGripAt(ice.centerX, 475), 0.32);
+  assert.equal(downhillSurfaceGripAt(byId.smooth.centerX, 475), 1);
+  assert.equal(downhillSurfaceGripAt(ice.centerX, -30), 1, 'plateau not icy');
 });
 
 test('outside sections: gullies and flanks fall away (falaise/void)', () => {
   for (let i = 0; i < sections.length - 1; i++) {
     const gapCenterX = (sections[i].maxX + sections[i + 1].minX) / 2;
-    assert.equal(downhillSectionAt(gapCenterX, 130), null);
-    const gullyY = groundHeightAt(gapCenterX, 130);
-    const leftY = groundHeightAt(sections[i].centerX, 130);
-    const rightY = groundHeightAt(sections[i + 1].centerX, 130);
+    assert.equal(downhillSectionAt(gapCenterX, 475), null);
+    const gullyY = groundHeightAt(gapCenterX, 475);
+    const leftY = groundHeightAt(sections[i].centerX, 475);
+    const rightY = groundHeightAt(sections[i + 1].centerX, 475);
     // Below the blended edge height and well below the higher chute.
     // (Next to CHUTE VERTICALE the gully is a rock face ABOVE that
     // chute — a containing wall, which is the point.)
     assert.ok(
-      gullyY < (leftY + rightY) / 2 - 4 && gullyY < Math.max(leftY, rightY) - 4,
+      gullyY < (leftY + rightY) / 2 - 12 && gullyY < Math.max(leftY, rightY) - 12,
       `gully ${i} carved below chutes (${gullyY} vs ${leftY}/${rightY})`
     );
   }
   // Outer flanks reach the valley floor; behind the summit falls too.
-  assert.equal(groundHeightAt(DOWNHILL_SPEC.minX - 140, 130), bottomY);
-  assert.equal(groundHeightAt(DOWNHILL_SPEC.maxX + 140, 130), bottomY);
-  assert.ok(groundHeightAt(0, DOWNHILL_SPEC.plateauMinZ - 60) < topY - 40);
-  assert.ok(groundHeightAt(DOWNHILL_SPEC.minX - 30, 130) < groundHeightAt(sections[0].centerX, 130));
+  assert.equal(groundHeightAt(DOWNHILL_SPEC.minX - 420, 475), bottomY);
+  assert.equal(groundHeightAt(DOWNHILL_SPEC.maxX + 420, 475), bottomY);
+  assert.ok(groundHeightAt(0, DOWNHILL_SPEC.plateauMinZ - 200) < topY - 120);
+  assert.ok(groundHeightAt(DOWNHILL_SPEC.minX - 60, 475) < groundHeightAt(sections[0].centerX, 475));
   // Never below valley floor, never NaN on a coarse world sweep.
-  for (let x = -220; x <= 220; x += 7) {
-    for (let z = -160; z <= 420; z += 7) {
+  for (let x = -700; x <= 700; x += 17) {
+    for (let z = -500; z <= 1500; z += 17) {
       const y = groundHeightAt(x, z);
       assert.ok(Number.isFinite(y) && y >= bottomY, `(${x},${z}) -> ${y}`);
     }
@@ -170,7 +182,7 @@ test('gradient points downhill on the fall line', () => {
     // dh/dz never positive on the fall line (cascade terraces are
     // legitimately flat) and strongly negative somewhere mid-descent.
     let steepest = 0;
-    for (let z = 60; z <= 200; z += 5) {
+    for (let z = 150; z <= 800; z += 15) {
       const g = downhillGradientAt(s.centerX, z);
       assert.ok(g.z <= 1e-9, `${s.id} dh/dz positive at z=${z} (${g.z})`);
       steepest = Math.min(steepest, g.z);
@@ -181,11 +193,11 @@ test('gradient points downhill on the fall line', () => {
   assert.ok(Math.abs(flat.x) < 1e-9 && Math.abs(flat.z) < 1e-9, 'plateau gradient zero');
 });
 
-test('budget: estimated draws/tris far under 150 / 400k', () => {
+test('budget: estimated draws/tris under 300 / 450k (giant map, chunked)', () => {
   for (const software of [false, true]) {
     const b = estimateDownhillBudget(software);
-    assert.ok(b.drawCalls + b.shadowDrawCalls < 150, JSON.stringify(b));
-    assert.ok(b.triangles < 400_000, JSON.stringify(b));
+    assert.ok(b.drawCalls + b.shadowDrawCalls < 300, JSON.stringify(b));
+    assert.ok(b.triangles < 450_000, JSON.stringify(b));
   }
   assert.ok(estimateDownhillBudget(true).triangles < estimateDownhillBudget(false).triangles);
 });
@@ -215,10 +227,10 @@ test('builder headless: real object count and triangles within budget', () => {
       shadowTriangles += tris * instances;
     }
   });
-  assert.ok(meshes < 150, `${meshes} meshes`);
-  assert.ok(meshes + shadowCasters < 150, `${meshes}+${shadowCasters} draws incl. shadow`);
-  assert.ok(triangles < 400_000, `${Math.round(triangles)} tris`);
-  assert.ok(shadowTriangles < 400_000, `${Math.round(shadowTriangles)} shadow tris`);
+  assert.ok(meshes < 260, `${meshes} meshes`);
+  assert.ok(meshes + shadowCasters < 340, `${meshes}+${shadowCasters} draws incl. shadow`);
+  assert.ok(triangles < 450_000, `${Math.round(triangles)} tris`);
+  assert.ok(shadowTriangles < 450_000, `${Math.round(shadowTriangles)} shadow tris`);
   // Estimate and reality agree to within the misc allowance.
   const est = estimateDownhillBudget(false);
   assert.ok(Math.abs(est.drawCalls - meshes) <= 2, `est ${est.drawCalls} vs real ${meshes}`);
@@ -245,15 +257,15 @@ test('builder headless: real object count and triangles within budget', () => {
   assert.equal(rig.atmosphereActive?.(), false);
   assert.ok((rig.environmentIntensityBase?.(theme) ?? 0) > 0);
   rig.updateCarShadow(DOWNHILL_SPEC.spawn.x, DOWNHILL_SPEC.spawn.z, 1, 0, 0);
-  rig.updateCarShadow(sections[3].centerX, 130, 0.9, 0.4, 0.2);
+  rig.updateCarShadow(sections[3].centerX, 475, 0.9, 0.4, 0.2);
   rig.updateCarWheelShadows?.([
     { x: -0.8, z: 1.4, yaw: 0, radius: 0.34, grounded: true },
     { x: 0.8, z: 1.4, yaw: 0, radius: 0.34, grounded: true },
     { x: -0.8, z: -1.4, yaw: 0, radius: 0.34, grounded: false },
     { x: 0.8, z: -1.4, yaw: 0, radius: 0.34, grounded: true },
   ]);
-  rig.updateSecondCarShadow(true, sections[0].centerX, 60, 1, 0, 0);
-  rig.updateExtraVehicleShadow(0, true, sections[5].centerX, 200, 1, 0.5, 0);
+  rig.updateSecondCarShadow(true, sections[0].centerX, 200, 1, 0, 0);
+  rig.updateExtraVehicleShadow(0, true, sections[7].centerX, 700, 1, 0.5, 0);
   rig.setShadowQuality(true, 1024);
   rig.dispose();
   assert.equal(scene.children.includes(rig.group), false);

@@ -17,6 +17,13 @@ import { getVehicleVFSettings, VehicleFundamentalsSim } from './vehicleFundament
 import { LAGO_SPEC, sampleLagoGroundHeight, testLagoBarrierContact } from './lagoLayout';
 import { DOWNHILL_SPEC, groundHeightAt as downhillGroundHeightAt } from './buildDownhill';
 import { HIGHWAY_SPEC, testHighwayBarrierContact } from './highwayLayout';
+import {
+  FOREST_SPEC,
+  forestGroundHeightAt,
+  forestSpawnFor,
+  testForestBarrierContact,
+  type ForestVariant,
+} from './forestLayout';
 
 /**
  * Shared empty result for the drain* event queues: they are drained
@@ -987,11 +994,15 @@ export class SoftBodyCarPhysics {
   /** When true, switches world bounds & guardrails to the Endless Divided Interstate Highway */
   public highwayMapMode = false;
   public downhillMapMode = false;
+  /** Forest Highway / Forest Mist (same loop, variant = direction+preset). */
+  public forestMapMode = false;
+  public forestVariant: ForestVariant = 'golden';
 
   public setLagoMapMode(enabled: boolean): void {
     this.lagoMapMode = enabled;
     if (enabled) {
       this.highwayMapMode = false;
+      this.forestMapMode = false;
       this.enableWorldObstacles = false;
       this.laneOffsetX = 0;
     }
@@ -1002,6 +1013,7 @@ export class SoftBodyCarPhysics {
     if (enabled) {
       this.lagoMapMode = false;
       this.downhillMapMode = false;
+      this.forestMapMode = false;
       this.enableWorldObstacles = false;
       this.laneOffsetX = 0;
     }
@@ -1012,6 +1024,19 @@ export class SoftBodyCarPhysics {
     if (enabled) {
       this.lagoMapMode = false;
       this.highwayMapMode = false;
+      this.forestMapMode = false;
+      this.enableWorldObstacles = false;
+      this.laneOffsetX = 0;
+    }
+  }
+
+  public setForestMapMode(enabled: boolean, variant: ForestVariant = 'golden'): void {
+    this.forestMapMode = enabled;
+    this.forestVariant = variant;
+    if (enabled) {
+      this.lagoMapMode = false;
+      this.highwayMapMode = false;
+      this.downhillMapMode = false;
       this.enableWorldObstacles = false;
       this.laneOffsetX = 0;
     }
@@ -1019,6 +1044,7 @@ export class SoftBodyCarPhysics {
 
   private sampleCurrentGroundY(wx: number, wz: number): number {
     if (this.lagoMapMode) return sampleLagoGroundHeight(wx, wz);
+    if (this.forestMapMode) return forestGroundHeightAt(wx, wz);
     if (this.downhillMapMode) return downhillGroundHeightAt(wx, wz);
     if (this.highwayMapMode) return 0;
     if (this.enableWorldObstacles) return sampleWorldGroundHeight(wx, wz);
@@ -3015,22 +3041,33 @@ export class SoftBodyCarPhysics {
   }
 
   public reset(): void {
+    const forestSpawn = this.forestMapMode ? forestSpawnFor(this.forestVariant) : null;
     const sx = this.lagoMapMode
       ? LAGO_SPEC.spawnX
       : this.highwayMapMode
         ? HIGHWAY_SPEC.spawnX
         : this.downhillMapMode
           ? DOWNHILL_SPEC.spawn.x
-          : 0;
+          : forestSpawn
+            ? forestSpawn.x
+            : 0;
     const sz = this.lagoMapMode
       ? LAGO_SPEC.spawnZ
       : this.highwayMapMode
         ? HIGHWAY_SPEC.spawnZ
         : this.downhillMapMode
           ? DOWNHILL_SPEC.spawn.z
+          : forestSpawn
+            ? forestSpawn.z
+            : 0;
+    const sy = this.lagoMapMode
+      ? LAGO_SPEC.spawnY
+      : this.downhillMapMode
+        ? DOWNHILL_SPEC.spawn.y
+        : forestSpawn
+          ? forestSpawn.y
           : 0;
-    const sy = this.lagoMapMode ? LAGO_SPEC.spawnY : this.downhillMapMode ? DOWNHILL_SPEC.spawn.y : 0;
-    const sYaw = this.lagoMapMode ? LAGO_SPEC.spawnYaw : 0;
+    const sYaw = this.lagoMapMode ? LAGO_SPEC.spawnYaw : forestSpawn ? forestSpawn.yaw : 0;
     const cosY = Math.cos(sYaw);
     const sinY = Math.sin(sYaw);
     for (const n of this.nodes) {
@@ -3899,9 +3936,17 @@ export class SoftBodyCarPhysics {
     return contact ? 'full' : null;
   }
 
+  private detectForestBarrierHit(n: PhysicsNode): ImpactType | null {
+    const contact = testForestBarrierContact(n.x, n.y, n.z);
+    return contact ? 'full' : null;
+  }
+
   private detectWorldObstacleHit(n: PhysicsNode, wallZ: number, speedMs: number): ImpactType | null {
     if (this.lagoMapMode) {
       return this.detectLagoBarrierHit(n);
+    }
+    if (this.forestMapMode) {
+      return this.detectForestBarrierHit(n);
     }
     if (this.highwayMapMode) {
       const contact = testHighwayBarrierContact(n.x, n.y, n.prevX);
@@ -3949,7 +3994,9 @@ export class SoftBodyCarPhysics {
     const ctrl = this.drivingControls;
     const sampleGround = this.lagoMapMode
       ? (wx: number, wz: number) => sampleLagoGroundHeight(wx, wz)
-      : this.downhillMapMode
+      : this.forestMapMode
+        ? (wx: number, wz: number) => forestGroundHeightAt(wx, wz)
+        : this.downhillMapMode
         ? (wx: number, wz: number) => downhillGroundHeightAt(wx, wz)
         : this.highwayMapMode
         ? () => 0
@@ -3960,24 +4007,30 @@ export class SoftBodyCarPhysics {
     // Step the complete Vehicle Fundamentals 4-wheel physics engine
     const maxBoundX = this.lagoMapMode
       ? LAGO_SPEC.worldHalfExtent
-      : this.highwayMapMode
+      : this.forestMapMode
+        ? FOREST_SPEC.worldHalfExtent
+        : this.highwayMapMode
         ? 24
         : this.downhillMapMode
-          ? 130
+          ? 380
           : 286; // Grid floor is 600 m wide; suspension zone east x=186..271 must be reachable
     const minBoundZ = this.lagoMapMode
       ? -LAGO_SPEC.worldHalfExtent
-      : this.highwayMapMode
+      : this.forestMapMode
+        ? -FOREST_SPEC.worldHalfExtent
+        : this.highwayMapMode
         ? -1e7
         : this.downhillMapMode
-          ? -70
+          ? -200
           : -160;
     const maxBoundZ = this.lagoMapMode
       ? LAGO_SPEC.worldHalfExtent
-      : this.highwayMapMode
+      : this.forestMapMode
+        ? FOREST_SPEC.worldHalfExtent
+        : this.highwayMapMode
         ? 1e7
         : this.downhillMapMode
-          ? 360
+          ? 1460
           : 240;
     const vf = this.vfSim.step(dt, ctrl, this.suspensionTuning, sampleGround, maxBoundX, minBoundZ, maxBoundZ, {
       // Belly-vs-heightfield constraint on the Grid proving ground
@@ -4662,9 +4715,47 @@ export class SoftBodyCarPhysics {
     return false;
   }
 
+  private collideNodeWithForest(n: PhysicsNode): boolean {
+    const contact = testForestBarrierContact(n.x, n.y, n.z);
+    if (!contact) return false;
+    const nx = contact.normalX;
+    const nz = contact.normalZ;
+    n.x = contact.hitX;
+    n.z = contact.hitZ;
+    const vn = n.vx * nx + n.vz * nz;
+    if (vn < 0) {
+      const carTang = Math.abs(-this.prevWorldCabinVx * nz + this.prevWorldCabinVz * nx);
+      n.abrasion = Math.min(1, n.abrasion + Math.min(0.42, Math.abs(vn) * 0.018 + carTang * 0.01));
+      if (carTang > 8.5) {
+        this.emitScrapeSpark(
+          n.x + nx * 0.05,
+          n.y,
+          n.z + nz * 0.05,
+          this.prevWorldCabinVx * 0.45 + nx * 2.6,
+          Math.max(1.2, Math.abs(n.vy) + 1.4),
+          this.prevWorldCabinVz * 0.45 + nz * 2.6,
+          clamp(carTang / 22, 0.4, 1.5)
+        );
+      }
+      n.vx -= 1.12 * vn * nx;
+      n.vz -= 1.12 * vn * nz;
+      const tx = -nz;
+      const tz = nx;
+      const vt = n.vx * tx + n.vz * tz;
+      n.vx -= vt * 0.16 * tx;
+      n.vz -= vt * 0.16 * tz;
+      n.vy *= 0.82;
+      return true;
+    }
+    return false;
+  }
+
   private collideNodeWithBarrier(n: PhysicsNode, wallZ: number): boolean {
     if (this.lagoMapMode) {
       return this.collideNodeWithLago(n);
+    }
+    if (this.forestMapMode) {
+      return this.collideNodeWithForest(n);
     }
     if (this.highwayMapMode) {
       const contact = testHighwayBarrierContact(n.x, n.y, n.prevX);
@@ -7166,7 +7257,9 @@ export class SoftBodyCarPhysics {
       // loop stays cheap elsewhere), terrain on Lago, flat otherwise.
       const groundY = this.lagoMapMode
         ? sampleLagoGroundHeight(n.x, n.z)
-        : this.enableWorldObstacles &&
+        : this.forestMapMode
+          ? forestGroundHeightAt(n.x, n.z)
+          : this.enableWorldObstacles &&
             ((n.x > 175 && n.x < 282 && n.z > 0 && n.z < 92) ||
               (Math.abs(n.x - PERMANENT_OBSTACLE_LANES.bumps) < 4 &&
                 n.z > GRID_MAP_SPEC.wallFrontZ - 8 &&
@@ -7894,7 +7987,7 @@ export class SoftBodyCarPhysics {
     }
 
     this.simTime += h;
-    const isOpenWorldMap = this.lagoMapMode || this.highwayMapMode;
+    const isOpenWorldMap = this.lagoMapMode || this.highwayMapMode || this.forestMapMode;
     const isBarrierScenario =
       !isOpenWorldMap &&
       (impactType === 'full' ||

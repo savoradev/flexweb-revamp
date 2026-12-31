@@ -119,6 +119,20 @@ const WHEEL_FITMENT_BY_MODEL: Record<CarModelId, ModelWheelFitmentSpec> = {
     bumpCamberPerM: 0.85,
     postCrashMaxUpM: 0.045,
   },
+  'apex-classic-sedan': {
+    // Classic sedan: 225/45R17 front / 245/40R17 rear (complete
+    // procedural tires around the source 17-inch rims, 2026-12-31)
+    maxVisualSteerDeg: 17,
+    frontStaticTuckM: 0.014,
+    rearStaticTuckM: 0.01,
+    frontHalfWidthM: 0.113,
+    kingpinTuckRatio: 0.9,
+    kingpinLongShiftM: 0.04,
+    steerCamberGainRad: 0.07,
+    maxBumpTravelM: 0.15,
+    bumpCamberPerM: 0.7,
+    postCrashMaxUpM: 0.05,
+  },
 };
 
 const DEG2RAD = Math.PI / 180;

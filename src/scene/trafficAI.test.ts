@@ -270,7 +270,7 @@ test('Highway traffic collision past z=102.4m preserves full player car body pos
   assert.ok(maxDamage > 0.25, `Expected visible front structural damage, got ${maxDamage}`);
 });
 
-test('All 6 vehicles deliver realistic smooth launch RPM ramp and authentic 0-100 & 0-200 km/h curves', () => {
+test('All 7 vehicles deliver realistic smooth launch RPM ramp and authentic 0-100 & 0-200 km/h curves', () => {
   const results: Record<CarModelId, { t100: number; t200: number; firstFrameRpm: number }> = {
     'bmw-m4-gltf': { t100: -1, t200: -1, firstFrameRpm: 0 },
     'bmw-m4-f82': { t100: -1, t200: -1, firstFrameRpm: 0 },
@@ -278,6 +278,7 @@ test('All 6 vehicles deliver realistic smooth launch RPM ramp and authentic 0-10
     'apex-luxury-sedan': { t100: -1, t200: -1, firstFrameRpm: 0 },
     'apex-muscle-demon': { t100: -1, t200: -1, firstFrameRpm: 0 },
     'apex-hyper-gt': { t100: -1, t200: -1, firstFrameRpm: 0 },
+    'apex-classic-sedan': { t100: -1, t200: -1, firstFrameRpm: 0 },
   };
 
   for (const model of [
@@ -287,6 +288,7 @@ test('All 6 vehicles deliver realistic smooth launch RPM ramp and authentic 0-10
     'apex-luxury-sedan',
     'apex-muscle-demon',
     'apex-hyper-gt',
+    'apex-classic-sedan',
   ] as CarModelId[]) {
     const sim = new SoftBodyCarPhysics();
     sim.setHighwayMapMode(true);
@@ -325,6 +327,9 @@ test('All 6 vehicles deliver realistic smooth launch RPM ramp and authentic 0-10
   assert.ok(results['apex-muscle-demon'].t100 >= 3.1 && results['apex-muscle-demon'].t100 <= 4.3, `Muscle Demon 0-100=${results['apex-muscle-demon'].t100}`);
   assert.ok(results['apex-hyper-gt'].t100 >= 2.2 && results['apex-hyper-gt'].t100 <= 2.9, `Hyper GT 0-100=${results['apex-hyper-gt'].t100}`);
   assert.ok(results['apex-hyper-gt'].t200 >= 5.4 && results['apex-hyper-gt'].t200 <= 7.0, `Hyper GT 0-200=${results['apex-hyper-gt'].t200}`);
+  // Classic Sedan (184 PS supercharged I4, 5-speed auto): measured
+  // 0-100 = 8.25 s headless, real car ~8.6 s.
+  assert.ok(results['apex-classic-sedan'].t100 >= 7.6 && results['apex-classic-sedan'].t100 <= 9.2, `Classic Sedan 0-100=${results['apex-classic-sedan'].t100}`);
 });
 
 test('Real-time driving dt keeps 1:1 physical distance at 20, 30, and 60 FPS with zero silent slow-motion', () => {

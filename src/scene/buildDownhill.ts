@@ -15,21 +15,25 @@ import {
 } from './atmosphereTransition';
 
 /**
- * Downhill cliff map (Hugo, 2026-12-28): « un cliff avec plusieurs
- * sections qui sont côte à côte avec plusieurs types de downhill ».
+ * Downhill cliff map (Hugo, 2026-12-28; GIANT rebuild 2026-12-30:
+ * « la downhill je veux un map géante et une ramp ultra grande avec
+ * plusieur variante »).
  *
- * One 120 m cliff face, SIX parallel chutes side by side along X,
- * descent along +Z (car forward convention), shared flat summit
- * plateau (drive sideways, pick your gate) and shared flat runout:
+ * One 420 m mountain face, EIGHT parallel chutes side by side along
+ * X (~494 m wide), 950 m descent along +Z (car forward convention),
+ * shared flat summit plateau (drive sideways, pick your gate) and a
+ * 450 m flat runout:
  *
- *   1. smooth      PENTE LISSE        steep clean asphalt chute (~41° max)
- *   2. cascade     SAUTS EN CASCADE   7 flat terraces, 7 launch edges
+ *   1. smooth      PENTE LISSE        steep clean asphalt chute
+ *   2. cascade     SAUTS EN CASCADE   9 giant terraces, 9 launch edges
  *   3. switchbacks ÉPINGLES           S-bend dirt road cut into the face
  *   4. vertical    CHUTE VERTICALE    near-vertical drop, then runout slope
  *   5. rocky       DESCENTE ROCHEUSE  bumpy rock chute, ruts + boulders
- *   6. launch      RAMPE DE LANCEMENT ski-jump lip, ground falls away, big air
+ *   6. halfpipe    HALF-PIPE GÉANT    banked walls either side
+ *   7. ice         PENTE DE GLACE     polished ice, grip x0.32
+ *   8. launch      RAMPE ULTRA        ultra ski-jump lip, ground falls away
  *
- * Between chutes: rock gullies ~15 m deep. Outside: cliff flanks down
+ * Between chutes: rock gullies ~42 m deep. Outside: cliff flanks down
  * to the valley floor (y = 0). `groundHeightAt(x, z)` is the SINGLE
  * source of truth: the terrain mesh is sampled from it and physics
  * must sample the same function, so visual and collision never drift.
@@ -58,6 +62,8 @@ export type DownhillSectionType =
   | 'switchbacks'
   | 'vertical'
   | 'rocky'
+  | 'halfpipe'
+  | 'ice'
   | 'launch';
 
 export interface DownhillSpawn {
@@ -94,15 +100,15 @@ export interface DownhillBarrierSegment {
   baseY: number;
 }
 
-const TOP_Y = 120;
+const TOP_Y = 420;
 const BOTTOM_Y = 0;
 const DESCENT_START_Z = 0;
-const DESCENT_END_Z = 260;
-const PLATEAU_MIN_Z = -55;
-const RUNOUT_END_Z = 345;
-const GAP_WIDTH = 7;
-const GATE_Z = -6;
-const SPAWN_Z = -22;
+const DESCENT_END_Z = 950;
+const PLATEAU_MIN_Z = -170;
+const RUNOUT_END_Z = 1400;
+const GAP_WIDTH = 18;
+const GATE_Z = -14;
+const SPAWN_Z = -55;
 
 const SECTION_DEFS: ReadonlyArray<{
   id: DownhillSectionType;
@@ -112,12 +118,14 @@ const SECTION_DEFS: ReadonlyArray<{
   accentHex: string;
   difficulty: 1 | 2 | 3 | 4 | 5;
 }> = [
-  { id: 'smooth', name: 'PENTE LISSE', subtitle: 'Descente raide et propre', width: 16, accentHex: '#38bdf8', difficulty: 2 },
-  { id: 'cascade', name: 'SAUTS EN CASCADE', subtitle: '7 terrasses, 7 envols', width: 18, accentHex: '#f59e0b', difficulty: 3 },
-  { id: 'switchbacks', name: 'ÉPINGLES', subtitle: 'Lacets serrés — freine tôt', width: 22, accentHex: '#4ade80', difficulty: 3 },
-  { id: 'vertical', name: 'CHUTE VERTICALE', subtitle: 'Quasi verticale, bonne chance', width: 16, accentHex: '#f87171', difficulty: 5 },
-  { id: 'rocky', name: 'DESCENTE ROCHEUSE', subtitle: 'Pierres, ornières, secousses', width: 20, accentHex: '#c084fc', difficulty: 4 },
-  { id: 'launch', name: 'RAMPE DE LANCEMENT', subtitle: 'Plein gaz, puis le vide', width: 16, accentHex: '#facc15', difficulty: 4 },
+  { id: 'smooth', name: 'PENTE LISSE', subtitle: 'Descente raide et propre', width: 44, accentHex: '#38bdf8', difficulty: 2 },
+  { id: 'cascade', name: 'SAUTS EN CASCADE', subtitle: '9 terrasses géantes, 9 envols', width: 46, accentHex: '#f59e0b', difficulty: 3 },
+  { id: 'switchbacks', name: 'ÉPINGLES', subtitle: 'Lacets géants — freine tôt', width: 56, accentHex: '#4ade80', difficulty: 3 },
+  { id: 'vertical', name: 'CHUTE VERTICALE', subtitle: 'Quasi verticale, bonne chance', width: 40, accentHex: '#f87171', difficulty: 5 },
+  { id: 'rocky', name: 'DESCENTE ROCHEUSE', subtitle: 'Pierres, ornières, secousses', width: 48, accentHex: '#c084fc', difficulty: 4 },
+  { id: 'halfpipe', name: 'HALF-PIPE GÉANT', subtitle: 'Murs relevés des deux côtés', width: 48, accentHex: '#fb7185', difficulty: 3 },
+  { id: 'ice', name: 'PENTE DE GLACE', subtitle: 'Glace polie — grip quasi nul', width: 42, accentHex: '#a5f3fc', difficulty: 4 },
+  { id: 'launch', name: 'RAMPE ULTRA', subtitle: 'Rampe ultra grande, puis le vide', width: 44, accentHex: '#facc15', difficulty: 4 },
 ];
 
 const TOTAL_WIDTH =
@@ -172,8 +180,8 @@ const BARRIERS: DownhillBarrierSegment[] = (() => {
   segs.push({ x1: MIN_X - 1, z1: PLATEAU_MIN_Z + 2, x2: MIN_X - 1, z2: -2, height: 0.85, baseY: TOP_Y });
   segs.push({ x1: MAX_X + 1, z1: PLATEAU_MIN_Z + 2, x2: MAX_X + 1, z2: -2, height: 0.85, baseY: TOP_Y });
   // Runout funnel sides (landing / braking zone).
-  segs.push({ x1: -34, z1: DESCENT_END_Z + 4, x2: -34, z2: RUNOUT_END_Z - 8, height: 0.85, baseY: BOTTOM_Y });
-  segs.push({ x1: 34, z1: DESCENT_END_Z + 4, x2: 34, z2: RUNOUT_END_Z - 8, height: 0.85, baseY: BOTTOM_Y });
+  segs.push({ x1: -90, z1: DESCENT_END_Z + 4, x2: -90, z2: RUNOUT_END_Z - 8, height: 0.85, baseY: BOTTOM_Y });
+  segs.push({ x1: 90, z1: DESCENT_END_Z + 4, x2: 90, z2: RUNOUT_END_Z - 8, height: 0.85, baseY: BOTTOM_Y });
   return segs;
 })();
 
@@ -232,10 +240,12 @@ function keyProfile(keys: ReadonlyArray<readonly [number, number]>, t: number): 
   return keys[keys.length - 1][1];
 }
 
-const SWITCHBACK_KEYS = [[0, 0], [0.08, 0.03], [0.92, 0.97], [1, 1]] as const;
+const ICE_KEYS = [[0, 0], [0.1, 0.05], [0.5, 0.55], [0.85, 0.93], [1, 1]] as const;
+const SWITCHBACK_KEYS = [[0, 0], [0.05, 0.035], [0.95, 0.965], [1, 1]] as const;
+const GENTLE_KEYS = [[0, 0], [0.06, 0.02], [0.94, 0.98], [1, 1]] as const;
 const VERTICAL_KEYS = [[0, 0], [0.18, 0.05], [0.3, 0.42], [0.42, 0.82], [0.58, 0.93], [0.8, 0.985], [1, 1]] as const;
 const LAUNCH_KEYS = [[0, 0], [0.25, 0.2], [0.48, 0.44], [0.58, 0.535], [0.63, 0.565], [0.7, 0.85], [0.84, 0.96], [1, 1]] as const;
-const CASCADE_STEPS = 7;
+const CASCADE_STEPS = 9;
 
 /**
  * Descent fraction f(t): 0 at summit edge, 1 at runout, monotone
@@ -246,7 +256,8 @@ const CASCADE_STEPS = 7;
 function profileFraction(type: DownhillSectionType, t: number): number {
   switch (type) {
     case 'smooth':
-      return smootherstep(t);
+      // Near-linear giant ramp, max slope ~26°: wheels stay loaded.
+      return keyProfile(GENTLE_KEYS, t);
     case 'cascade': {
       const u = clamp01(t) * CASCADE_STEPS;
       const i = Math.min(CASCADE_STEPS - 1, Math.floor(u));
@@ -260,7 +271,11 @@ function profileFraction(type: DownhillSectionType, t: number): number {
     case 'rocky':
       // Mostly linear so the bump derivative never beats the slope:
       // ground stays monotone downhill even over the rocks.
-      return 0.65 * clamp01(t) + 0.35 * smootherstep(t);
+      return 0.85 * clamp01(t) + 0.15 * smootherstep(t);
+    case 'halfpipe':
+      return keyProfile(GENTLE_KEYS, t);
+    case 'ice':
+      return keyProfile(ICE_KEYS, t);
     case 'launch':
       return keyProfile(LAUNCH_KEYS, t);
   }
@@ -269,7 +284,13 @@ function profileFraction(type: DownhillSectionType, t: number): number {
 /** Switchback road centre X at a given Z (S-bends, period 52 m). */
 export function downhillRoadCenterX(section: DownhillSectionSpec, z: number): number {
   if (section.type !== 'switchbacks') return section.centerX;
-  return section.centerX + 4.5 * Math.sin((2 * Math.PI * z) / 52);
+  return section.centerX + 10 * Math.sin((2 * Math.PI * z) / 190);
+}
+
+/** Surface grip multiplier at (x, z): polished ice chute only. */
+export function downhillSurfaceGripAt(x: number, z: number): number {
+  const s = downhillSectionAt(x, z);
+  return s && s.type === 'ice' ? 0.32 : 1;
 }
 
 /** Base (centre-line, no walls/bumps) height of a section at z. */
@@ -284,19 +305,28 @@ function sectionHeight(section: DownhillSectionSpec, x: number, z: number): numb
   const base = sectionBaseHeight(section, z);
   const envelope = Math.sin(Math.PI * t);
   if (section.type === 'switchbacks') {
-    // Road ribbon ~10 m wide; hillside walls rise either side.
-    // Centre-line x = centerX stays within |offset| <= 4.5 < 5, so
+    // Road ribbon ~26 m wide; hillside walls rise either side.
+    // Centre-line x = centerX stays within |offset| <= 13, so
     // the straight fall line is wall-free and monotone.
     const d = Math.abs(x - downhillRoadCenterX(section, z));
-    const wall = smoothstep(5, 8.8, d) * 9 * Math.pow(envelope, 0.7);
+    const wall = smoothstep(17, 27, d) * 16 * Math.pow(envelope, 0.7);
+    return Math.min(TOP_Y, base + wall);
+  }
+  if (section.type === 'halfpipe') {
+    // Banked walls: flat floor in the middle, rising quadratically
+    // to ~15 m lips at the edges. Constant-offset lines stay
+    // monotone (wall term only scales with the envelope).
+    const half = section.width / 2;
+    const u = Math.min(1, Math.abs(x - section.centerX) / half);
+    const wall = Math.pow(smoothstep(0.35, 1, u), 1.6) * 15 * envelope;
     return Math.min(TOP_Y, base + wall);
   }
   if (section.type === 'rocky') {
     const bump =
       envelope *
-      (0.5 * Math.sin(z * 0.42 + Math.sin(x * 0.8) * 1.7) +
-        0.28 * Math.sin(z * 0.83 + x * 1.9) +
-        0.18 * Math.sin((x - section.centerX) * 2.2));
+      (1.1 * Math.sin(z * 0.16 + Math.sin(x * 0.3) * 1.7) +
+        0.6 * Math.sin(z * 0.34 + x * 0.7) +
+        0.35 * Math.sin((x - section.centerX) * 0.9));
     return base + bump;
   }
   return base;
@@ -316,10 +346,10 @@ export function downhillSectionAt(x: number, z: number): DownhillSectionSpec | n
  *
  * - z <= 0: summit plateau at topY across all sections (flanks fall
  *   away outside minX..maxX, back edge falls behind plateauMinZ).
- * - 0 < z < 260: section profile inside a section; rock gully
- *   (~15 m below the neighbouring chutes) between sections; cliff
+ * - 0 < z < 950: section profile inside a section; rock gully
+ *   (~42 m below the neighbouring chutes) between sections; cliff
  *   flank outside the outer sections, reaching valley floor.
- * - z >= 260: flat runout / valley floor at bottomY everywhere.
+ * - z >= 950: flat runout / valley floor at bottomY everywhere.
  *
  * Always >= bottomY, never NaN for finite input.
  */
@@ -348,7 +378,7 @@ export function groundHeightAt(x: number, z: number): number {
       const hL = sectionBaseHeight(s, z);
       const hR = sectionBaseHeight(next, z);
       const blend = hL + (hR - hL) * smoothstep(0, 1, gapT);
-      const dip = 15 * Math.sin(Math.PI * gapT) * Math.pow(Math.sin(Math.PI * t), 0.6);
+      const dip = 42 * Math.sin(Math.PI * gapT) * Math.pow(Math.sin(Math.PI * t), 0.6);
       return Math.max(BOTTOM_Y, blend - dip);
     }
   }
@@ -372,16 +402,18 @@ export function downhillGradientAt(x: number, z: number): { x: number; z: number
 // Budget estimate (pure — mirrors the builder's constants below)
 // ---------------------------------------------------------------------------
 
-const TERRAIN_X_MIN = -112;
-const TERRAIN_X_MAX = 112;
-const TERRAIN_Z_MIN = -60;
-const TERRAIN_Z_MAX = 360;
-const TREE_COUNT = 100;
-const TREE_COUNT_SOFTWARE = 55;
-const BOULDER_COUNT = 160;
-const BOULDER_COUNT_SOFTWARE = 80;
+const TERRAIN_X_MIN = -360;
+const TERRAIN_X_MAX = 360;
+const TERRAIN_Z_MIN = -190;
+const TERRAIN_Z_MAX = 1460;
+const TREE_COUNT = 220;
+const TREE_COUNT_SOFTWARE = 110;
+const BOULDER_COUNT = 260;
+const BOULDER_COUNT_SOFTWARE = 120;
 /** Measured from treeGeometry.createPineTreeGeometry. */
 const PINE_TRIS = { full: 181, software: 132 } as const;
+
+const CELLS_ESTIMATE = 106;
 
 export interface DownhillBudget {
   /** Meshes in the group (main pass, all visible worst case). */
@@ -394,8 +426,8 @@ export interface DownhillBudget {
 }
 
 export function estimateDownhillBudget(isSoftwareGl: boolean): DownhillBudget {
-  const dx = isSoftwareGl ? 2 : 1;
-  const dz = isSoftwareGl ? 4 : 2;
+  const dx = isSoftwareGl ? 6 : 3;
+  const dz = isSoftwareGl ? 12 : 6;
   const terrainTris =
     ((TERRAIN_X_MAX - TERRAIN_X_MIN) / dx) *
     ((TERRAIN_Z_MAX - TERRAIN_Z_MIN) / dz) *
@@ -408,7 +440,7 @@ export function estimateDownhillBudget(isSoftwareGl: boolean): DownhillBudget {
   // gate posts(inst), 6 gate banners, finish banner, chevrons(inst),
   // lamp poles(inst), lamp heads(inst), contact shadows (6 blobs +
   // 4 wheel patches): generous flat allowance.
-  const miscTris = 9000;
+  const miscTris = 14000;
   const drawCalls =
     1 /* sky */ + 1 /* terrain */ + 1 /* valley */ + 1 /* mountains */ +
     1 /* trees */ + 1 /* boulders */ + 1 /* barriers */ + 1 /* posts */ +
@@ -418,8 +450,8 @@ export function estimateDownhillBudget(isSoftwareGl: boolean): DownhillBudget {
     // Iteration 4 spatial cells (80 m): instanced sets split for
     // frustum/shadow culling. Object count rises (~70 real) while
     // drawn cells per frame fall — most cells are off-frustum.
-    42 /* culling cells */;
-  const shadowDrawCalls = isSoftwareGl ? 0 : 30; // terrain + caster cells in frustum
+    CELLS_ESTIMATE /* culling cells */;
+  const shadowDrawCalls = isSoftwareGl ? 0 : 60; // terrain + caster cells in frustum
   return {
     drawCalls,
     shadowDrawCalls,
@@ -483,7 +515,7 @@ function gateBannerTexture(section: DownhillSectionSpec, aniso: number): THREE.T
     g.fillText(section.name, 512, 108);
     g.fillStyle = section.accentHex;
     g.font = '600 44px sans-serif';
-    g.fillText(`${section.subtitle}  ·  120 m ↓`, 512, 182);
+    g.fillText(`${section.subtitle}  ·  420 m ↓`, 512, 182);
   });
 }
 
@@ -581,10 +613,10 @@ function terrainColor(x: number, y: number, z: number, slope: number): RGB {
       col = hexRgb('#7c7f72'); // summit apron gravel
     }
     // Start checker band under the gates / finish checker on runout.
-    const inStart = z >= -4 && z <= 0 && x >= MIN_X && x <= MAX_X;
-    const inFinish = z >= 274 && z <= 280 && Math.abs(x) <= 34;
+    const inStart = z >= -10 && z <= 0 && x >= MIN_X && x <= MAX_X;
+    const inFinish = z >= DESCENT_END_Z + 64 && z <= DESCENT_END_Z + 76 && Math.abs(x) <= 80;
     if (inStart || inFinish) {
-      const check = (Math.floor(x / 2) + Math.floor(z / 2)) % 2 === 0;
+      const check = (Math.floor(x / 4) + Math.floor(z / 4)) % 2 === 0;
       col = check ? hexRgb('#e8eaed') : hexRgb('#23272e');
     }
   } else if (section) {
@@ -593,33 +625,44 @@ function terrainColor(x: number, y: number, z: number, slope: number): RGB {
       case 'smooth':
       case 'launch':
         col = hexRgb('#3c4046');
-        if (edgeDist < 1.1) col = hexRgb('#d7dbe0'); // edge lines
-        if (Math.abs(x - section.centerX) < 1.1 && z % 12 < 6) col = hexRgb('#cfd4da');
-        if (section.type === 'launch' && z >= 148 && z <= 166 && edgeDist >= 1.1) {
+        if (edgeDist < 2.2) col = hexRgb('#d7dbe0'); // edge lines
+        if (Math.abs(x - section.centerX) < 1.6 && z % 24 < 12) col = hexRgb('#cfd4da');
+        if (section.type === 'launch' && z >= DESCENT_END_Z * 0.52 && z <= DESCENT_END_Z * 0.6 && edgeDist >= 2.2) {
           // Chevron bands on the lip approach.
-          col = Math.floor(z / 3) % 2 === 0 ? hexRgb('#e8b91c') : hexRgb('#2b2f36');
+          col = Math.floor(z / 8) % 2 === 0 ? hexRgb('#e8b91c') : hexRgb('#2b2f36');
         }
-        if (section.type === 'launch' && z > 182 && z < 240 && Math.abs(x - section.centerX) < 4.5) {
+        if (section.type === 'launch' && z > DESCENT_END_Z * 0.68 && z < DESCENT_END_Z * 0.95 && Math.abs(x - section.centerX) < 11) {
           col = hexRgb('#454a52'); // landing strip
         }
         break;
+      case 'halfpipe': {
+        const u = Math.abs(x - section.centerX) / (section.width / 2);
+        col = mixRgb(hexRgb('#4a5058'), hexRgb('#6b7280'), smoothstep(0.35, 1, u));
+        if (edgeDist < 2.2) col = hexRgb('#fb7185'); // pink lips
+        if (Math.abs(x - section.centerX) < 1.6 && z % 24 < 12) col = hexRgb('#d7dbe0');
+        break;
+      }
+      case 'ice':
+        col = mixRgb(hexRgb('#bfe6f2'), hexRgb('#e8f6fb'), hash01(Math.floor(x / 6) * 13 + Math.floor(z / 6) * 7));
+        if (edgeDist < 2.2) col = hexRgb('#38bdf8');
+        break;
       case 'cascade':
         col = hexRgb('#9a7b55');
-        if (edgeDist < 1.1) col = hexRgb('#c9b18a');
+        if (edgeDist < 2.2) col = hexRgb('#c9b18a');
         break;
       case 'switchbacks': {
         const d = Math.abs(x - downhillRoadCenterX(section, z));
-        col = d <= 5.2 ? hexRgb('#8a6f4d') : mixRgb(grass, rock, smoothstep(5.2, 8.5, d));
-        if (d > 4.4 && d <= 5.2) col = hexRgb('#d8cfb8'); // road edge stones
+        col = d <= 17.5 ? hexRgb('#8a6f4d') : mixRgb(grass, rock, smoothstep(17.5, 26, d));
+        if (d > 15.5 && d <= 17.5) col = hexRgb('#d8cfb8'); // road edge stones
         break;
       }
       case 'vertical':
         col = hexRgb('#565a5e');
-        if (edgeDist < 1.1) col = hexRgb('#e8b91c');
+        if (edgeDist < 2.2) col = hexRgb('#e8b91c');
         break;
       case 'rocky':
         col = hexRgb('#7d7468');
-        if (edgeDist < 1.1) col = hexRgb('#a89a86');
+        if (edgeDist < 2.2) col = hexRgb('#a89a86');
         break;
     }
   } else {
@@ -666,7 +709,7 @@ export function buildDownhillMap(
     uCloudMap: { value: cloudTexture },
     uTime: { value: 0 },
   };
-  const skyGeo = new THREE.SphereGeometry(470, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(1800, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -777,8 +820,8 @@ export function buildDownhillMap(
   disposables.push(terrainMat);
 
   {
-    const dx = isSoftwareGl ? 2 : 1;
-    const dz = isSoftwareGl ? 4 : 2;
+    const dx = isSoftwareGl ? 6 : 3;
+    const dz = isSoftwareGl ? 12 : 6;
     const cols = Math.round((TERRAIN_X_MAX - TERRAIN_X_MIN) / dx) + 1;
     const rows = Math.round((TERRAIN_Z_MAX - TERRAIN_Z_MIN) / dz) + 1;
     const positions = new Float32Array(cols * rows * 3);
@@ -799,8 +842,8 @@ export function buildDownhillMap(
         colors[i * 3] = col[0];
         colors[i * 3 + 1] = col[1];
         colors[i * 3 + 2] = col[2];
-        uvs[i * 2] = x / 7;
-        uvs[i * 2 + 1] = z / 7;
+        uvs[i * 2] = x / 14;
+        uvs[i * 2 + 1] = z / 14;
       }
     }
     const indices = new Uint32Array((cols - 1) * (rows - 1) * 6);
@@ -831,7 +874,7 @@ export function buildDownhillMap(
   }
 
   // Valley floor far plane (fog swallows the edge).
-  const valleyGeo = new THREE.PlaneGeometry(1100, 1100);
+  const valleyGeo = new THREE.PlaneGeometry(4200, 4200);
   valleyGeo.rotateX(-Math.PI / 2);
   const valleyMat = new THREE.MeshStandardMaterial({
     color: '#66704c',
@@ -840,7 +883,7 @@ export function buildDownhillMap(
     envMapIntensity: 0.25,
   });
   const valley = new THREE.Mesh(valleyGeo, valleyMat);
-  valley.position.set(0, -0.08, 150);
+  valley.position.set(0, -0.08, 600);
   group.add(valley);
   disposables.push(valleyGeo, valleyMat);
 
@@ -867,11 +910,11 @@ export function buildDownhillMap(
   const mountains = new THREE.InstancedMesh(mountainGeo, mountainMat, MOUNTAINS);
   for (let i = 0; i < MOUNTAINS; i++) {
     const ang = (i / MOUNTAINS) * Math.PI * 2 + hash01(i * 7) * 0.3;
-    const radius = 340 + hash01(i * 13) * 110;
-    const h = 70 + hash01(i * 19) * 80;
-    dummy.position.set(Math.sin(ang) * radius, h / 2 - 4, 140 + Math.cos(ang) * radius);
+    const radius = 1150 + hash01(i * 13) * 400;
+    const h = 280 + hash01(i * 19) * 260;
+    dummy.position.set(Math.sin(ang) * radius, h / 2 - 4, 500 + Math.cos(ang) * radius);
     dummy.rotation.set(0, hash01(i * 23) * Math.PI, 0);
-    dummy.scale.set(90 + hash01(i * 29) * 70, h, 90 + hash01(i * 31) * 70);
+    dummy.scale.set(320 + hash01(i * 29) * 240, h, 320 + hash01(i * 31) * 240);
     dummy.updateMatrix();
     mountains.setMatrixAt(i, dummy.matrix);
   }
@@ -933,7 +976,7 @@ export function buildDownhillMap(
   // --- Gate posts + banners (one banner draw per section) ---
   const bannerMats: THREE.MeshStandardMaterial[] = [];
   {
-    const postGeo = new THREE.CylinderGeometry(0.16, 0.2, 7, 8);
+    const postGeo = new THREE.CylinderGeometry(0.45, 0.55, 17, 8);
     const postPositions: Array<{ x: number; y: number; z: number }> = [];
     for (const s of SECTIONS) {
       postPositions.push({ x: s.minX + 0.4, y: TOP_Y, z: GATE_Z });
@@ -944,32 +987,32 @@ export function buildDownhillMap(
         roughness: 0.6, metalness: 0, envMapIntensity: 0.25, side: THREE.DoubleSide,
       });
       bannerMats.push(mat);
-      const geo = new THREE.PlaneGeometry(s.width - 0.8, 2.3);
+      const geo = new THREE.PlaneGeometry(s.width - 2, 6.2);
       const banner = new THREE.Mesh(geo, mat);
-      banner.position.set(s.centerX, TOP_Y + 5.4, GATE_Z);
+      banner.position.set(s.centerX, TOP_Y + 13.5, GATE_Z);
       banner.rotation.y = Math.PI; // readable from the summit plateau
       group.add(banner);
       disposables.push(tex, mat, geo);
     }
     // Finish arch on the runout.
-    postPositions.push({ x: -27, y: BOTTOM_Y, z: 278 });
-    postPositions.push({ x: 27, y: BOTTOM_Y, z: 278 });
+    postPositions.push({ x: -80, y: BOTTOM_Y, z: DESCENT_END_Z + 70 });
+    postPositions.push({ x: 80, y: BOTTOM_Y, z: DESCENT_END_Z + 70 });
     const fTex = finishBannerTexture(maxAniso);
     const fMat = new THREE.MeshStandardMaterial({
       map: fTex, emissiveMap: fTex, emissive: '#ffffff', emissiveIntensity: 0.06,
       roughness: 0.6, metalness: 0, envMapIntensity: 0.25, side: THREE.DoubleSide,
     });
     bannerMats.push(fMat);
-    const fGeo = new THREE.PlaneGeometry(54, 3.4);
+    const fGeo = new THREE.PlaneGeometry(160, 9);
     const finish = new THREE.Mesh(fGeo, fMat);
-    finish.position.set(0, BOTTOM_Y + 6.4, 278);
+    finish.position.set(0, BOTTOM_Y + 15.5, DESCENT_END_Z + 70);
     finish.rotation.y = Math.PI; // readable approaching downhill (+Z travel)
     group.add(finish);
     disposables.push(fTex, fMat, fGeo);
 
     const posts = new THREE.InstancedMesh(postGeo, postMat, postPositions.length);
     postPositions.forEach((p, i) => {
-      dummy.position.set(p.x, p.y + 3.5, p.z);
+      dummy.position.set(p.x, p.y + 8.5, p.z);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
@@ -983,7 +1026,7 @@ export function buildDownhillMap(
 
   // --- Chevron signs: switchback apexes + cascade terrace edges ---
   {
-    const signGeo = new THREE.PlaneGeometry(1.7, 1.7);
+    const signGeo = new THREE.PlaneGeometry(4.2, 4.2);
     const signTex = chevronTexture(maxAniso);
     const signMat = new THREE.MeshStandardMaterial({
       map: signTex, emissiveMap: signTex, emissive: '#ffffff', emissiveIntensity: 0.08,
@@ -992,18 +1035,18 @@ export function buildDownhillMap(
     bannerMats.push(signMat);
     const spots: Array<{ x: number; z: number; flip: boolean }> = [];
     const sw = SECTIONS[2];
-    for (let k = 0; k < 10; k++) {
-      const z = 13 + k * 26;
+    for (let k = 0; k < 13; k++) {
+      const z = 40 + k * 75;
       const offset = downhillRoadCenterX(sw, z) - sw.centerX;
-      spots.push({ x: sw.centerX + Math.sign(offset || 1) * 8.4, z, flip: offset < 0 });
+      spots.push({ x: sw.centerX + Math.sign(offset || 1) * 24, z, flip: offset < 0 });
     }
     const casc = SECTIONS[1];
     for (let k = 1; k < CASCADE_STEPS; k++) {
-      spots.push({ x: casc.maxX - 1.2, z: (k / CASCADE_STEPS) * DESCENT_END_Z - 4, flip: false });
+      spots.push({ x: casc.maxX - 3, z: (k / CASCADE_STEPS) * DESCENT_END_Z - 10, flip: false });
     }
     const signs = new THREE.InstancedMesh(signGeo, signMat, spots.length);
     spots.forEach((p, i) => {
-      dummy.position.set(p.x, groundHeightAt(p.x, p.z) + 1.5, p.z);
+      dummy.position.set(p.x, groundHeightAt(p.x, p.z) + 3.4, p.z);
       dummy.rotation.set(-0.12, Math.PI + (p.flip ? 0.35 : -0.35), 0);
       dummy.scale.set(p.flip ? -1 : 1, 1, 1);
       dummy.updateMatrix();
@@ -1028,25 +1071,25 @@ export function buildDownhillMap(
       let scale: number;
       if (zone === 0) {
         // Rocky chute edges.
-        x = rocky.centerX + (hash01(i * 3) < 0.5 ? -1 : 1) * (6.5 + hash01(i * 5) * 2.6);
-        z = 10 + hash01(i * 7) * 240;
-        scale = 0.5 + hash01(i * 11) * 0.9;
+        x = rocky.centerX + (hash01(i * 3) < 0.5 ? -1 : 1) * (17 + hash01(i * 5) * 5);
+        z = 30 + hash01(i * 7) * 880;
+        scale = 1.2 + hash01(i * 11) * 2.4;
       } else if (zone === 1) {
         // Gullies between sections.
         const gap = Math.floor(hash01(i * 3) * (SECTIONS.length - 1));
         x = SECTIONS[gap].maxX + GAP_WIDTH * (0.25 + hash01(i * 5) * 0.5);
-        z = 15 + hash01(i * 7) * 230;
-        scale = 0.7 + hash01(i * 11) * 1.5;
+        z = 40 + hash01(i * 7) * 860;
+        scale = 1.8 + hash01(i * 11) * 3.6;
       } else if (zone === 2) {
         // Outer flanks.
-        x = (hash01(i * 3) < 0.5 ? -1 : 1) * (MAX_X + 4 + hash01(i * 5) * 30);
-        z = -20 + hash01(i * 7) * 270;
-        scale = 0.8 + hash01(i * 11) * 1.6;
+        x = (hash01(i * 3) < 0.5 ? -1 : 1) * (MAX_X + 10 + hash01(i * 5) * 80);
+        z = -60 + hash01(i * 7) * 1000;
+        scale = 2 + hash01(i * 11) * 4;
       } else {
         // Runout sides.
-        x = (hash01(i * 3) < 0.5 ? -1 : 1) * (38 + hash01(i * 5) * 45);
-        z = 262 + hash01(i * 7) * 82;
-        scale = 0.6 + hash01(i * 11) * 1.3;
+        x = (hash01(i * 3) < 0.5 ? -1 : 1) * (100 + hash01(i * 5) * 130);
+        z = DESCENT_END_Z + 20 + hash01(i * 7) * 420;
+        scale = 1.4 + hash01(i * 11) * 3;
       }
       dummy.position.set(x, groundHeightAt(x, z) + scale * 0.3, z);
       dummy.rotation.set(hash01(i * 13) * 3, hash01(i * 17) * 3, hash01(i * 19) * 3);
@@ -1077,19 +1120,19 @@ export function buildDownhillMap(
       let x: number;
       let z: number;
       if (zone === 0) {
-        x = -95 + hash01(i * 3) * 190;
-        z = -52 + hash01(i * 5) * 17; // behind the spawn
+        x = -300 + hash01(i * 3) * 600;
+        z = -165 + hash01(i * 5) * 55; // behind the spawn
       } else if (zone === 1) {
-        x = (hash01(i * 3) < 0.5 ? -1 : 1) * (80 + hash01(i * 5) * 26);
-        z = -50 + hash01(i * 7) * 60; // summit sides
+        x = (hash01(i * 3) < 0.5 ? -1 : 1) * (258 + hash01(i * 5) * 80);
+        z = -160 + hash01(i * 7) * 170; // summit sides
       } else if (zone === 2) {
-        x = (hash01(i * 3) < 0.5 ? -1 : 1) * (40 + hash01(i * 5) * 62);
-        z = 268 + hash01(i * 7) * 80; // valley / runout sides
+        x = (hash01(i * 3) < 0.5 ? -1 : 1) * (105 + hash01(i * 5) * 200);
+        z = DESCENT_END_Z + 30 + hash01(i * 7) * 420; // valley / runout sides
       } else {
-        x = (hash01(i * 3) < 0.5 ? -1 : 1) * (79 + hash01(i * 5) * 29);
-        z = 20 + hash01(i * 7) * 220; // cliff flanks
+        x = (hash01(i * 3) < 0.5 ? -1 : 1) * (258 + hash01(i * 5) * 85);
+        z = 40 + hash01(i * 7) * 880; // cliff flanks
       }
-      const scale = 0.75 + hash01(i * 11) * 0.65;
+      const scale = 1.5 + hash01(i * 11) * 1.3;
       dummy.position.set(x, groundHeightAt(x, z) - 0.35, z);
       dummy.rotation.set((hash01(i * 13) - 0.5) * 0.05, hash01(i * 17) * Math.PI * 2, 0);
       dummy.scale.set(scale, scale * (0.9 + hash01(i * 19) * 0.3), scale);
@@ -1107,10 +1150,10 @@ export function buildDownhillMap(
 
   // --- Lamps: summit + runout (instanced poles/heads, 2 point lights) ---
   {
-    for (let x = -60; x <= 60; x += 30) lampPositions.push({ x, y: TOP_Y, z: -30 });
-    for (const z of [282, 312, 340]) {
-      lampPositions.push({ x: -31, y: BOTTOM_Y, z });
-      lampPositions.push({ x: 31, y: BOTTOM_Y, z });
+    for (let x = -240; x <= 240; x += 60) lampPositions.push({ x, y: TOP_Y, z: -85 });
+    for (const z of [DESCENT_END_Z + 60, DESCENT_END_Z + 190, DESCENT_END_Z + 320, DESCENT_END_Z + 430]) {
+      lampPositions.push({ x: -84, y: BOTTOM_Y, z });
+      lampPositions.push({ x: 84, y: BOTTOM_Y, z });
     }
     const poleGeo = new THREE.CylinderGeometry(0.09, 0.14, 7, 8);
     const headGeo = new THREE.BoxGeometry(0.9, 0.16, 0.36);
@@ -1235,8 +1278,8 @@ export function buildDownhillMap(
   // never changes -> zero shader-recompile freeze, like Highway.
   const lampPointLights: THREE.PointLight[] = [];
   for (let i = 0; i < 2; i++) {
-    const pl = new THREE.PointLight('#ffcf86', 0, 46, 1.5);
-    pl.position.set(0, TOP_Y + 7, -30);
+    const pl = new THREE.PointLight('#ffcf86', 0, 90, 1.5);
+    pl.position.set(0, TOP_Y + 7, -85);
     scene.add(pl);
     lampPointLights.push(pl);
   }
@@ -1278,7 +1321,7 @@ export function buildDownhillMap(
   };
 
   const bgColor = new THREE.Color('#dfe9ea');
-  const fogObj = new THREE.Fog('#dfe9ea', 240, 600);
+  const fogObj = new THREE.Fog('#dfe9ea', 500, 2400);
   const atmosphere = new AtmosphereBlender();
   let displayedExposure = 1.0;
   let displayedEnvBase = 1.3;
@@ -1336,8 +1379,8 @@ export function buildDownhillMap(
       bgColor.set(isRain || isSnow ? fogCol : currentTheme.bgHex);
       targetScene.background = bgColor;
       fogObj.color.set(fogCol);
-      fogObj.near = isSnow ? 70 : isRain ? 90 : currentThemeId === 'daylight' ? 240 : 130;
-      fogObj.far = isSnow ? 300 : isRain ? 340 : currentThemeId === 'daylight' ? 600 : 430;
+      fogObj.near = isSnow ? 140 : isRain ? 180 : currentThemeId === 'daylight' ? 500 : 300;
+      fogObj.far = isSnow ? 800 : isRain ? 1000 : currentThemeId === 'daylight' ? 2400 : 1500;
       targetScene.fog = fogObj;
     }
 
@@ -1424,8 +1467,8 @@ export function buildDownhillMap(
   // no chunking/merge/freeze — whole-map instanced trees/boulders
   // defeated frustum culling in main + shadow passes. Same recipe
   // as Lago/Highway, identical image.
-  mergeStaticMeshes(group, 80, disposables);
-  for (const entry of chunkInstancedMeshes(group, 80, 24)) {
+  mergeStaticMeshes(group, 160, disposables);
+  for (const entry of chunkInstancedMeshes(group, 160, 24)) {
     disposables.push(entry.object as THREE.InstancedMesh);
   }
   freezeStaticSubtree(group);

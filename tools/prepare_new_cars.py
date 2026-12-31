@@ -68,7 +68,7 @@ class Part:
                     self.group)
 
 
-def load_parts(zpath):
+def load_parts(zpath, group_mode='root'):
     z = zipfile.ZipFile(zpath)
     names = z.namelist()
     gn = [n for n in names if n.endswith('.gltf')][0]
@@ -108,6 +108,18 @@ def load_parts(zpath):
                       if n.get('name') == 'RootNode'), None)
 
     def group_of(i):
+        if group_mode == 'named':
+            # Deepest named ancestor (W203: material mesh nodes named
+            # '<mat>-material' sit under W203_door_FL / W203_hood /
+            # calm groups, themselves nested under W203_body).
+            cur = i
+            while cur in parent:
+                cur = parent[cur]
+                nm = nodes[cur].get('name', '')
+                if nm and not nm.endswith('-material') and \
+                        nm not in ('Sketchfab_model', 'Collada visual scene group'):
+                    return nm
+            return nodes[i].get('name', f'node{i}')
         # Ancestor that is a direct child of RootNode (the named part
         # group, e.g. w206_bumper_F); fall back to the node itself.
         cur = i
@@ -122,6 +134,8 @@ def load_parts(zpath):
         W = world(i)
         nmat = np.linalg.inv(W[:3, :3]).T
         for prim in g['meshes'][n['mesh']]['primitives']:
+            if prim.get('mode', 4) != 4:
+                continue  # non-triangle primitive (W203: stray lines)
             pos = acc(prim['attributes']['POSITION']).astype(np.float64)
             pos = (W[:3, :3] @ pos.T).T + W[:3, 3]
             if 'NORMAL' in prim['attributes']:
@@ -599,6 +613,233 @@ def prepare_hyper(parts):
     return result, dropped
 
 
+def _drop_components(part, pred, dropped, label):
+    keep = []
+    for comp in components(part):
+        verts = part.pos[np.unique(comp.ravel())]
+        mn, mx = verts.min(0), verts.max(0)
+        if pred((mn + mx) / 2, mx - mn):
+            dropped.append((label, part.mat, len(comp)))
+        else:
+            keep.append(comp)
+    if not keep:
+        return None
+    return part.clone(part.name, np.vstack(keep))
+
+
+def _w203_tire_part(name, half_w, cx, cz):
+    """Procedural complete tire (Hugo 2026-12-31: the source 'calm'
+    template is only a rim with a thin rubber ring, sidewall 75 mm
+    on a 19.4-inch rim). Lathe profile in wheel-local (x, r): bead
+    seat r=0.214 (17-inch), bulged sidewalls with moulded ribs,
+    rounded shoulders, flat tread r=0.3225 with 4 circumferential
+    grooves. 225/45R17 front / 245/40R17 rear half-widths passed in.
+    Baked in car space like the rim, mirrored by the sign of cx."""
+    R = 0.3225
+    # (x as fraction of half_w, radius), inner bead -> tread -> outer bead
+    prof = [
+        (-0.80, 0.214), (-0.88, 0.222), (-0.97, 0.242), (-1.00, 0.262),
+        (-0.995, 0.278), (-0.97, 0.290), (-0.93, 0.300), (-0.86, 0.310),
+        (-0.78, 0.317), (-0.68, 0.321), (-0.58, R),
+        (-0.50, R), (-0.46, R - 0.0045), (-0.40, R - 0.0045), (-0.36, R),
+        (-0.20, R), (-0.16, R - 0.0045), (-0.10, R - 0.0045), (-0.06, R),
+        (0.06, R), (0.10, R - 0.0045), (0.16, R - 0.0045), (0.20, R),
+        (0.36, R), (0.40, R - 0.0045), (0.46, R - 0.0045), (0.50, R),
+        (0.58, R), (0.68, 0.321), (0.78, 0.317), (0.86, 0.310),
+        (0.93, 0.300), (0.97, 0.290), (0.995, 0.278), (1.00, 0.262),
+        (0.97, 0.242), (0.88, 0.222), (0.80, 0.214),
+        # inner bead barrel closing the section behind the rim lip
+        (0.80, 0.206), (-0.80, 0.206),
+    ]
+    seg = 96
+    pos, uv = [], []
+    for i in range(seg + 1):
+        a = 2 * np.pi * i / seg
+        ca, sa = np.cos(a), np.sin(a)
+        for j, (fx, r) in enumerate(prof):
+            pos.append((fx * half_w, r * ca, r * sa))
+            uv.append((i / seg * 24, j / (len(prof) - 1)))
+    pos = np.array(pos)
+    # profile tangent -> normal (rotate tangent -90 deg in (x, r) plane)
+    prof_arr = np.array([(fx * half_w, r) for fx, r in prof])
+    tang = np.gradient(prof_arr, axis=0)
+    n2 = np.stack([tang[:, 1], -tang[:, 0]], axis=1)
+    n2 /= np.maximum(np.linalg.norm(n2, axis=1, keepdims=True), 1e-9)
+    norm = []
+    for i in range(seg + 1):
+        a = 2 * np.pi * i / seg
+        ca, sa = np.cos(a), np.sin(a)
+        for nx, nr in n2:
+            norm.append((nx, nr * ca, nr * sa))
+    norm = np.array(norm)
+    idx = []
+    P = len(prof)
+    for i in range(seg):
+        for j in range(P - 1):
+            a0, b0 = i * P + j, (i + 1) * P + j
+            idx.append((a0, b0, a0 + 1))
+            idx.append((b0, b0 + 1, a0 + 1))
+    idx = np.array(idx)
+    if cx < 0:
+        pos[:, 0] *= -1
+        norm[:, 0] *= -1
+        idx = idx[:, ::-1].copy()
+    pos[:, 0] += cx
+    pos[:, 1] += R
+    pos[:, 2] += cz
+    return Part(name, 'w203_tire', pos, norm, np.array(uv), idx, name)
+
+
+def prepare_w203(parts):
+    """Apex Classic Sedan (W203, CC-BY-4.0): BeamNG 'midsize' named
+    parts, flat placeholder materials (only specularGlossiness maps,
+    no baseColor -> all textures dropped, loader re-materialises by
+    material name). Measured source: length 4.674 m (z -2.406..2.268),
+    width 1.84 excl. mirrors, height 1.432. Arch-lip circle fits
+    (Hugo 2026-12-31, front wheels visibly rearward in the arch):
+    front arch centre z=1.484, rear z=-1.314 (wheelbase 2.798,
+    matching the real 2.715 m at the model's length scale); the
+    earlier z=1.37/-1.347 hub guess put the front tire 11 cm too
+    far back. No placed wheels: 'calm' is one
+    wheel template at the origin (r=0.215) -> split tire/rim by
+    radius, scale to r=0.3225, instance at the 4 corners (mirrored
+    on the right). Headlight glass nodes carry a stray +0.479 m Y
+    offset from the Collada conversion -> shifted back onto the
+    lamps. Debadge: lettering groups, steering-hub chrome star,
+    hood ornament + its base (hood Chrome centre components at
+    z~2.08, y 0.77), fender badge lettering hiding in the fender
+    Chrome part (3,394 of its 3,422 tris, |x|>0.88, y 0.58-0.61,
+    z 0.9-1.16 -- the 'V6 KOMPRESSOR' script Hugo still saw),
+    trunk star + chrome lettering, wheel centre caps."""
+    out, dropped = [], []
+    wheel_template = None
+    for p in parts:
+        group = p.group.lower()
+        if group.startswith('w203_lettering'):
+            dropped.append((group, p.mat, p.tris)); continue
+        if group == 'w203_doorglass_rr':
+            # Duplicate of the right half of w203_doorglass_rl (which
+            # carries both rear side glasses); rl is split by side.
+            dropped.append((group + ':duplicate', p.mat, p.tris)); continue
+        if group == 'calm':
+            wheel_template = p
+            continue
+        if group == 'w203_steer' and p.mat == 'Chrome':
+            dropped.append((group + ':hub-star', p.mat, p.tris)); continue
+        if group == 'w203_fender_r' and p.mat == 'Chrome':
+            group = 'w203_side_trim'  # chrome side mouldings, both sides
+        p = Part(f'{group}_{p.mat}', p.mat, p.pos, p.norm, p.uv, p.idx, group)
+        if group == 'w203_side_trim':
+            # Fender badge lettering (both sides) rides in this part;
+            # only the low side moulding strip (y~0.54) is trim.
+            q = drop_tris(p, lambda c: ~((np.abs(c[:, 0]) > 0.88) &
+                                         (c[:, 1] > 0.56) & (c[:, 1] < 0.62) &
+                                         (c[:, 2] > 0.85) & (c[:, 2] < 1.2)))
+            dropped.append((group + ':fender-lettering', p.mat,
+                            p.tris - (q.tris if q else 0)))
+            if q is None:
+                continue
+            p = q
+        if group in ('w203_headlightglass_l', 'w203_headlightglass_r'):
+            p.pos = p.pos.copy()
+            p.pos[:, 1] -= 0.4787
+        if group == 'w203_hood' and p.mat == 'Chrome':
+            p = _drop_components(
+                p,
+                lambda c, s: abs(c[0]) < 0.04 and c[2] > 1.9 and c[1] > 0.74 and s[0] < 0.1 and s[1] < 0.1,
+                dropped, group + ':hood-star')
+            if p is None:
+                continue
+            # Grille slats (z>1.95) stay chrome; the hood inner shell
+            # behind them is not chrome.
+            grille = drop_tris(p, lambda c: c[:, 2] > 1.95)
+            inner = drop_tris(p, lambda c: c[:, 2] <= 1.95)
+            if inner is not None:
+                inner.mat = 'ChromeInner'
+                inner.name = f'{group}_ChromeInner'
+                out.append(inner)
+            if grille is not None:
+                out.append(grille)
+            continue
+        if group == 'w203_trunk' and p.mat == 'Chrome':
+            p = _drop_components(
+                p,
+                lambda c, s: c[2] < -2.25 and c[1] > 0.85 and s[0] < 0.1 and (abs(c[0]) < 0.06 or abs(c[0]) > 0.25),
+                dropped, group + ':trunk-star+lettering')
+            if p is None:
+                continue
+            strip = drop_tris(p, lambda c: c[:, 2] < -2.2)
+            inner = drop_tris(p, lambda c: c[:, 2] >= -2.2)
+            if inner is not None:
+                inner.mat = 'ChromeInner'
+                inner.name = f'{group}_ChromeInner'
+                out.append(inner)
+            if strip is not None:
+                out.append(strip)
+            continue
+        if group == 'w203_doorglass_rl':
+            for q in split_x(p):
+                side = 'l' if q.name.endswith('_L') else 'r'
+                q.group = f'w203_doorglass_r{side}'
+                q.name = f'{q.group}_{q.mat}'
+                out.append(q)
+            continue
+        out.append(p)
+
+    # Wheels: the 'calm' template is a rim with a thin rubber ring
+    # (Hugo 2026-12-31: "n'a que des rims"). Keep only the rim
+    # (centroid r<0.16), scale it to a real 17-inch lip (r=0.218,
+    # was 19.4-inch at x1.50), and generate a complete tire around
+    # it: 225/45R17 front, 245/40R17 rear, outer r=0.3225, centres
+    # on the arch-lip circle fits (front z=1.484, rear z=-1.314;
+    # Hugo 2026-12-31 front wheels sat 11 cm rearward in the arch),
+    # outer sidewall ~25 mm inside the arch lip (front lip x=0.920,
+    # rear x=0.897). Brake rotor/caliper/lug nuts are added by the
+    # loader hardware completion.
+    if wheel_template is not None:
+        w = _drop_components(
+            wheel_template,
+            lambda c, s: np.hypot(c[1], c[2]) < 0.035 and c[0] > 0.05 and s[1] < 0.1 and s[2] < 0.1,
+            dropped, 'calm:centre-cap')
+        cent_r = np.hypot(w.pos[w.idx].mean(1)[:, 1], w.pos[w.idx].mean(1)[:, 2])
+        rim = w.clone('w203_rim', w.idx[cent_r < 0.16])
+        rim_r = np.hypot(rim.pos[:, 1], rim.pos[:, 2]).max()
+        radial = 0.218 / rim_r
+        corners = [('fl', 0.782, 1.484, 0.1125), ('fr', -0.782, 1.484, 0.1125),
+                   ('rl', 0.750, -1.314, 0.1225), ('rr', -0.750, -1.314, 0.1225)]
+        for suffix, cx, cz, half_w in corners:
+            out.append(_w203_tire_part(f'w203_tire_{suffix}', half_w, cx, cz))
+            q = rim.clone(f'w203_rim_{suffix}')
+            q.mat = 'w203_rim'
+            q.group = f'w203_rim_{suffix}'
+            pos = q.pos.copy()
+            norm = q.norm.copy()
+            # 7.5J front / 8.5J rear barrel width from template extent
+            width_scale = (0.19 if suffix[0] == 'f' else 0.215) / \
+                max(1e-6, pos[:, 0].max() - pos[:, 0].min())
+            pos[:, 0] *= width_scale
+            pos[:, 1] *= radial
+            pos[:, 2] *= radial
+            norm[:, 1:] /= radial
+            norm /= np.maximum(np.linalg.norm(norm, axis=1, keepdims=True), 1e-9)
+            # Outer lip 10 mm inside the tire's outer sidewall face
+            pos[:, 0] += (half_w - 0.010) - pos[:, 0].max()
+            if cx < 0:
+                pos[:, 0] *= -1
+                norm[:, 0] *= -1
+                q.idx = q.idx[:, ::-1].copy()
+            pos[:, 0] += cx
+            pos[:, 1] += 0.3225
+            pos[:, 2] += cz
+            q.pos, q.norm = pos, norm
+            out.append(q)
+
+    # No decimation: vertex-clustering the interior shells shattered
+    # the cockpit into black facets (headless capture 2026-12-31);
+    # 165k tris is in line with the other garage cars.
+    return out, dropped
+
+
 # ---------------------------------------------------------------- output
 TEXTURE_PLAN = {
     # src image basename -> (out name, max dim, jpeg quality or None=png, generator)
@@ -624,6 +865,14 @@ TEXTURE_PLAN = {
         'material_35_baseColor.png': ('carbon_weave.jpg', 256, 82, 'carbon'),
         'Light_Material_baseColor.png': ('light_optic.jpg', 384, 82, None),
         'Grille1_Material_baseColor.png': ('grille_mesh.png', 64, None, None),
+    },
+    # W203 ships only specularGlossiness maps (no baseColor at all);
+    # every material is re-created by name in the loader.
+    'w203': {
+        'Light_specularGlossiness.png': None,
+        'midsize_specularGlossiness.png': None,
+        'midsize_interior_specularGlossiness.png': None,
+        'midsize_lettering_specularGlossiness.png': None,
     },
 }
 
@@ -694,6 +943,12 @@ def write_car(kind, z, g, base, parts, outdir):
         pbr = {}
         if 'baseColorFactor' in pbr_src:
             pbr['baseColorFactor'] = pbr_src['baseColorFactor']
+        # KHR_materials_pbrSpecularGlossiness sources (W203): keep the
+        # flat diffuse colour as baseColorFactor (textures dropped).
+        sg = src.get('extensions', {}).get(
+            'KHR_materials_pbrSpecularGlossiness', {})
+        if 'baseColorFactor' not in pbr and 'diffuseFactor' in sg:
+            pbr['baseColorFactor'] = sg['diffuseFactor']
         if 'baseColorTexture' in pbr_src:
             oi = tex_out.get(pbr_src['baseColorTexture'].get('index'))
             if oi is not None:
@@ -815,16 +1070,64 @@ def write_car(kind, z, g, base, parts, outdir):
     return total_tris
 
 
+def pack_parts(outdir, max_part_bytes=3_350_000):
+    """Embed scene.bin + textures as data URIs into one glTF text and
+    split it into scene.gltf.partN + scene.gltf.parts.json (the Apex
+    shipping format: no single file over the GitHub push body limit;
+    loadGltfCar reassembles the exact text). Removes the unpacked
+    scene.gltf / scene.bin / textures/ afterwards."""
+    import base64
+    import hashlib
+    import shutil
+    with open(os.path.join(outdir, 'scene.gltf')) as f:
+        gltf = json.load(f)
+    with open(os.path.join(outdir, 'scene.bin'), 'rb') as f:
+        bin_data = f.read()
+    gltf['buffers'][0]['uri'] = ('data:application/octet-stream;base64,' +
+                                 base64.b64encode(bin_data).decode())
+    for im in gltf.get('images', []):
+        path = os.path.join(outdir, im['uri'])
+        with open(path, 'rb') as f:
+            data = f.read()
+        mime = im.get('mimeType', 'image/png')
+        im['uri'] = f'data:{mime};base64,' + base64.b64encode(data).decode()
+    text = json.dumps(gltf, separators=(',', ':'))
+    n = max(1, -(-len(text) // max_part_bytes))
+    size = -(-len(text) // n)
+    names = []
+    for i in range(n):
+        name = f'scene.gltf.part{i}'
+        with open(os.path.join(outdir, name), 'w') as f:
+            f.write(text[i * size:(i + 1) * size])
+        names.append(name)
+    manifest = {'parts': names,
+                'sha256': hashlib.sha256(text.encode()).hexdigest()}
+    with open(os.path.join(outdir, 'scene.gltf.parts.json'), 'w') as f:
+        json.dump(manifest, f)
+    os.remove(os.path.join(outdir, 'scene.gltf'))
+    os.remove(os.path.join(outdir, 'scene.bin'))
+    shutil.rmtree(os.path.join(outdir, 'textures'), ignore_errors=True)
+    print(f'  packed {len(text)} bytes into {n} part(s) of <={size}, '
+          f'sha256={manifest["sha256"][:16]}...')
+
+
 def main():
     kind, zpath, outdir = sys.argv[1], sys.argv[2], sys.argv[3]
-    z, g, base, parts = load_parts(zpath)
+    z, g, base, parts = load_parts(
+        zpath, 'named' if kind == 'w203' else 'root')
     print(f'{kind}: source parts={len(parts)} tris={sum(p.tris for p in parts)}')
-    fn = {'lux': prepare_lux, 'muscle': prepare_muscle, 'hyper': prepare_hyper}[kind]
+    fn = {'lux': prepare_lux, 'muscle': prepare_muscle,
+          'hyper': prepare_hyper, 'w203': prepare_w203}[kind]
     parts, dropped = fn(parts)
+    agg = {}
     for name, mat, tris in dropped:
+        agg[(name, mat)] = agg.get((name, mat), 0) + tris
+    for (name, mat), tris in sorted(agg.items()):
         print(f'  drop {name} [{mat}] {tris}t')
     print(f'  dropped tris={sum(t for _, _, t in dropped)}')
     write_car(kind, z, g, base, parts, outdir)
+    if kind == 'w203':
+        pack_parts(outdir)
 
 
 if __name__ == '__main__':

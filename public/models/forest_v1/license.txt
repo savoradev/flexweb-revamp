@@ -1,0 +1,12 @@
+Forest Highway / Forest Mist assets, extracted and compressed from the
+ForestHighway.html file supplied by Hugo (2026-12-30). See manifest.json
+in this folder for the extraction record.
+
+Asset names match Poly Haven CC0 assets (fir_tree_01, pine_tree_01,
+grass_medium_01, fern_02, shrub_02, boulder_01, *_puresky skies).
+Poly Haven assets are published under CC0, but the provenance of these
+extracted copies has NOT been confirmed against polyhaven.com yet.
+Confirm provenance (or re-download from Poly Haven) before any public
+release. Only the basenames listed in FOREST_ASSET_FILES
+(src/scene/buildForest.ts) are loaded at runtime and intended for push;
+the other files in this folder are unused extraction leftovers.

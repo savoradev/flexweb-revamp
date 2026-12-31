@@ -191,7 +191,8 @@ test('Lago Day: frank-day sun geometry, env and headlight boost', () => {
 
   const ctrl = read('./BMWSceneController.ts');
   assert.ok(
-    ctrl.includes("this.mapMode === 'lago' ? 0.06 : 0.45"),
+    // Forest maps share Lago's near-zero daylight headlight boost.
+    ctrl.includes("this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.06 : 0.45"),
     'Lago frank-day headlight boost near zero'
   );
   assert.ok(
@@ -200,4 +201,45 @@ test('Lago Day: frank-day sun geometry, env and headlight boost', () => {
   );
   const grade = read('./stradaGrade.ts');
   assert.ok(/1\.35/.test(grade), 'bloom threshold 1.35 kept');
+});
+
+test('Trunk pose resets beside hood/doors (spare invisible desync)', () => {
+  // 2026-12-29: fresh-session captures (software GL and Mac-like
+  // shadows/bloom) show the spare clearly; the Mac bug was session
+  // state. The trunk was omitted from every transient-pose reset
+  // while deformer.reset() restores the lid meshes closed, so a
+  // stale currentTrunkAngle == open target made the first T opening
+  // a no-op. Guard the parity so it cannot regress silently.
+  const ctrl = read('./BMWSceneController.ts');
+  const hoodResets = ctrl.match(/this\.applyHoodPose\(0\);/g)?.length ?? 0;
+  const trunkResets = ctrl.match(/this\.applyTrunkPose\(0\);/g)?.length ?? 0;
+  assert.ok(hoodResets >= 8, `hood reset sites ${hoodResets}`);
+  assert.equal(
+    trunkResets,
+    hoodResets,
+    `every applyHoodPose(0) reset also resets the trunk (${trunkResets}/${hoodResets})`
+  );
+  const hoodState = ctrl.match(/this\.state\.hoodOpen = false;/g)?.length ?? 0;
+  const trunkState = ctrl.match(/this\.state\.trunkOpen = false;/g)?.length ?? 0;
+  assert.ok(
+    trunkState >= hoodState,
+    `trunkOpen state reset beside hoodOpen (${trunkState}/${hoodState})`
+  );
+  const hoodAngle = ctrl.match(/this\.currentHoodAngle = 0;/g)?.length ?? 0;
+  const trunkAngle = ctrl.match(/this\.currentTrunkAngle = 0;/g)?.length ?? 0;
+  assert.ok(
+    trunkAngle >= hoodAngle,
+    `currentTrunkAngle reset beside currentHoodAngle (${trunkAngle}/${hoodAngle})`
+  );
+  // Software-GL instant snap parity with the hood (damping is
+  // slow-motion at software frame rates, captures showed a shut lid).
+  assert.ok(
+    ctrl.includes(
+      'this.currentTrunkAngle = next.trunkOpen ? TRUNK_OPEN_ANGLE_RAD : 0;'
+    ),
+    'software-GL trunk snap in updateState'
+  );
+  // Snapshot exposes the trunk pose like the hood, for captures.
+  assert.ok(ctrl.includes('trunkAngleRad: this.currentTrunkAngle'), 'snapshot trunk angle');
+  assert.ok(ctrl.includes('trunkOpen: this.state.trunkOpen'), 'snapshot trunk state');
 });

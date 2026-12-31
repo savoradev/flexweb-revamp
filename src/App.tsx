@@ -26,7 +26,7 @@ import {
 } from './scene/vehicleStateRules';
 import { ShowroomHUD } from './components/ShowroomHUD';
 
-type ActiveMapId = 'grid' | 'lago' | 'highway' | 'downhill';
+type ActiveMapId = 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist';
 
 
 const INITIAL_TELEMETRY: CrashTelemetry = {
@@ -114,7 +114,7 @@ interface SavedPrefs {
   trafficEnabled?: boolean;
 }
 
-const VALID_MAPS = new Set<ActiveMapId>(['grid', 'lago', 'highway', 'downhill']);
+const VALID_MAPS = new Set<ActiveMapId>(['grid', 'lago', 'highway', 'downhill', 'forest', 'forest-mist']);
 const VALID_WEATHERS = new Set<WeatherId>(['clear', 'rain', 'snow']);
 
 function loadSavedPrefs(): SavedPrefs {
@@ -160,7 +160,14 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<BMWSceneController | null>(null);
 
-  const [activeMap, setActiveMap] = useState<ActiveMapId>(saved.activeMap ?? 'grid');
+  const [activeMap, setActiveMap] = useState<ActiveMapId>(() => {
+    // Deep link / capture hook: ?map=forest (etc.) wins over saved prefs.
+    try {
+      const param = new URLSearchParams(window.location.search).get('map');
+      if (param && VALID_MAPS.has(param as ActiveMapId)) return param as ActiveMapId;
+    } catch { /* non-browser */ }
+    return saved.activeMap ?? 'grid';
+  });
   const [weather, setWeather] = useState<WeatherId>(saved.weather ?? 'clear');
   const [trafficEnabled, setTrafficEnabled] = useState<boolean>(saved.trafficEnabled ?? true);
 
@@ -316,7 +323,7 @@ export default function App() {
           }
         },
         undefined,
-        activeMap === 'lago' ? 'lago' : activeMap === 'highway' ? 'highway' : activeMap === 'downhill' ? 'downhill' : 'grid'
+        activeMap
       );
       controller.onReplayStateChange = (active) => setReplayActive(active);
       controller.onGrabberModeChange = (on) => setGrabberOn(on);

@@ -1,0 +1,1236 @@
+{
+ "name": "forest_v1",
+ "source": "ForestHighway.html extracted assets (92 assets)",
+ "license_note": "Asset names match Poly Haven CC0 assets (fir_tree_01, pine_tree_01, grass_medium_01, *_puresky skies); provenance to confirm before publishing.",
+ "totals": {
+  "bytes_before_decoded": 39904703,
+  "bytes_after_assets": 16981735,
+  "dedup_aliases_removed": 8,
+  "dedup_bytes_saved_at_original_size": 1890504,
+  "manifest_json_bytes": 20545,
+  "bytes_after_with_manifest": 17002280
+ },
+ "categories": {
+  "veg_rock_color": {
+   "files": 30,
+   "bytes_before": 8678486,
+   "bytes_after": 5620326
+  },
+  "veg_rock_normal": {
+   "files": 30,
+   "bytes_before": 7474516,
+   "bytes_after": 1839146
+  },
+  "ground_color": {
+   "files": 8,
+   "bytes_before": 11854496,
+   "bytes_after": 2883918
+  },
+  "ground_normal": {
+   "files": 8,
+   "bytes_before": 4214606,
+   "bytes_after": 846250
+  },
+  "json": {
+   "files": 3,
+   "bytes_before": 69033,
+   "bytes_after": 69033
+  },
+  "geometry": {
+   "files": 3,
+   "bytes_before": 5349748,
+   "bytes_after": 5349748
+  },
+  "sky": {
+   "files": 3,
+   "bytes_before": 373314,
+   "bytes_after": 373314
+  }
+ },
+ "dedup": {
+  "fir_sapling_medium_branches_c.webp": "fir_tree_01_bark_c.webp",
+  "fir_sapling_medium_branches_n.webp": "fir_tree_01_bark_n.webp",
+  "pine_sapling_medium_bark_c.webp": "pine_tree_01_bark_c.webp",
+  "pine_sapling_medium_bark_n.webp": "pine_tree_01_bark_n.webp",
+  "pine_tree_01_trunk_a_c.webp": "fir_tree_01_trunk_a_c.webp",
+  "pine_tree_01_trunk_a_n.webp": "fir_tree_01_trunk_a_n.webp",
+  "pine_tree_01_trunk_b_c.webp": "fir_tree_01_trunk_b_c.webp",
+  "pine_tree_01_trunk_b_n.webp": "fir_tree_01_trunk_b_n.webp"
+ },
+ "dedup_usage": "Loader must resolve a texture filename through 'dedup' first: if the requested basename is a key, fetch the value file instead.",
+ "models_bin": {
+  "original_file": "models.bin",
+  "original_bytes": 4897236,
+  "original_sha256": "98f19d005fc48de9f3f719385f33303647dc159d3f342740cd8c9f9c63b6038e",
+  "parts": [
+   "models.0.bin",
+   "models.1.bin"
+  ],
+  "part_bytes": [
+   2448616,
+   2448620
+  ],
+  "reassembly": "concatenate parts in listed order; bytes identical to original models.bin"
+ },
+ "compression": {
+  "ground_color": "max 1024px, WebP q82",
+  "ground_normal": "max 512px, WebP q85",
+  "veg_rock_color": "max 1024px, WebP q82, alpha preserved (alpha_quality 90)",
+  "veg_rock_normal": "max 512px, WebP q85",
+  "sky": "unchanged",
+  "geometry_json": "unchanged bytes; models.bin split only to respect the 3.4 MiB/file push limit"
+ },
+ "files": [
+  {
+   "file": "models.1.bin",
+   "category": "geometry",
+   "bytes_before": 0,
+   "bytes_after": 2448620,
+   "note": "part 1 of models.bin (concat in order)"
+  },
+  {
+   "file": "models.0.bin",
+   "category": "geometry",
+   "bytes_before": 0,
+   "bytes_after": 2448616,
+   "note": "part 0 of models.bin (concat in order)"
+  },
+  {
+   "file": "twigs.bin",
+   "category": "geometry",
+   "bytes_before": 452512,
+   "bytes_after": 452512,
+   "note": "unchanged copy (custom format kept as-is)"
+  },
+  {
+   "file": "jac_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 1232916,
+   "bytes_after": 452154,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g3_c.webp",
+   "category": "ground_color",
+   "bytes_before": 1620452,
+   "bytes_after": 417200,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g1_c.webp",
+   "category": "ground_color",
+   "bytes_before": 1543198,
+   "bytes_after": 394542,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g5_c.webp",
+   "category": "ground_color",
+   "bytes_before": 1652998,
+   "bytes_after": 379806,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g0_c.webp",
+   "category": "ground_color",
+   "bytes_before": 1398596,
+   "bytes_after": 378744,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "pine_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 954358,
+   "bytes_after": 377666,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g7_c.webp",
+   "category": "ground_color",
+   "bytes_before": 1392588,
+   "bytes_after": 364596,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g2_c.webp",
+   "category": "ground_color",
+   "bytes_before": 1302480,
+   "bytes_after": 353420,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g4_c.webp",
+   "category": "ground_color",
+   "bytes_before": 1471570,
+   "bytes_after": 319564,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "fir_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 570696,
+   "bytes_after": 318468,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "firs_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 690714,
+   "bytes_after": 297126,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "grass_medium_01_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 376282,
+   "bytes_after": 278908,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g6_c.webp",
+   "category": "ground_color",
+   "bytes_before": 1472614,
+   "bytes_after": 276046,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "boulder_01_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 291514,
+   "bytes_after": 249402,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "jacaranda_tree_trunk_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 278746,
+   "bytes_after": 240194,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "tree_stump_01_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 280584,
+   "bytes_after": 236846,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "dead_tree_trunk_02_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 275346,
+   "bytes_after": 230828,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "tree_stump_02_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 271754,
+   "bytes_after": 229998,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "tree_small_02_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 253500,
+   "bytes_after": 218380,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "fir_tree_01_bark_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 241928,
+   "bytes_after": 204702,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "pines_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 322034,
+   "bytes_after": 191212,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "fir_tree_01_trunk_a_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 226880,
+   "bytes_after": 190016,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "pine_tree_01_bark_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 195606,
+   "bytes_after": 168568,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "small_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 292346,
+   "bytes_after": 147128,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g3_n.webp",
+   "category": "ground_normal",
+   "bytes_before": 662036,
+   "bytes_after": 146990,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "fern_02_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 179228,
+   "bytes_after": 145024,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "nettle_plant_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 152454,
+   "bytes_after": 144108,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "dandelion_01_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 158052,
+   "bytes_after": 143136,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "sky_evening_road_01_puresky.webp",
+   "category": "sky",
+   "bytes_before": 143010,
+   "bytes_after": 143010,
+   "dims_before": [
+    4096,
+    1085
+   ],
+   "dims_after": [
+    4096,
+    1085
+   ],
+   "note": "unchanged copy"
+  },
+  {
+   "file": "dead_tree_trunk_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 164382,
+   "bytes_after": 138886,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "fir_tree_01_trunk_b_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 162198,
+   "bytes_after": 138864,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g7_n.webp",
+   "category": "ground_normal",
+   "bytes_before": 626342,
+   "bytes_after": 136282,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "g0_n.webp",
+   "category": "ground_normal",
+   "bytes_before": 608632,
+   "bytes_after": 136208,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "sky_kloofendal_48d_partly_cloudy_puresky.webp",
+   "category": "sky",
+   "bytes_before": 133902,
+   "bytes_after": 133902,
+   "dims_before": [
+    4096,
+    1085
+   ],
+   "dims_after": [
+    4096,
+    1085
+   ],
+   "note": "unchanged copy"
+  },
+  {
+   "file": "rock_moss_set_02_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 155516,
+   "bytes_after": 132166,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g1_n.webp",
+   "category": "ground_normal",
+   "bytes_before": 601706,
+   "bytes_after": 129202,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "celandine_01_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 133454,
+   "bytes_after": 125436,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g2_n.webp",
+   "category": "ground_normal",
+   "bytes_before": 612684,
+   "bytes_after": 122058,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "weed_plant_02_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 135064,
+   "bytes_after": 114704,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "tree_stump_01_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 363218,
+   "bytes_after": 110354,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "tree_stump_02_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 425188,
+   "bytes_after": 109968,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "rock_moss_set_01_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 126246,
+   "bytes_after": 107338,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "tree_small_02_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 373134,
+   "bytes_after": 97534,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "sky_farm_field_puresky.webp",
+   "category": "sky",
+   "bytes_before": 96402,
+   "bytes_after": 96402,
+   "dims_before": [
+    4096,
+    1085
+   ],
+   "dims_after": [
+    4096,
+    1085
+   ],
+   "note": "unchanged copy"
+  },
+  {
+   "file": "fir_tree_01_bark_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 306210,
+   "bytes_after": 96220,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "boulder_01_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 337928,
+   "bytes_after": 94292,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "jacaranda_tree_branches_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 112674,
+   "bytes_after": 93822,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "grass_medium_02_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 121098,
+   "bytes_after": 89442,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "dead_tree_trunk_02_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 358900,
+   "bytes_after": 84486,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "jacaranda_tree_trunk_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 310934,
+   "bytes_after": 83060,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "dead_tree_trunk_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 282396,
+   "bytes_after": 81040,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "pine_tree_01_bark_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 243724,
+   "bytes_after": 79588,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "shrub_03_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 134370,
+   "bytes_after": 78036,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "g5_n.webp",
+   "category": "ground_normal",
+   "bytes_before": 466802,
+   "bytes_after": 77266,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "fir_tree_01_trunk_a_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 270884,
+   "bytes_after": 76096,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "fir_tree_01_trunk_b_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 243074,
+   "bytes_after": 72870,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "grass_medium_01_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 252308,
+   "bytes_after": 71956,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "tree_small_02_branch_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 84892,
+   "bytes_after": 71330,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "jacaranda_tree_branches_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 171202,
+   "bytes_after": 67678,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "shrub_02_c.webp",
+   "category": "veg_rock_color",
+   "bytes_before": 103654,
+   "bytes_after": 66438,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "file": "pine_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 557726,
+   "bytes_after": 64326,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "fir_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 518874,
+   "bytes_after": 62098,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "pines_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 208166,
+   "bytes_after": 61446,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "g4_n.webp",
+   "category": "ground_normal",
+   "bytes_before": 299432,
+   "bytes_after": 61016,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "rock_moss_set_02_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 210674,
+   "bytes_after": 60072,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "firs_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 449508,
+   "bytes_after": 57436,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "small_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 174726,
+   "bytes_after": 55408,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "jac_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 491524,
+   "bytes_after": 48914,
+   "dims_before": [
+    2048,
+    2048
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "twigs.json",
+   "category": "json",
+   "bytes_before": 48761,
+   "bytes_after": 48761,
+   "note": "unchanged copy (custom format kept as-is)"
+  },
+  {
+   "file": "tree_small_02_branch_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 112790,
+   "bytes_after": 47208,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "rock_moss_set_01_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 165986,
+   "bytes_after": 40056,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "nettle_plant_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 131204,
+   "bytes_after": 38970,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "weed_plant_02_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 123962,
+   "bytes_after": 37890,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "g6_n.webp",
+   "category": "ground_normal",
+   "bytes_before": 336972,
+   "bytes_after": 37228,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "shrub_03_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 91504,
+   "bytes_after": 34550,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "shrub_02_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 83884,
+   "bytes_after": 29666,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "dandelion_01_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 82744,
+   "bytes_after": 29294,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "celandine_01_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 54496,
+   "bytes_after": 21380,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "fern_02_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 60382,
+   "bytes_after": 18232,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "models.json",
+   "category": "json",
+   "bytes_before": 17135,
+   "bytes_after": 17135,
+   "note": "unchanged copy (custom format kept as-is)"
+  },
+  {
+   "file": "grass_medium_02_n.webp",
+   "category": "veg_rock_normal",
+   "bytes_before": 17266,
+   "bytes_after": 7058,
+   "dims_before": [
+    1024,
+    1024
+   ],
+   "dims_after": [
+    512,
+    512
+   ]
+  },
+  {
+   "file": "meta.json",
+   "category": "json",
+   "bytes_before": 3137,
+   "bytes_after": 3137,
+   "note": "unchanged copy (custom format kept as-is)"
+  }
+ ]
+}

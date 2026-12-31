@@ -15,8 +15,9 @@ export type CarModelId =
   | 'bmw-x7-m60i'
   | 'apex-luxury-sedan'
   | 'apex-muscle-demon'
-  | 'apex-hyper-gt';
-export type CarModelVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper';
+  | 'apex-hyper-gt'
+  | 'apex-classic-sedan';
+export type CarModelVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper' | 'w203';
 export type ImpactType =
   | 'full'
   | 'offset40'
@@ -146,6 +147,19 @@ export const CAR_MODELS: CarModelSpec[] = [
     audioProfile: 'v8',
     lengthM: 4.54,
     widthM: 2.04,
+  },
+  {
+    id: 'apex-classic-sedan',
+    variant: 'w203',
+    name: 'Apex Classic Sedan',
+    shortLabel: 'Classic Sedan',
+    subtitle: 'Supercharged Classic Sedan · Full Interior · Full Soft-Body Chassis',
+    modelUrl: '/models/apex_classic_sedan/scene.gltf',
+    engineLabel: 'I4 SC',
+    frontSignal: null,
+    audioProfile: 'i6',
+    lengthM: 4.53,
+    widthM: 1.73,
   },
 ];
 

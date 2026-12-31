@@ -563,12 +563,38 @@ const hyperEngine: EngineSettings = {
   inertia: 0.42,
 };
 
+// Classic Sedan 1.8L supercharged I4 (184 PS / 250 N·m, 6,000 rpm)
+const classicEngine: EngineSettings = {
+  maxTorque: 250,
+  torqueCurve: new Curve([
+    key(0, 0.42, 1.3),
+    key(0.25, 0.86, 0.9),
+    key(0.5, 1.0, 0.1),
+    key(0.75, 0.94, -0.25),
+    key(0.93, 0.78, -0.9),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 750,
+  maxRpm: 6000,
+  engineBrakeTorque: 48,
+  inertia: 0.15,
+};
+
 const luxGearbox: GearboxSettings = {
   gearRatios: [5.35, 3.24, 2.25, 1.64, 1.21, 1.0, 0.865, 0.72, 0.6],
   reverseRatio: 4.8,
   finalDriveRatio: 2.47,
   shiftUpRpm: 6000,
   shiftDownRpm: 2100,
+};
+
+// Classic Sedan 5-speed automatic
+const classicGearbox: GearboxSettings = {
+  gearRatios: [3.95, 2.42, 1.49, 1.0, 0.83],
+  reverseRatio: 3.15,
+  finalDriveRatio: 3.27,
+  shiftUpRpm: 5800,
+  shiftDownRpm: 2000,
 };
 
 const muscleGearbox: GearboxSettings = {
@@ -712,12 +738,57 @@ export const HYPER_GT_VF_SETTINGS: VehicleSettings = {
   },
 };
 
+export const CLASSIC_SEDAN_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 1490,
+  yawInertia: 2300,
+  centerOfMass: { x: 0, y: 0.52, z: 0.12 },
+  turningCircle: 10.8,
+  maxBrakeTorque: 3800,
+  speedLimit: 234,
+  dragArea: 0.57,
+  maxBumpTravelM: 0.15,
+  groundClearanceM: 0.13,
+  engine: classicEngine,
+  gearbox: classicGearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    // Measured on the prepared model after loader normalisation
+    // (nose +2.397 m, length 4.53 m): front axle z=1.527, rear
+    // z=-1.107, track 1.53, tire radius 0.313.
+    position: 1.527,
+    trackWidth: 1.53,
+    wheelRadius: 0.313,
+    wheelMass: 18,
+    springRate: 24000,
+    damperRate: 2300,
+    antiRollRate: 8000,
+    driveShare: 0,
+    limitedSlip: 0,
+    tire: touringTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -1.107,
+    trackWidth: 1.51,
+    wheelRadius: 0.313,
+    wheelMass: 18,
+    springRate: 22000,
+    damperRate: 2100,
+    antiRollRate: 6000,
+    driveShare: 1.0,
+    limitedSlip: 0.15,
+    tire: touringTire,
+  },
+};
+
 export function getVehicleVFSettings(modelId: CarModelId): VehicleSettings {
   if (modelId === 'bmw-x7-m60i') return V8_SUV_VF_SETTINGS;
   if (modelId === 'bmw-m4-f82') return CS_COUPE_VF_SETTINGS;
   if (modelId === 'apex-luxury-sedan') return LUXURY_SEDAN_VF_SETTINGS;
   if (modelId === 'apex-muscle-demon') return MUSCLE_DEMON_VF_SETTINGS;
   if (modelId === 'apex-hyper-gt') return HYPER_GT_VF_SETTINGS;
+  if (modelId === 'apex-classic-sedan') return CLASSIC_SEDAN_VF_SETTINGS;
   return BMW_M4_VF_SETTINGS;
 }
 

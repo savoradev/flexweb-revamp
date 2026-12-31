@@ -38,8 +38,10 @@ import {
 import { buildLagoMap } from './buildLago';
 import { LAGO_SPEC, sampleLagoGroundHeight } from './lagoLayout';
 import { buildHighwayMap } from './buildHighway';
-import { buildDownhillMap, DOWNHILL_SPEC, groundHeightAt as downhillGroundHeightAt } from './buildDownhill';
+import { buildDownhillMap, DOWNHILL_SPEC, downhillSurfaceGripAt, groundHeightAt as downhillGroundHeightAt } from './buildDownhill';
 import { HIGHWAY_SPEC } from './highwayLayout';
+import { buildForestMap } from './buildForest';
+import { forestGroundHeightAt, forestSpawnFor, forestSurfaceGripAt, type ForestVariant } from './forestLayout';
 import { ExternalObstacle, SmartTrafficManager } from './trafficAI';
 import { TrafficCarRenderer } from './trafficRenderer';
 import { GpuRainSystem } from './rainSystem';
@@ -250,7 +252,7 @@ declare global {
         pose: 'signal' | 'turnin' | 'mid' | 'counter' | 'settled' | 'front' | 'side',
         aheadM?: number
       ) => boolean;
-      getMapMode: () => 'grid' | 'lago' | 'highway' | 'downhill';
+      getMapMode: () => 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist';
       getPlayerPos: () => { x: number; z: number };
       setTrafficEnabled: (enabled: boolean) => void;
       getVehicleStateSnapshot: () => {
@@ -262,6 +264,8 @@ declare global {
         doorAngleRad: number;
         hoodOpen: boolean;
         hoodAngleRad: number;
+        trunkOpen: boolean;
+        trunkAngleRad: number;
         detachedMeshCount: number;
         detachedAnchorCount: number;
         detachedWheelCount: number;
@@ -432,6 +436,15 @@ export class BMWSceneController {
   private impactType: ImpactType = 'full';
   private currentDoorAngle = 0;
   private currentHoodAngle = 0;
+  // Trunk pose invariant (2026-12-29, spare "invisible" on Mac):
+  // state.trunkOpen, currentTrunkAngle and the lid meshes must agree.
+  // The trunk was omitted from every transient-pose reset the hood/
+  // doors get, while deformer.reset() restores the lid meshes closed
+  // — after a car switch / repair / crash run the stale angle already
+  // equalled the open target, so the damping loop never called
+  // applyTrunkPose and the first T opening was a no-op (lid stayed
+  // shut over the spare; a crash popping the lid made it appear).
+  // Every reset below therefore resets the trunk beside the hood.
   private currentTrunkAngle = 0;
   private hoodPoseFrozen = false;
   private currentSteerRad = 0;
@@ -558,7 +571,7 @@ export class BMWSceneController {
   private onContextLostHandler: (e: Event) => void;
   private onContextRestoredHandler: () => void;
 
-  private readonly mapMode: 'grid' | 'lago' | 'highway' | 'downhill';
+  private readonly mapMode: 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist';
   private readonly rainSystem: GpuRainSystem;
   private readonly snowSystem: GpuSnowSystem;
   private readonly snowSpray: SnowSpraySystem;
@@ -676,7 +689,7 @@ export class BMWSceneController {
     onModelLoading?: (loading: boolean) => void,
     onVehiclesChange?: (vehicles: SpawnedVehicleInfo[]) => void,
     onSuspensionChange?: (tuning: SuspensionTuning) => void,
-    mapMode: 'grid' | 'lago' | 'highway' | 'downhill' = 'grid'
+    mapMode: 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist' = 'grid'
   ) {
     this.mapMode = mapMode;
     this.container = container;
@@ -754,7 +767,7 @@ export class BMWSceneController {
     this.cloudRenderTarget = bakeSeamlessCloudTexture(this.renderer, this.maxAniso);
 
     // High-contrast outdoor sky + sunlit clouds + dark-tarmac horizon PMREM reflections (cached per theme -> 0ms Day/Night switch!)
-    const envVariant = this.mapMode === 'lago' ? 'lago' : 'grid';
+    const envVariant = this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 'lago' : 'grid';
     this.envRenderTarget = createAutomotiveStudioEnvironment(
       this.renderer,
       initialState.studio,
@@ -787,7 +800,9 @@ export class BMWSceneController {
       this.computeResponsiveFov(startPreset.fov, aspect),
       aspect,
       0.1,
-      650
+      // Giant Downhill (420 m face, 950 m descent): far plane must
+      // reach the valley/mountains; other maps keep 650 (depth precision).
+      this.mapMode === 'downhill' ? 2600 : this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 2400 : 650
     );
     this.camera.position.set(...startPreset.position);
 
@@ -867,6 +882,15 @@ export class BMWSceneController {
               this.maxAniso,
               this.cloudRenderTarget.texture
             )
+          : this.mapMode === 'forest' || this.mapMode === 'forest-mist'
+          ? buildForestMap(
+              this.scene,
+              this.textures,
+              this.isSoftwareGl,
+              this.maxAniso,
+              this.cloudRenderTarget.texture,
+              this.mapMode === 'forest-mist' ? 'mist' : 'golden'
+            )
           : this.mapMode === 'highway'
             ? buildHighwayMap(
               this.scene,
@@ -910,6 +934,19 @@ export class BMWSceneController {
       this.state.camera = 'chase';
       this.camera.position.set(DOWNHILL_SPEC.spawn.x, DOWNHILL_SPEC.spawn.y + 2.25, DOWNHILL_SPEC.spawn.z - 6.6);
       this.controls.target.set(DOWNHILL_SPEC.spawn.x, DOWNHILL_SPEC.spawn.y + 0.95, DOWNHILL_SPEC.spawn.z + 5.0);
+      this.controls.update();
+    } else if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
+      const variant: ForestVariant = this.mapMode === 'forest-mist' ? 'mist' : 'golden';
+      this.physics.setForestMapMode(true, variant);
+      this.physics.startFreeDrive();
+      this.state.camera = 'chase';
+      const fSpawn = forestSpawnFor(variant);
+      const fwdX = Math.sin(fSpawn.yaw);
+      const fwdZ = Math.cos(fSpawn.yaw);
+      this.chaseDirX = fwdX;
+      this.chaseDirZ = fwdZ;
+      this.camera.position.set(fSpawn.x - fwdX * 6.5, fSpawn.y + 2.25, fSpawn.z - fwdZ * 6.5);
+      this.controls.target.set(fSpawn.x + fwdX * 4.5, fSpawn.y + 0.95, fSpawn.z + fwdZ * 4.5);
       this.controls.update();
     } else if (this.mapMode === 'highway') {
       this.physics.setHighwayMapMode(true);
@@ -1002,9 +1039,9 @@ export class BMWSceneController {
     // coronas nearly vanish (day boost 0.45 read as headlights-on at
     // dusk on Mac). Snow day keeps its visibility boost below.
     this.atmoHeadlightBoost =
-      initialState.studio === 'midnight' ? 1.25 : initialState.studio === 'dark' ? 0.95 : this.mapMode === 'lago' ? 0.06 : 0.45;
+      initialState.studio === 'midnight' ? 1.25 : initialState.studio === 'dark' ? 0.95 : this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.06 : 0.45;
     this.atmoTailLightBoost =
-      initialState.studio === 'midnight' ? 1.4 : initialState.studio === 'dark' ? 1.05 : this.mapMode === 'lago' ? 0.12 : 0.35;
+      initialState.studio === 'midnight' ? 1.4 : initialState.studio === 'dark' ? 1.05 : this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.12 : 0.35;
     const regAtmo = (get: () => number, set: (v: number) => void) =>
       this.atmosphere.registerNumber(get, set);
     regAtmo(() => this.atmoSaturation, (v) => {
@@ -1488,6 +1525,8 @@ export class BMWSceneController {
           doorAngleRad: this.currentDoorAngle,
           hoodOpen: this.state.hoodOpen,
           hoodAngleRad: this.currentHoodAngle,
+          trunkOpen: this.state.trunkOpen,
+          trunkAngleRad: this.currentTrunkAngle,
           detachedMeshCount: this.activeEntry?.deformer.getDetachedCount() ?? 0,
           detachedAnchorCount: this.activeEntry?.rigidAnchors.getDetachedCount() ?? 0,
           detachedWheelCount,
@@ -1600,6 +1639,8 @@ export class BMWSceneController {
         phys.setLagoMapMode(true);
       } else if (this.mapMode === 'downhill') {
         phys.setDownhillMapMode(true);
+      } else if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
+        phys.setForestMapMode(true, this.mapMode === 'forest-mist' ? 'mist' : 'golden');
       } else if (this.mapMode === 'highway') {
         phys.setHighwayMapMode(true);
       } else {
@@ -1709,9 +1750,11 @@ export class BMWSceneController {
     // Close doors cleanly before stepping out so door state never carries over between vehicles
     this.state.doorsOpen = false;
     this.state.hoodOpen = false;
+    this.state.trunkOpen = false;
     this.hoodPoseFrozen = false;
     this.currentDoorAngle = 0;
     this.currentHoodAngle = 0;
+    this.currentTrunkAngle = 0;
     this.state.steerDeg = 0;
     this.currentSteerRad = 0;
     this.state.wheelSpin = false;
@@ -1724,6 +1767,7 @@ export class BMWSceneController {
     this.applySpoilerPose();
     this.applyDoorPose(0);
     this.applyHoodPose(0);
+    this.applyTrunkPose(0);
     this.applySteerPose(0);
 
     // Persist active vehicle fields & release its pedals cleanly when stepping out
@@ -1771,6 +1815,7 @@ export class BMWSceneController {
     this.materials.applyLightMode(this.state.lightMode);
     this.applyDoorPose(0);
     this.applyHoodPose(0);
+    this.applyTrunkPose(0);
     this.applySteerPose(0);
     this.updateVehicleLighting();
 
@@ -2185,9 +2230,11 @@ export class BMWSceneController {
     // Reset transient pose controls before swapping so doors/steering NEVER carry over
     this.state.doorsOpen = false;
     this.state.hoodOpen = false;
+    this.state.trunkOpen = false;
     this.hoodPoseFrozen = false;
     this.currentDoorAngle = 0;
     this.currentHoodAngle = 0;
+    this.currentTrunkAngle = 0;
     this.state.steerDeg = 0;
     this.currentSteerRad = 0;
     this.state.wheelSpin = false;
@@ -2195,6 +2242,7 @@ export class BMWSceneController {
     if (this.activeEntry && this.activeEntry !== entry) {
       this.applyDoorPose(0);
       this.applyHoodPose(0);
+      this.applyTrunkPose(0);
       this.applySteerPose(0);
       this.activeEntry.deformer.reset();
       this.activeEntry.rigidAnchors.reset();
@@ -2232,10 +2280,10 @@ export class BMWSceneController {
       } else {
         this.physics.spawnAt(keepX, keepZ, keepYaw);
       }
-      if (wasDriving || this.mapMode === 'lago' || this.mapMode === 'highway') {
+      if (wasDriving || this.mapMode === 'lago' || this.mapMode === 'highway' || this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
         this.physics.phase = 'driving';
       }
-    } else if (this.mapMode === 'lago' || this.mapMode === 'highway') {
+    } else if (this.mapMode === 'lago' || this.mapMode === 'highway' || this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
       this.physics.startFreeDrive();
     } else {
       this.physics.reset();
@@ -2262,6 +2310,7 @@ export class BMWSceneController {
     this.resetWheelPosesFor(entry);
     this.applyDoorPose(0);
     this.applyHoodPose(0);
+    this.applyTrunkPose(0);
     this.applySteerPose(0);
 
     // Re-apply active paint/caliper/lights cleanly (single source of truth, zero damage residue)
@@ -2276,6 +2325,7 @@ export class BMWSceneController {
     this.syncSingleCarVisuals(entry, this.physics, this.materials, false, 0.001, true, true);
     this.applyDoorPose(0);
     this.applyHoodPose(0);
+    this.applyTrunkPose(0);
     this.applySteerPose(0);
 
     const p = this.physics.livePose;
@@ -2390,13 +2440,16 @@ export class BMWSceneController {
     // Auto-close doors and straighten front wheels for an authentic test run
     this.state.doorsOpen = false;
     this.state.hoodOpen = false;
+    this.state.trunkOpen = false;
     this.hoodPoseFrozen = false;
     this.state.steerDeg = 0;
     this.state.wheelSpin = false;
     this.currentDoorAngle = 0;
     this.currentHoodAngle = 0;
+    this.currentTrunkAngle = 0;
     this.applyDoorPose(0);
     this.applyHoodPose(0);
+    this.applyTrunkPose(0);
     this.currentSteerRad = 0;
     this.applySteerPose(0);
 
@@ -2512,8 +2565,11 @@ export class BMWSceneController {
     this.resetWheelPosesFor(this.activeEntry);
 
     this.currentDoorAngle = 0;
+    this.currentTrunkAngle = 0;
+    this.state.trunkOpen = false;
     this.applyDoorPose(0);
     this.applyHoodPose(0);
+    this.applyTrunkPose(0);
     this.currentSteerRad = 0;
     this.applySteerPose(0);
 
@@ -2553,8 +2609,11 @@ export class BMWSceneController {
     if (wasIdle && hasInput) {
       this.hideOpponentCar();
       this.currentDoorAngle = 0;
+      this.currentTrunkAngle = 0;
+      this.state.trunkOpen = false;
       this.applyDoorPose(0);
       this.applyHoodPose(0);
+      this.applyTrunkPose(0);
       this.userOrbitedDuringCrash = false;
     this.hasPrevFollow = false;
     }
@@ -2595,14 +2654,16 @@ export class BMWSceneController {
     // Force factory-new transient controls (doors closed, wheels straight, no residual spin)
     this.state.doorsOpen = false;
     this.state.hoodOpen = false;
+    this.state.trunkOpen = false;
     this.hoodPoseFrozen = false;
     this.currentDoorAngle = 0;
     this.currentHoodAngle = 0;
+    this.currentTrunkAngle = 0;
     this.state.steerDeg = 0;
     this.currentSteerRad = 0;
     this.state.wheelSpin = false;
 
-    if (this.mapMode === 'lago' || this.mapMode === 'highway') {
+    if (this.mapMode === 'lago' || this.mapMode === 'highway' || this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
       this.physics.startFreeDrive();
     } else {
       this.physics.reset();
@@ -2632,6 +2693,7 @@ export class BMWSceneController {
       this.resetWheelPosesFor(this.activeEntry);
       this.applyDoorPose(0);
       this.applyHoodPose(0);
+      this.applyTrunkPose(0);
       this.applySteerPose(0);
     }
 
@@ -2639,7 +2701,7 @@ export class BMWSceneController {
     this.autoHazardsDismissed = false;
     this.autoSlowMoTriggered = false;
     this.autoSlowMoElapsed = 0;
-    const resetYaw = this.mapMode === 'lago' ? LAGO_SPEC.spawnYaw : 0;
+    const resetYaw = this.mapMode === 'lago' ? LAGO_SPEC.spawnYaw : this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? forestSpawnFor(this.mapMode === 'forest-mist' ? 'mist' : 'golden').yaw : 0;
     this.chaseDirX = Math.sin(resetYaw);
     this.chaseDirZ = Math.cos(resetYaw);
     this.updateVehicleLighting();
@@ -2653,7 +2715,9 @@ export class BMWSceneController {
           ? HIGHWAY_SPEC.spawnX
           : this.mapMode === 'downhill'
             ? DOWNHILL_SPEC.spawn.x
-            : 0;
+            : this.mapMode === 'forest' || this.mapMode === 'forest-mist'
+              ? forestSpawnFor(this.mapMode === 'forest-mist' ? 'mist' : 'golden').x
+              : 0;
     const sz =
       this.mapMode === 'lago'
         ? LAGO_SPEC.spawnZ
@@ -2661,7 +2725,9 @@ export class BMWSceneController {
           ? HIGHWAY_SPEC.spawnZ
           : this.mapMode === 'downhill'
             ? DOWNHILL_SPEC.spawn.z
-            : 0;
+            : this.mapMode === 'forest' || this.mapMode === 'forest-mist'
+              ? forestSpawnFor(this.mapMode === 'forest-mist' ? 'mist' : 'golden').z
+              : 0;
     this.studio.updateCarShadow(sx, sz, 1, 0, resetYaw);
 
     if (this.activeEntry) {
@@ -2677,6 +2743,7 @@ export class BMWSceneController {
       );
       this.applyDoorPose(0);
       this.applyHoodPose(0);
+      this.applyTrunkPose(0);
       this.applySteerPose(0);
     }
 
@@ -3270,6 +3337,7 @@ export class BMWSceneController {
 
   private throwableGroundY(x: number, z: number): number {
     if (this.mapMode === 'lago') return sampleLagoGroundHeight(x, z);
+    if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') return forestGroundHeightAt(x, z);
     if (this.mapMode === 'downhill') return downhillGroundHeightAt(x, z);
     if (this.mapMode === 'grid') return sampleWorldGroundHeight(x, z);
     return 0;
@@ -3689,7 +3757,7 @@ export class BMWSceneController {
         z: ray.origin.z + ray.dir.z * t,
       };
       const groundY =
-        this.mapMode === 'lago' ? sampleLagoGroundHeight(raw.x, raw.z) + 0.06 : 0.06;
+        this.mapMode === 'lago' ? sampleLagoGroundHeight(raw.x, raw.z) + 0.06 : this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? forestGroundHeightAt(raw.x, raw.z) + 0.06 : 0.06;
       this.grabberTarget = clampGrabTarget(raw, this.grabberStart, groundY);
       this.updateGrabberVisuals();
       this.requestRender();
@@ -3910,7 +3978,7 @@ export class BMWSceneController {
       // setWeather re-begins from the same displayed state toward the
       // same target (same tick: no jump, no double fade).
       this.beginAtmosphereTransition(() => {
-        const envVariant = this.mapMode === 'lago' ? 'lago' : 'grid';
+        const envVariant = this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 'lago' : 'grid';
         let cachedEnv = this.envRenderTargetCache.get(`${envVariant}:${next.studio}`);
         if (!cachedEnv) {
           cachedEnv = createAutomotiveStudioEnvironment(
@@ -3994,6 +4062,13 @@ export class BMWSceneController {
       if (this.isSoftwareGl && this.physics.phase === 'idle') {
         this.currentHoodAngle = next.hoodOpen ? HOOD_OPEN_ANGLE_RAD : 0;
         this.applyHoodPose(this.currentHoodAngle);
+      }
+    }
+
+    if (prev.trunkOpen !== next.trunkOpen) {
+      if (this.isSoftwareGl && this.physics.phase === 'idle') {
+        this.currentTrunkAngle = next.trunkOpen ? TRUNK_OPEN_ANGLE_RAD : 0;
+        this.applyTrunkPose(this.currentTrunkAngle);
       }
     }
 
@@ -4121,6 +4196,7 @@ export class BMWSceneController {
       !phys.enableWorldObstacles &&
       !phys.lagoMapMode &&
       !phys.highwayMapMode &&
+      !phys.forestMapMode &&
       (phys.impactType === 'pole' || phys.impactType === 'side-pole');
     const poleX = phys.laneOffsetX;
     const poleZ = GRID_MAP_SPEC.wallFrontZ + 0.20;
@@ -4193,7 +4269,9 @@ export class BMWSceneController {
       const tiltMag = Math.min(1, Math.abs(Math.sin(w.pivot.rotation.z)));
       const terrainY = phys.lagoMapMode
         ? sampleLagoGroundHeight(w.pivot.position.x, w.pivot.position.z)
-        : 0;
+        : phys.forestMapMode
+          ? forestGroundHeightAt(w.pivot.position.x, w.pivot.position.z)
+          : 0;
       const groundY = terrainY + THREE.MathUtils.lerp(w.radius, 0.155, tiltMag);
 
       if (w.pivot.position.y < groundY) {
@@ -4508,6 +4586,8 @@ export class BMWSceneController {
       this.physics.phase === 'driving' ||
       this.mapMode === 'highway' ||
       this.mapMode === 'lago' ||
+      this.mapMode === 'forest' ||
+      this.mapMode === 'forest-mist' ||
       this.physics.isFreeDriveActive;
     if (stayInChaseCamera) {
       const p = this.physics.livePose;
@@ -5060,7 +5140,8 @@ export class BMWSceneController {
     // untouched, soft optics in materials.ts do the emissive side).
     const haloScale =
       this.activeModelId === 'apex-luxury-sedan' ||
-      this.activeModelId === 'apex-muscle-demon'
+      this.activeModelId === 'apex-muscle-demon' ||
+      this.activeModelId === 'apex-classic-sedan'
         ? 0.55
         : 1;
     setHaloSprite(this.headlightSpriteL, hlHalo * healthL * haloScale, 0.42 * bokehScale * haloScale);
@@ -5504,9 +5585,9 @@ export class BMWSceneController {
     // Snow day: headlights/tail lights on for visibility in the white.
     // Lago clear day: near-zero boost (see constructor note).
     this.atmoHeadlightBoost =
-      studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : isSnow ? 0.75 : this.mapMode === 'lago' ? 0.06 : 0.45;
+      studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : isSnow ? 0.75 : this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.06 : 0.45;
     this.atmoTailLightBoost =
-      studio === 'midnight' ? 1.4 : studio === 'dark' ? 1.05 : isSnow ? 0.5 : this.mapMode === 'lago' ? 0.12 : 0.35;
+      studio === 'midnight' ? 1.4 : studio === 'dark' ? 1.05 : isSnow ? 0.5 : this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.12 : 0.35;
     this.rainSystem.applyTheme(studio);
     this.snowSystem.applyTheme(studio);
   }
@@ -5693,16 +5774,24 @@ export class BMWSceneController {
 
     // Push to shaders/grip whenever the integrated amount has moved
     // enough since the last push (~every 0.1 s of build), at any fps.
+    // Giant Downhill ice chute: per-position grip factor (x0.32 on the
+    // polished ice section, 1 elsewhere) multiplied into snow grip.
+    const iceFactor =
+      this.mapMode === 'downhill'
+        ? downhillSurfaceGripAt(this.physics.livePose.x, this.physics.livePose.z)
+        : this.mapMode === 'forest' || this.mapMode === 'forest-mist'
+          ? forestSurfaceGripAt(this.physics.livePose.x, this.physics.livePose.z)
+          : 1;
+    const targetGrip = snowGripForAmount(this.snowGroundAmount) * iceFactor;
     if (Math.abs(this.snowGroundAmount - this.appliedSnowGround) > 0.002) {
       this.appliedSnowGround = this.snowGroundAmount;
       this.studio.setSnowAmount?.(this.snowGroundAmount);
-      const grip = snowGripForAmount(this.snowGroundAmount);
-      if (Math.abs(grip - this.appliedSnowGrip) > 0.002) {
-        this.appliedSnowGrip = grip;
-        const rolling = snowRollingForAmount(this.snowGroundAmount);
-        for (const fv of this.fleet) fv.physics.setSurfaceGrip(grip, rolling);
-        this.opponentPhysics.setSurfaceGrip(grip, rolling);
-      }
+    }
+    if (Math.abs(targetGrip - this.appliedSnowGrip) > 0.002) {
+      this.appliedSnowGrip = targetGrip;
+      const rolling = snowRollingForAmount(this.snowGroundAmount);
+      for (const fv of this.fleet) fv.physics.setSurfaceGrip(targetGrip, rolling);
+      this.opponentPhysics.setSurfaceGrip(targetGrip, rolling);
     }
     if (
       Math.abs(this.snowCarAmount - this.appliedSnowCar) > 0.002 ||

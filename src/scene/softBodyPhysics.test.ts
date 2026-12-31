@@ -723,7 +723,7 @@ test('BeamNG Free-Drive: S58 acceleration, ZF 8-speed upshifts, steering yaw, br
   assert.ok(tImpact.frontalCrushCm >= 30, `Free-drive wall collision must crush front structure (>=30cm), got ${tImpact.frontalCrushCm.toFixed(1)}cm`);
 });
 
-test('Garage contains only real 3D HD models with generic debadged names (6 cars)', () => {
+test('Garage contains only real 3D HD models with generic debadged names (7 cars)', () => {
   const ids = CAR_MODELS.map((m) => m.id);
   assert.deepEqual(ids, [
     'bmw-m4-gltf',
@@ -732,6 +732,7 @@ test('Garage contains only real 3D HD models with generic debadged names (6 cars
     'apex-luxury-sedan',
     'apex-muscle-demon',
     'apex-hyper-gt',
+    'apex-classic-sedan',
   ]);
   for (const m of CAR_MODELS) {
     assert.ok(m.modelUrl.length > 0, `Model ${m.id} must have a valid 3D modelUrl`);

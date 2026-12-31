@@ -13,7 +13,7 @@ export interface LiveDashboardCluster {
   dispose: () => void;
 }
 
-export type DashboardVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper';
+export type DashboardVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper' | 'w203';
 
 /**
  * Oval-dial correction (Hugo, 2026-12-26): the canvas is bbox-mapped
@@ -53,6 +53,9 @@ export const DIAL_CORRECTION: Record<DashboardVariant, number> = {
   // Muscle Demon / Hyper GT: rebuilt cluster planes 0.26x0.10 m.
   muscle: dialOvalCorrection(0.26, 0.1, 0, 640, 320),
   hyper: dialOvalCorrection(0.26, 0.1, 0, 640, 320),
+  // Classic Sedan: original dial faces + needle stay (no added
+  // cluster); entry only sizes the added centre screen artwork.
+  w203: dialOvalCorrection(0.24, 0.12, 0, 640, 320),
 };
 
 /**
@@ -68,6 +71,7 @@ export const CENTER_SCREEN_CORRECTION: Record<DashboardVariant, number> = {
   lux: DIAL_CORRECTION.lux,
   muscle: DIAL_CORRECTION.muscle,
   hyper: DIAL_CORRECTION.hyper,
+  w203: DIAL_CORRECTION.w203,
 };
 
 export interface AirbagTextileTextures {
@@ -97,6 +101,9 @@ export interface AirbagTextileTextures {
  *    drawn on the model screen.
  *  - Muscle Demon / Hyper GT: no instruments (blank dash / carbon
  *    cluster surround only) -> added needle plane + centre screen.
+ *  - Classic Sedan: original dial strip + speedo needle node in the
+ *    model -> NO added cluster; the original needle is rotated live
+ *    and only the single centre screen is added (see loadGltfCar).
  * Canvas textures are dirty-throttled to <= 12 Hz (zero FPS impact).
  */
 
