@@ -796,17 +796,20 @@ function buildFloorGrain(anisotropy: number): THREE.CanvasTexture {
     ctx.fill();
   }
 
-  // Fine mineral concrete / tarmac aggregate pebbles & micro-pores
-  for (let i = 0; i < 28000; i++) {
-    const x = next() * size;
-    const y = next() * size;
-    const v = Math.floor(72 + next() * 116);
-    const r = 1.0 + next() * 1.9;
-    ctx.fillStyle = `rgb(${v},${v},${v})`;
-    ctx.fillRect(x, y, r, r);
+  // Bake the aggregate and joint recesses once. One texel spans about 2 cm.
+  const grain = ctx.getImageData(0, 0, size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const offset = (y * size + x) * 4;
+      const edge = Math.min(x % 256, 255 - x % 256, y % 256, 255 - y % 256);
+      const groove = edge === 0 ? 68 : edge === 1 ? 12 : 0;
+      const pore = next() < 0.04 ? 32 : 0;
+      const height = grain.data[offset] + (next() - next()) * 29 - groove - pore;
+      grain.data[offset] = grain.data[offset + 1] = grain.data[offset + 2] = height;
+    }
   }
-
-  return configureTexture(canvas, anisotropy, false, [42, 42]);
+  ctx.putImageData(grain, 0, 0);
+  return configureTexture(canvas, anisotropy, false, [60, 60]);
 }
 
 /**
@@ -899,21 +902,25 @@ function buildGridTile(
     ctx.fill();
   }
 
-  // Dense multi-scale mineral aggregate grain so concrete reads crisp and physical up close
-  for (let i = 0; i < 24000; i++) {
-    const x = next() * size;
-    const y = next() * size;
-    const alpha = isLight ? 0.035 + next() * 0.055 : 0.04 + next() * 0.06;
-    ctx.fillStyle = isLight
-      ? next() > 0.52
-        ? `rgba(255,250,242,${alpha})`
-        : `rgba(52,50,46,${alpha})`
-      : next() > 0.52
-        ? `rgba(170,185,208,${alpha})`
-        : `rgba(0,0,0,${alpha * 1.4})`;
-    const s = 1.2 + next() * 1.6;
-    ctx.fillRect(x, y, s, s);
+  // Grain at two scales breaks up broad smooth pours and darkens the worn joint edges.
+  const surface = ctx.getImageData(0, 0, size, size);
+  const aggregate = new Float32Array(size * size / 4);
+  for (let i = 0; i < aggregate.length; i++) {
+    aggregate[i] = (next() - next()) * 13;
   }
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const offset = (y * size + x) * 4;
+      const stone = aggregate[(y >> 1) * (size / 2) + (x >> 1)];
+      const edge = Math.min(x % 512, 511 - x % 512, y % 512, 511 - y % 512);
+      const wear = Math.max(0, 1 - edge / 16) * (9 + next() * 15);
+      const tone = (stone + (next() - next()) * 17 - wear) * (isLight ? 1 : 0.36);
+      surface.data[offset] += tone;
+      surface.data[offset + 1] += tone;
+      surface.data[offset + 2] += tone;
+    }
+  }
+  ctx.putImageData(surface, 0, 0);
 
   // Subtle concrete hairline micro-seams inside 5m slabs for UE5 architectural realism
   ctx.strokeStyle = isLight ? 'rgba(65, 63, 58, 0.14)' : 'rgba(6, 8, 12, 0.35)';

@@ -309,16 +309,20 @@ export function createAutomotiveStudioEnvironment(
           float cSun = texture2D(uCloudMap, cloudUv + sunDir.xz * 0.018).r;
 
           float shape = cSample.r * 0.78 + cDetail * 0.22;
-          float density = smoothstep(0.46, 0.62, shape);
+          float density = smoothstep(0.434, 0.615, shape);
 
           // High-contrast sunlit cumulus crests vs cool slate bases for mirror-sharp car body reflections
           float lit = clamp(0.38 + (cSample.r - cSun) * 3.8 + smoothstep(0.50, 0.76, shape) * 0.28 + pow(sunDot, 4.5) * 0.52, 0.0, 1.0);
+          float rim = 4.0 * density * (1.0 - density);
           vec3 cloudCol = mix(uCloudShade, uCloudLit * uCloudBoost, lit);
+          cloudCol += uCloudLit * uCloudBoost * pow(sunDot, 7.0) * rim * 0.45;
 
           // High-altitude bright wispy cirrus streaks
           float cirrus = smoothstep(0.56, 0.78, cSample.b) * 0.44;
 
-          float horizonMask = smoothstep(0.012, 0.15, y);
+          // Haze softens the contrast of low clouds opposite the sun.
+          float horizonMask = smoothstep(0.012, 0.19 - sunDot * 0.05, y);
+          col = mix(col * (0.68 + 0.24 * sunDot), col, horizonMask);
           col = mix(col, cloudCol, clamp(density * horizonMask, 0.0, 0.98));
           col = mix(col, uCloudLit * (uCloudBoost * 0.92), cirrus * horizonMask * (1.0 - density * 0.65));
 
@@ -1966,12 +1970,14 @@ export function buildAutomotiveStudio(
             // Sculpted cauliflower cumulus silhouette with crisp sunlit edges
             float shape = cMain.r * 0.78 + cDetail * 0.22;
             float thrLow = 0.84 - uCloudCoverage * 0.70;
-            float density = smoothstep(thrLow, thrLow + 0.145, shape);
+            float density = smoothstep(thrLow, thrLow + 0.181, shape);
 
             // Real directional 3D sunlight self-shadowing (bright golden-white crests, cool slate bases & warm silver lining)
             float crest = smoothstep(thrLow + 0.035, thrLow + 0.23, shape);
             float selfLit = clamp(0.34 + (cMain.r - cSun) * 3.8 + crest * 0.30 + smoothstep(0.05, 0.45, y) * 0.14, 0.0, 1.0);
-            float silverLining = pow(sDot, 7.0) * (1.0 - density * 0.52) * 0.58 * uSunStrength;
+            // Forward scattering peaks at the translucent cloud rim.
+            float rim = 4.0 * density * (1.0 - density);
+            float silverLining = pow(sDot, 7.0) * (0.16 + rim * 0.86) * uSunStrength;
             vec3 cloudCol = mix(uCloudShade, uCloudLit, selfLit) + uSunColor * silverLining;
 
             // High-altitude wispy cirrus veil
@@ -1991,6 +1997,7 @@ export function buildAutomotiveStudio(
         }
 
         gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
       }
     `,
   });
