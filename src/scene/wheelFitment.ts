@@ -133,6 +133,38 @@ const WHEEL_FITMENT_BY_MODEL: Record<CarModelId, ModelWheelFitmentSpec> = {
     bumpCamberPerM: 0.7,
     postCrashMaxUpM: 0.05,
   },
+  'apex-classic-hatch': {
+    // Classic Hatch: 195/50R15 on BBS mesh, generous arch gap
+    // (lip radius 0.365 vs tire 0.290 normalised), sidewall ~15 mm
+    // inside the GTI arch extension lip: minimal static tuck so the
+    // wheel stays flush, not recessed.
+    maxVisualSteerDeg: 18,
+    frontStaticTuckM: 0.004,
+    rearStaticTuckM: 0.004,
+    frontHalfWidthM: 0.098,
+    kingpinTuckRatio: 0.9,
+    kingpinLongShiftM: 0.04,
+    steerCamberGainRad: 0.07,
+    maxBumpTravelM: 0.13,
+    bumpCamberPerM: 0.7,
+    postCrashMaxUpM: 0.05,
+  },
+  'apex-offroad-pickup': {
+    // 37x12.5R17 all-terrain (radius 0.465 m normalised, half-width
+    // ~0.176 m measured): huge arch gap like the real truck, long
+    // off-road bump travel, modest visual lock so the tall tire
+    // shoulder clears the flare at full steer + compression.
+    maxVisualSteerDeg: 15,
+    frontStaticTuckM: 0.01,
+    rearStaticTuckM: 0.01,
+    frontHalfWidthM: 0.176,
+    kingpinTuckRatio: 0.85,
+    kingpinLongShiftM: 0.05,
+    steerCamberGainRad: 0.06,
+    maxBumpTravelM: 0.2,
+    bumpCamberPerM: 0.6,
+    postCrashMaxUpM: 0.06,
+  },
 };
 
 const DEG2RAD = Math.PI / 180;

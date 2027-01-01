@@ -1,52 +1,52 @@
 /**
- * Human-like Traffic AI Engine (IDM + MOBIL with imperfect human drivers)
+ * Human-like Traffic AI Engine (IDM + imperfect human drivers) —
+ * Forest Highway / Forest Mist edition (Hugo, 2027-01-01: "Remet le
+ * traffic"; the generic-cars fleet was removed with the Lago/Highway/
+ * Downhill maps on 2026-12-31 and is restored here on the Forest loop
+ * only — no traffic on Grid).
  *
  * Hugo (2026-12-27): "le traffic ai est trop smart il doit être réaliste".
  * Drivers are seeded individuals, not perfect optimisers: reaction delay
  * with lagged perception, varied cruise speeds / following gaps, jerk-limited
- * (progressive) braking, small lateral wander inside the lane, glance-interval
- * lane-change decisions, 1-2 s of indicator BEFORE any lateral movement,
- * 3-5 s S-curve lane changes with visible front-wheel steering (turn-in then
- * counter-steer), indicator kept on until the car has settled in the new lane.
- * Safety floors remain (no merging into an occupied gap, emergency reflex
- * braking) so imperfection reads as human, not as absurd chain crashes.
+ * (progressive) braking, small lateral wander inside the lane.
  *
- * Pure TypeScript (zero DOM/Three.js dependencies) so it runs at microseconds per frame
- * and is exhaustively verified by deterministic Node unit tests (`trafficAI.test.ts`).
+ * The Forest road is a closed ~2,812 m spline loop with ONE lane per
+ * direction (right-hand traffic: forward lane lateral -2.45 travelling
+ * +s, oncoming lane lateral +2.45 travelling -s). Forest Highway spawns
+ * the player in the forward lane; Forest Mist spawns the player in the
+ * oncoming lane travelling -s (wet, so traffic cruises slower). There
+ * is no overtaking into the oncoming lane: a blocked lane forms a
+ * braking queue with brake lights, exactly like the old Lago loop.
+ * Cars circulate forever; crashed cars recycle far ahead of the player
+ * (out of sight) once left behind.
  *
- * Core Realism & Intelligence:
- *  - Uses the exact 3 player vehicle models (`bmw-m4-g82`, `bmw-m4-f82`, `bmw-x7-m60i`)
- *    with realistic OEM traffic paint finishes and physical lengths/widths.
- *  - Intelligent Driver Model (IDM) longitudinal controller:
- *      * Smoothly modulates throttle & brakes well ahead when a slower/stopped car is in-lane
- *      * Activates brake lights naturally under deceleration
- *      * Never rear-ends stopped vehicles or overlaps other traffic
- *  - Anticipatory MOBIL + Blocked-Lane Overtake Controller:
- *      * Scans 100 m+ ahead for slow or blocked lanes (stopped car, crashed car, parked player)
- *      * Evaluates adjacent lanes for safe front AND rear gaps (including closing speed of fast
- *        approaching cars or the player!) so it NEVER cuts off another vehicle abruptly
- *      * Pre-signals with Left/Right amber turn indicator (1.1-2.0 s) BEFORE steering
- *      * Executes butter-smooth quintic S-curve lateral lane changes (3.1-5.0 s duration)
- *        with natural gentle yaw heading and body roll (zero snapping or robotic zig-zags!)
- *      * If a single lane is blocked, smoothly merges around it; if ALL lanes are blocked,
- *        forms a realistic braking queue with brake lights illuminated until a lane clears
- *  - Real Collision Reaction:
- *      * When struck by the player, enters a physically knocked/decelerating crashed state
- *        with flashing hazard lights, turning into a live blocked-lane obstacle that
- *        other smart AI traffic cars detect and smoothly change lanes around!
+ * Pure TypeScript (zero DOM/Three.js dependencies), verified by
+ * deterministic Node unit tests (`trafficAI.test.ts`).
+ *
+ *  - Intelligent Driver Model (IDM) longitudinal controller with lagged
+ *    perception: brake lights under deceleration, never rear-ends a
+ *    stopped vehicle or the player, queues behind a parked player.
+ *  - Curve-speed discipline: drivers slow into tight forest bends.
+ *  - Real Collision Reaction: when struck by the player, enters a
+ *    knocked/decelerating crashed state with hazard lights and a
+ *    progressive 3D crush zone, becoming a blocked-lane obstacle the
+ *    following traffic brakes for.
  */
 
 import { CarModelId } from './carConfig';
-import { HIGHWAY_SPEC } from './highwayLayout';
 import {
-  LAGO_SPEC,
-  LAGO_TRACK,
-  lagoRoadToWorld,
-  queryLagoRoad,
-  testLagoBarrierContact,
-} from './lagoLayout';
+  FOREST_SPEC,
+  FOREST_TRACK,
+  forestRoadToWorld,
+  queryForestRoad,
+  testForestBarrierContact,
+} from './forestLayout';
 
-export type TrafficMapMode = 'highway' | 'lago';
+/** Forest Highway ('forest', dry, player +s) / Forest Mist
+ *  ('forest-mist', wet, player -s on the other lane). Traffic itself
+ *  always circulates both ways; only the player spawn side and the
+ *  cruise-speed factor differ. */
+export type TrafficMapMode = 'forest' | 'forest-mist';
 
 export type LaneChangePhase = 'none' | 'signaling' | 'changing' | 'settling';
 
@@ -86,7 +86,7 @@ export interface TrafficAgent {
   x: number;
   y: number;
   z: number;
-  /** Curved-road spline state (used in 'lago' mode) */
+  /** Curved-road spline state on the Forest loop */
   splineS: number;
   splineLateral: number;
   /** Heading yaw (rad, 0 = +Z, PI = -Z) */
@@ -98,9 +98,9 @@ export interface TrafficAgent {
   speed: number;
   /** Current acceleration (m/s²) */
   accel: number;
-  /** Travel direction along Z: +1 (northbound) or -1 (southbound) */
+  /** Travel direction along the loop spline: +1 (+s) or -1 (-s) */
   dir: 1 | -1;
-  /** Road group index (0 = main corridor, or avenue index in City) */
+  /** Corridor index (0 = forward +s lane, 1 = oncoming -s lane) */
   corridorIndex: number;
   /** Current lane index within corridor direction */
   laneIndex: number;
@@ -204,26 +204,11 @@ interface LaneCorridor {
   dir: 1 | -1;
 }
 
-const LAGO_CORRIDORS: readonly LaneCorridor[] = [
-  // Right-hand forward lane (+s around Lago di Sera & Bosco Verde)
-  { laneXs: [LAGO_SPEC.forwardLaneLateral], laneSpeeds: [19.5], dir: 1 },
-  // Oncoming left-hand lane (-s around Lago di Sera & Bosco Verde)
-  { laneXs: [LAGO_SPEC.oncomingLaneLateral], laneSpeeds: [21.0], dir: -1 },
-];
-
-const HIGHWAY_CORRIDORS: readonly LaneCorridor[] = [
-  // 4 Northbound (+Z) lanes: [fast inner -> slow outer]
-  {
-    laneXs: HIGHWAY_SPEC.northboundLaneXs,
-    laneSpeeds: HIGHWAY_SPEC.northboundSpeedMs,
-    dir: 1,
-  },
-  // 2 Southbound (-Z) oncoming lanes across central concrete Jersey median
-  {
-    laneXs: HIGHWAY_SPEC.southboundLaneXs,
-    laneSpeeds: HIGHWAY_SPEC.southboundSpeedMs,
-    dir: -1,
-  },
+const FOREST_CORRIDORS: readonly LaneCorridor[] = [
+  // Right-hand forward lane (+s around the Forest loop), ~68 km/h cruise
+  { laneXs: [FOREST_SPEC.forwardLaneLateral], laneSpeeds: [18.9], dir: 1 },
+  // Oncoming lane (-s), ~72 km/h cruise
+  { laneXs: [FOREST_SPEC.oncomingLaneLateral], laneSpeeds: [20.0], dir: -1 },
 ];
 
 function mulberry32(seed: number): () => number {
@@ -241,23 +226,6 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/** Quintic smootherstep S(t) in [0,1] with zero velocity & zero acceleration at endpoints */
-function smootherstep(t: number): number {
-  const c = clamp(t, 0, 1);
-  return c * c * c * (c * (c * 6 - 15) + 10);
-}
-
-/** Analytical derivative dS/dt of quintic smootherstep for smooth yaw heading & roll */
-function smootherstepDeriv(t: number): number {
-  const c = clamp(t, 0, 1);
-  return 30 * c * c * (1 - c) * (1 - c);
-}
-
-/** Second derivative of quintic smootherstep (lateral acceleration shape). */
-function smootherstepDeriv2(t: number): number {
-  const c = clamp(t, 0, 1);
-  return 60 * c * (1 - c) * (1 - 2 * c);
-}
 
 export interface DriverProfile {
   timeHeadway: number;
@@ -328,15 +296,6 @@ function driverFields(d: DriverProfile) {
   };
 }
 
-interface NeighborScan {
-  frontDist: number;
-  frontSpeed: number;
-  frontExists: boolean;
-  frontIsStopped: boolean;
-  rearDist: number;
-  rearSpeed: number;
-  rearExists: boolean;
-}
 
 export class SmartTrafficManager {
   public readonly mode: TrafficMapMode;
@@ -348,18 +307,15 @@ export class SmartTrafficManager {
   private nextId = 1;
   private spawnCounter = 0;
 
-  // Scratch list of all obstacles (AI + player) reused every tick for zero GC
-  private readonly obstacleScratch: ExternalObstacle[] = [];
-
   private readonly initialCount: number;
   private readonly initialSeed: number;
 
   constructor(mode: TrafficMapMode, initialCount?: number, seed = 20261221) {
     this.mode = mode;
-    this.corridors = mode === 'highway' ? HIGHWAY_CORRIDORS : LAGO_CORRIDORS;
+    this.corridors = FOREST_CORRIDORS;
     this.initialSeed = seed;
     this.rand = mulberry32(seed);
-    this.initialCount = initialCount ?? (mode === 'highway' ? 12 : 10);
+    this.initialCount = initialCount ?? 14;
     this.populateInitial(this.initialCount);
   }
 
@@ -374,7 +330,8 @@ export class SmartTrafficManager {
   }
 
   private pickVehicleSpec(): TrafficVehicleSpec {
-    // Balanced mix of all 3 player vehicles: GT Coupe, CS Coupe, V8 SUV
+    // Spec cycle only sets length/width/wheel radius; the renderer
+    // maps every agent onto Hugo's two generic cars (never player cars).
     const idx = this.spawnCounter % TRAFFIC_VEHICLE_SPECS.length;
     this.spawnCounter++;
     return TRAFFIC_VEHICLE_SPECS[idx];
@@ -386,159 +343,79 @@ export class SmartTrafficManager {
 
   private populateInitial(count: number): void {
     this.agents.length = 0;
-
-    if (this.mode === 'lago') {
-      const L = LAGO_TRACK.totalLength;
-      const baseS = LAGO_SPEC.spawnS;
-      for (let i = 0; i < count; i++) {
-        const corridorIndex = i % 2 === 0 ? 1 : 0; // Balanced oncoming & forward traffic
-        const corridor = this.corridors[corridorIndex];
-        const lat = corridor.laneXs[0];
-
-        // Put an iconic emerald-green oncoming sports car & forward car right in view down Bosco Verde!
-        let sPos: number;
-        let customPaint: string | null = null;
-        if (i === 0) {
-          sPos = (baseS + 56) % L;
-          customPaint = '#1f5a3e'; // Iconic British/Alpine Racing Green oncoming coupe!
-        } else if (i === 1) {
-          sPos = (baseS + 108) % L;
-        } else {
-          const frac = (i - 1) / Math.max(1, count - 1);
-          sPos = (baseS + 160 + frac * (L - 220)) % L;
-        }
-
-        const spec = this.pickVehicleSpec();
-        const driver = makeDriverProfile(this.rand);
-        const desiredSpeed = corridor.laneSpeeds[0] * driver.desiredSpeedFactor;
-        const pose = lagoRoadToWorld(sPos, lat);
-        const yaw = corridor.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
-        const vx = Math.sin(yaw) * desiredSpeed;
-        const vz = Math.cos(yaw) * desiredSpeed;
-
-        this.agents.push({
-          id: this.nextId++,
-          modelId: spec.modelId,
-          paintHex: customPaint ?? this.pickPaintHex(),
-          length: spec.length,
-          width: spec.width,
-          wheelRadius: spec.wheelRadius,
-          x: pose.x,
-          y: pose.y,
-          z: pose.z,
-          splineS: sPos,
-          splineLateral: lat,
-          yaw,
-          vx,
-          vz,
-          speed: desiredSpeed,
-          accel: 0,
-          dir: corridor.dir,
-          corridorIndex,
-          laneIndex: 0,
-          targetLaneIndex: 0,
-          desiredSpeed,
-          ...driverFields(driver),
-          laneChangePhase: 'none',
-          signalTimer: 0,
-          signalDuration: 0.6,
-          laneChangeElapsed: 0,
-          laneChangeDuration: 2.6,
-          laneChangeStartX: lat,
-          laneChangeTargetX: lat,
-          laneChangeCooldown: 2.0,
-          braking: false,
-          brakeIntensity: 0,
-          signalLeft: false,
-          signalRight: false,
-          hazardsOn: false,
-          pitchRad: 0,
-          rollRad: 0,
-          wheelSpinRad: 0,
-          steerAngleRad: 0,
-          crashed: false,
-          crashTimer: 0,
-          spinRate: 0,
-          impacts: [],
-          damageLevel: 0,
-          brokenHeadlightL: false,
-          brokenHeadlightR: false,
-          brokenTaillightL: false,
-          brokenTaillightR: false,
-          crashTiltPitch: 0,
-          crashTiltRoll: 0,
-        });
-      }
-      return;
-    }
-
+    const L = FOREST_TRACK.totalLength;
+    const baseS = FOREST_SPEC.spawn.s;
+    // Player travel direction on this variant: Highway +s in the
+    // forward lane, Mist -s in the oncoming lane (same spawn point).
+    const playerDir = this.mode === 'forest-mist' ? -1 : 1;
+    const speedFactor = this.mode === 'forest-mist' ? 0.85 : 1;
+    // Corridor of the player's own direction / the oncoming one.
+    const sameDirCorridor = playerDir === 1 ? 0 : 1;
+    const oncomingCorridor = playerDir === 1 ? 1 : 0;
     for (let i = 0; i < count; i++) {
-      // On Highway: ~75% northbound (player side for exciting overtaking/flow), ~25% oncoming southbound
-      const corridorIndex = i % 4 === 3 ? 1 : 0;
+      // Balanced both directions around the loop; even slots are the
+      // oncoming-to-player corridor so slot 0 stages the approaching
+      // car and slot 1 the same-direction car on BOTH variants.
+      const corridorIndex = i % 2 === 0 ? oncomingCorridor : sameDirCorridor;
       const corridor = this.corridors[corridorIndex];
-      const laneIndex = i % corridor.laneXs.length;
-      const laneX = corridor.laneXs[laneIndex];
+      const lat = corridor.laneXs[0];
 
-      // Space traffic cleanly ahead and behind player without ever overlapping spawn
-      let z = 0;
-      if (corridor.dir === 1) {
-        const nbSlot = Math.floor((i * 3) / 4);
-        z = nbSlot === 0 ? 42 : nbSlot === 1 ? 82 : 40 + nbSlot * 34 + (this.rand() - 0.5) * 10;
+      // Stage the first two cars in view of the spawn (one oncoming,
+      // one same-direction ahead), spread the rest around the loop so
+      // same-direction spacing stays ~400 m at the default fleet size.
+      let sPos: number;
+      let customPaint: string | null = null;
+      if (i === 0) {
+        // Oncoming car approaching the player, 56 m ahead of spawn.
+        sPos = baseS + playerDir * 56;
+        customPaint = '#1f5a3e'; // British Racing Green oncoming coupe
+      } else if (i === 1) {
+        sPos = baseS + playerDir * 108;
       } else {
-        const sbSlot = Math.floor(i / 4);
-        z = 75 + sbSlot * 78 + (this.rand() - 0.5) * 18;
+        const frac = (i - 1) / Math.max(1, count - 1);
+        sPos = baseS + playerDir * (190 + frac * (L - 300));
       }
-
-      // Ensure minimum longitudinal spacing from existing agents in same lane
-      for (let attempt = 0; attempt < 8; attempt++) {
-        let tooClose = false;
-        for (const other of this.agents) {
-          if (Math.abs(other.x - laneX) < 2.6 && Math.abs(other.z - z) < 24) {
-            tooClose = true;
-            break;
-          }
-        }
-        if (!tooClose) break;
-        z += 28 * corridor.dir;
-      }
+      sPos = ((sPos % L) + L) % L;
 
       const spec = this.pickVehicleSpec();
       const driver = makeDriverProfile(this.rand);
-      const baseSpeed = corridor.laneSpeeds[laneIndex];
-      const desiredSpeed = baseSpeed * driver.desiredSpeedFactor;
-      const yaw = corridor.dir === 1 ? 0 : Math.PI;
+      const desiredSpeed = corridor.laneSpeeds[0] * speedFactor * driver.desiredSpeedFactor;
+      const pose = forestRoadToWorld(sPos, lat);
+      const yaw = corridor.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
+      const vx = Math.sin(yaw) * desiredSpeed;
+      const vz = Math.cos(yaw) * desiredSpeed;
 
       this.agents.push({
         id: this.nextId++,
         modelId: spec.modelId,
-        paintHex: this.pickPaintHex(),
+        paintHex: customPaint ?? this.pickPaintHex(),
         length: spec.length,
         width: spec.width,
         wheelRadius: spec.wheelRadius,
-        x: laneX,
-        y: 0,
-        z,
-        splineS: 0,
-        splineLateral: laneX,
+        x: pose.x,
+        y: pose.y,
+        z: pose.z,
+        splineS: sPos,
+        splineLateral: lat,
         yaw,
-        vx: 0,
-        vz: desiredSpeed * corridor.dir,
+        vx,
+        vz,
         speed: desiredSpeed,
         accel: 0,
         dir: corridor.dir,
         corridorIndex,
-        laneIndex,
-        targetLaneIndex: laneIndex,
+        laneIndex: 0,
+        targetLaneIndex: 0,
         desiredSpeed,
         ...driverFields(driver),
         laneChangePhase: 'none',
         signalTimer: 0,
-        signalDuration: 0.65,
+        signalDuration: 0.6,
         laneChangeElapsed: 0,
-        laneChangeDuration: 2.75,
-        laneChangeStartX: laneX,
-        laneChangeTargetX: laneX,
-        laneChangeCooldown: 1.2 + this.rand() * 2.5,
+        laneChangeDuration: 2.6,
+        laneChangeStartX: lat,
+        laneChangeTargetX: lat,
+        laneChangeCooldown: 2.0,
         braking: false,
         brakeIntensity: 0,
         signalLeft: false,
@@ -568,8 +445,8 @@ export class SmartTrafficManager {
    */
   public spawnAgent(opts: {
     corridorIndex: number;
-    laneIndex: number;
-    z: number;
+    /** Spline position s (m along the Forest loop). */
+    s: number;
     speed?: number;
     desiredSpeed?: number;
     modelId?: CarModelId;
@@ -577,14 +454,17 @@ export class SmartTrafficManager {
     driver?: Partial<DriverProfile>;
   }): TrafficAgent {
     const corridor = this.corridors[opts.corridorIndex];
-    const laneX = corridor.laneXs[opts.laneIndex];
+    const lat = corridor.laneXs[0];
+    const L = FOREST_TRACK.totalLength;
+    const sPos = ((opts.s % L) + L) % L;
     const spec =
       TRAFFIC_VEHICLE_SPECS.find((s) => s.modelId === opts.modelId) ?? this.pickVehicleSpec();
     const driver = { ...makeDriverProfile(this.rand), ...opts.driver };
     const desiredSpeed =
-      opts.desiredSpeed ?? corridor.laneSpeeds[opts.laneIndex] * driver.desiredSpeedFactor;
+      opts.desiredSpeed ?? corridor.laneSpeeds[0] * driver.desiredSpeedFactor;
     const speed = opts.speed ?? desiredSpeed;
-    const yaw = corridor.dir === 1 ? 0 : Math.PI;
+    const pose = forestRoadToWorld(sPos, lat);
+    const yaw = corridor.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
     const agent: TrafficAgent = {
       id: this.nextId++,
       modelId: spec.modelId,
@@ -592,20 +472,20 @@ export class SmartTrafficManager {
       length: spec.length,
       width: spec.width,
       wheelRadius: spec.wheelRadius,
-      x: laneX,
-      y: 0,
-      z: opts.z,
-      splineS: opts.z,
-      splineLateral: laneX,
+      x: pose.x,
+      y: pose.y,
+      z: pose.z,
+      splineS: sPos,
+      splineLateral: lat,
       yaw,
-      vx: 0,
-      vz: speed * corridor.dir,
+      vx: Math.sin(yaw) * speed,
+      vz: Math.cos(yaw) * speed,
       speed,
       accel: 0,
       dir: corridor.dir,
       corridorIndex: opts.corridorIndex,
-      laneIndex: opts.laneIndex,
-      targetLaneIndex: opts.laneIndex,
+      laneIndex: 0,
+      targetLaneIndex: 0,
       desiredSpeed,
       ...driverFields(driver),
       laneChangePhase: 'none',
@@ -613,8 +493,8 @@ export class SmartTrafficManager {
       signalDuration: 0.6,
       laneChangeElapsed: 0,
       laneChangeDuration: 2.7,
-      laneChangeStartX: laneX,
-      laneChangeTargetX: laneX,
+      laneChangeStartX: lat,
+      laneChangeTargetX: lat,
       laneChangeCooldown: 0,
       braking: false,
       brakeIntensity: 0,
@@ -639,68 +519,6 @@ export class SmartTrafficManager {
     };
     this.agents.push(agent);
     return agent;
-  }
-
-  /**
-   * Scans all obstacles in a candidate lane around an agent's longitudinal position.
-   * Uses travel-direction projection so both +Z and -Z traffic use identical math.
-   */
-  private scanLane(
-    agent: TrafficAgent,
-    laneX: number,
-    laneHalfBand: number,
-    obstacles: readonly ExternalObstacle[]
-  ): NeighborScan {
-    let frontDist = Infinity;
-    let frontSpeed = agent.desiredSpeed;
-    let frontExists = false;
-    let frontIsStopped = false;
-    let rearDist = Infinity;
-    let rearSpeed = 0;
-    let rearExists = false;
-
-    const dir = agent.dir;
-    const halfLenSelf = agent.length * 0.5;
-
-    for (let i = 0; i < obstacles.length; i++) {
-      const obs = obstacles[i];
-      if (obs.id === agent.id) continue;
-
-      // Lateral overlap with target lane corridor
-      const latDist = Math.abs(obs.x - laneX);
-      if (latDist > laneHalfBand + obs.width * 0.38) continue;
-
-      // Signed longitudinal center distance along agent's travel direction
-      const dzSigned = (obs.z - agent.z) * dir;
-      const bumperGap = Math.abs(dzSigned) - halfLenSelf - obs.length * 0.5;
-      // Component of obstacle velocity along agent's travel direction
-      const obsSpeedAlong = obs.vz * dir;
-
-      if (dzSigned >= 0) {
-        if (bumperGap < frontDist) {
-          frontDist = bumperGap;
-          frontSpeed = obsSpeedAlong;
-          frontExists = true;
-          frontIsStopped = Math.abs(obsSpeedAlong) < 2.2;
-        }
-      } else {
-        if (bumperGap < rearDist) {
-          rearDist = bumperGap;
-          rearSpeed = obsSpeedAlong;
-          rearExists = true;
-        }
-      }
-    }
-
-    return {
-      frontDist,
-      frontSpeed,
-      frontExists,
-      frontIsStopped,
-      rearDist,
-      rearSpeed,
-      rearExists,
-    };
   }
 
   /**
@@ -808,99 +626,6 @@ export class SmartTrafficManager {
   }
 
   /**
-   * Evaluates whether switching from `agent.laneIndex` to `candLane` is safe AND beneficial
-   * (MOBIL-inspired criterion with strict closing-speed safety margin).
-   */
-  private evaluateLaneChange(
-    agent: TrafficAgent,
-    corridor: LaneCorridor,
-    candLane: number,
-    currentScan: NeighborScan,
-    currentAccel: number,
-    obstacles: readonly ExternalObstacle[]
-  ): { safe: boolean; score: number } {
-    const candX = corridor.laneXs[candLane];
-    const laneHalfBand = this.mode === 'highway' ? 1.85 : 1.55;
-    const candScan = this.scanLane(agent, candX, laneHalfBand, obstacles);
-
-    // 1. Strict side-by-side & front safety check (never merge into an occupied spot!)
-    const minFrontClear = Math.max(
-      5.5,
-      Math.max(7.5, 4.5 + agent.speed * 0.32) * agent.gapAcceptance
-    );
-    if (candScan.frontExists && candScan.frontDist < minFrontClear) {
-      return { safe: false, score: -999 };
-    }
-    // Also reject if target lane is equally blocked right ahead
-    if (candScan.frontExists && candScan.frontIsStopped && candScan.frontDist < 42) {
-      return { safe: false, score: -999 };
-    }
-
-    // 2. Strict rear closing-speed safety check (never cut off a fast approaching car or player!)
-    if (candScan.rearExists) {
-      const rearClosing = Math.max(0, candScan.rearSpeed - agent.speed);
-      const minRearClear = Math.max(
-        6.5,
-        Math.max(8.5, 6.0 + candScan.rearSpeed * 0.42 + rearClosing * 1.45) *
-          agent.gapAcceptance
-      );
-      if (candScan.rearDist < minRearClear) {
-        return { safe: false, score: -999 };
-      }
-      // MOBIL politeness check: would the rear car in target lane have to brake dangerously hard?
-      if (rearClosing > 4 && candScan.rearDist < ((rearClosing * rearClosing) / 4.5 + 8) * agent.gapAcceptance) {
-        return { safe: false, score: -999 };
-      }
-    }
-
-    // 3. Benefit / incentive score:
-    // Strongly incentivize escaping a blocked lane or slow leader!
-    const candAccel = this.computeIdmAccel(
-      agent,
-      candScan.frontExists,
-      candScan.frontDist,
-      candScan.frontSpeed,
-      Math.max(agent.desiredSpeed, corridor.laneSpeeds[candLane])
-    );
-
-    let score = candAccel - currentAccel;
-
-    // Strong bonus when current lane is blocked by a stopped/crashed vehicle ahead
-    const laneBlockedAhead =
-      currentScan.frontExists &&
-      currentScan.frontIsStopped &&
-      currentScan.frontDist < 95;
-    if (laneBlockedAhead) {
-      score += 3.8;
-    } else if (
-      currentScan.frontExists &&
-      currentScan.frontDist < 72 &&
-      currentScan.frontSpeed < agent.desiredSpeed * 0.80
-    ) {
-      // Smoothly overtake slower vehicle ahead
-      score += 1.25;
-    }
-
-    // Mild preference for overtaking on the inner (left/lower index) lane on Highway
-    if (this.mode === 'highway') {
-      if (candLane < agent.laneIndex) {
-        score += 0.22; // passing lane bias
-      } else if (
-        !laneBlockedAhead &&
-        (!currentScan.frontExists || currentScan.frontDist > 90) &&
-        (!candScan.frontExists || candScan.frontDist > 110) &&
-        agent.laneIndex < corridor.laneXs.length - 1 &&
-        agent.desiredSpeed <= corridor.laneSpeeds[candLane] * 1.06
-      ) {
-        // Courtesy keep-right when lane to the right is wide open and matches our pace
-        score += 0.45;
-      }
-    }
-
-    return { safe: true, score };
-  }
-
-  /**
    * Applies a physical collision hit to a traffic agent (e.g. struck by player vehicle or another sliding car)
    * and records an exact car-local progressive 3D crush zone for real mesh crumpling & lamp breakage.
    */
@@ -995,8 +720,8 @@ export class SmartTrafficManager {
   }
 
   /**
-   * Advances all traffic vehicles by `dt` seconds with IDM braking, smooth MOBIL lane changes,
-   * endless recycling around the player, and player collision detection.
+   * Advances all traffic vehicles by `dt` seconds with IDM braking on
+   * the Forest spline loop and player collision detection.
    */
   public step(
     dt: number,
@@ -1005,28 +730,8 @@ export class SmartTrafficManager {
   ): TrafficCollisionResult | null {
     if (!this.enabled || dt <= 0) return null;
     const clampedDt = Math.min(0.05, dt);
-
-    // Build shared obstacle list (player + extra fleet vehicles + all traffic agents)
-    const obs = this.obstacleScratch;
-    obs.length = 0;
-    obs.push(player);
-    for (let i = 0; i < extraObstacles.length; i++) {
-      obs.push(extraObstacles[i]);
-    }
-    for (let i = 0; i < this.agents.length; i++) {
-      const a = this.agents[i];
-      obs.push({
-        id: a.id,
-        x: a.x,
-        z: a.z,
-        vx: a.vx,
-        vz: a.vz,
-        length: a.length,
-        width: a.width,
-      });
-    }
-
-    const laneHalfBand = this.mode === 'highway' ? 1.85 : 1.55;
+    const L = FOREST_TRACK.totalLength;
+    const playerQ = queryForestRoad(player.x, player.z);
     let playerCollision: TrafficCollisionResult | null = null;
 
     for (let i = 0; i < this.agents.length; i++) {
@@ -1059,25 +764,17 @@ export class SmartTrafficManager {
           }
         }
 
-        // Keep crashed traffic inside road guardrails & matching terrain height
-        if (this.mode === 'highway') {
-          if (a.dir === 1) {
-            a.x = clamp(a.x, HIGHWAY_SPEC.rightGuardrailX + 1.1, -HIGHWAY_SPEC.medianHalfWidth - 1.1);
-          } else {
-            a.x = clamp(a.x, HIGHWAY_SPEC.medianHalfWidth + 1.1, HIGHWAY_SPEC.leftGuardrailX - 1.1);
-          }
-        } else if (this.mode === 'lago') {
-          const q = queryLagoRoad(a.x, a.z);
-          a.y = q.roadY;
-          const bar = testLagoBarrierContact(a.x, a.y + 0.5, a.z);
-          if (bar) {
-            a.x = bar.hitX + bar.normalX * 0.8;
-            a.z = bar.hitZ + bar.normalZ * 0.8;
-            const vn = a.vx * bar.normalX + a.vz * bar.normalZ;
-            if (vn < 0) {
-              a.vx -= vn * 1.25 * bar.normalX;
-              a.vz -= vn * 1.25 * bar.normalZ;
-            }
+        // Keep crashed traffic inside the forest guardrails, on the road height
+        const q = queryForestRoad(a.x, a.z);
+        a.y = q.roadY;
+        const bar = testForestBarrierContact(a.x, a.y + 0.5, a.z);
+        if (bar) {
+          a.x = bar.hitX + bar.normalX * 0.8;
+          a.z = bar.hitZ + bar.normalZ * 0.8;
+          const vn = a.vx * bar.normalX + a.vz * bar.normalZ;
+          if (vn < 0) {
+            a.vx -= vn * 1.25 * bar.normalX;
+            a.vz -= vn * 1.25 * bar.normalZ;
           }
         }
 
@@ -1126,434 +823,157 @@ export class SmartTrafficManager {
         continue;
       }
 
-      // Dedicated curved-spline bidirectional AI loop for Lago di Sera
-      if (this.mode === 'lago') {
-        const L = LAGO_TRACK.totalLength;
-        const playerQ = queryLagoRoad(player.x, player.z);
-        let frontExists = false;
-        let frontDist = Infinity;
-        let frontSpeed = a.desiredSpeed;
-
-        // Check player ahead in same lane on spline
-        if (Math.abs(playerQ.lateral - a.splineLateral) < 1.9) {
-          const dsP = a.dir === 1 ? ((playerQ.s - a.splineS + L) % L) : ((a.splineS - playerQ.s + L) % L);
-          const gap = dsP - (a.length + player.length) * 0.5;
-          if (gap > -0.5 && gap < 85 && gap < frontDist) {
-            frontExists = true;
-            frontDist = Math.max(0.2, gap);
-            const pSpdAlong = (player.vx * playerQ.tx + player.vz * playerQ.tz) * a.dir;
-            frontSpeed = Math.max(0, pSpdAlong);
-          }
+      // --- Spline-loop driving: one lane per direction, IDM queueing ---
+      let frontExists = false;
+      let frontDist = Infinity;
+      let frontSpeed = a.desiredSpeed;
+      const considerFront = (
+        oS: number,
+        oLat: number,
+        oLength: number,
+        oSpeedAlong: number
+      ) => {
+        if (Math.abs(oLat - a.splineLateral) > 1.9) return;
+        const ds = a.dir === 1 ? ((oS - a.splineS + L) % L) : ((a.splineS - oS + L) % L);
+        const gap = ds - (a.length + oLength) * 0.5;
+        if (gap > -0.5 && gap < 110 && gap < frontDist) {
+          frontExists = true;
+          frontDist = Math.max(0.2, gap);
+          frontSpeed = Math.max(0, oSpeedAlong);
         }
-        // Check other AI agents ahead in same lane on spline
-        for (let j = 0; j < this.agents.length; j++) {
-          if (j === i) continue;
-          const o = this.agents[j];
-          const oLat = o.crashed ? queryLagoRoad(o.x, o.z).lateral : o.splineLateral;
-          if (Math.abs(oLat - a.splineLateral) > 2.0) continue;
-          const oS = o.crashed ? queryLagoRoad(o.x, o.z).s : o.splineS;
-          const ds = a.dir === 1 ? ((oS - a.splineS + L) % L) : ((a.splineS - oS + L) % L);
-          const gap = ds - (a.length + o.length) * 0.5;
-          if (gap > -0.5 && gap < 85 && gap < frontDist) {
-            frontExists = true;
-            frontDist = Math.max(0.2, gap);
-            frontSpeed = o.crashed ? 0 : o.dir === a.dir ? o.speed : 0;
-          }
-        }
+      };
 
-        // Slow gently into tight alpine curves for authentic cornering speed
-        const curSample = lagoRoadToWorld(a.splineS, a.splineLateral).sample;
-        const cruise =
-          a.desiredSpeed *
-          (1 + 0.028 * Math.sin(a.ageSec * 0.11 + a.cruiseWanderPhase));
-        const curveMaxSpd = Math.min(cruise, 14 + 0.16 / (Math.abs(curSample.curvature) + 0.004));
-        const perceived = this.perceive(a, frontExists, frontDist, frontSpeed, clampedDt);
-        const targetAccel = this.computeIdmAccel(
-          a,
-          perceived.exists,
-          perceived.dist,
-          perceived.speed,
-          curveMaxSpd
+      // Player ahead in the same lane (or head-on in this lane: the
+      // along-speed goes negative and clamps to a stopped obstacle,
+      // so traffic brakes instead of ramming a wrong-way player).
+      considerFront(
+        playerQ.s,
+        playerQ.lateral,
+        player.length,
+        (player.vx * playerQ.tx + player.vz * playerQ.tz) * a.dir
+      );
+      // Extra fleet cars parked/driving on the road.
+      for (const obs of extraObstacles) {
+        const oq = queryForestRoad(obs.x, obs.z);
+        considerFront(
+          oq.s,
+          oq.lateral,
+          obs.length,
+          (obs.vx * oq.tx + obs.vz * oq.tz) * a.dir
         );
-        const accel = this.applyJerkLimit(a, targetAccel, clampedDt, frontExists, frontDist, frontSpeed);
-        a.accel = accel;
-        // Small human wander inside the alpine lane (never across the centre line)
-        const baseLat = corridor.laneXs[0];
-        a.splineLateral =
-          baseLat +
-          clamp(
-            a.lateralOffset * 0.6 +
-              a.wanderAmp * Math.sin(a.ageSec * a.wanderFreq + a.wanderPhase),
-            -0.42,
-            0.42
-          ) *
-            a.dir;
-        const nextSpeed = Math.max(0, a.speed + accel * clampedDt);
-        a.speed = nextSpeed;
-        a.splineS = ((a.splineS + nextSpeed * a.dir * clampedDt) % L + L) % L;
-
-        const pose = lagoRoadToWorld(a.splineS, a.splineLateral);
-        a.x = pose.x;
-        a.y = pose.y;
-        a.z = pose.z;
-        const targetYaw = a.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
-        a.yaw = targetYaw;
-        a.vx = Math.sin(targetYaw) * nextSpeed;
-        a.vz = Math.cos(targetYaw) * nextSpeed;
-
-        const isDecel = accel < -0.65 || (nextSpeed < 0.8 && frontExists && frontDist < 16);
-        a.braking = isDecel;
-        const targetBrake = isDecel ? clamp(-accel / 4.2, 0.45, 1.0) : 0;
-        a.brakeIntensity += (targetBrake - a.brakeIntensity) * (1 - Math.exp(-12 * clampedDt));
-
-        const latAccel = pose.sample.curvature * a.dir * nextSpeed * nextSpeed;
-        const steerTarget = clamp(pose.sample.curvature * a.dir * 3.2, -0.35, 0.35);
-        a.steerAngleRad += clamp(
-          steerTarget - a.steerAngleRad,
-          -1.1 * clampedDt,
-          1.1 * clampedDt
-        );
-        a.pitchRad += (clamp(-accel * 0.0055, -0.04, 0.03) - a.pitchRad) * (1 - Math.exp(-7 * clampedDt));
-        a.rollRad += (clamp(-latAccel * 0.0085, -0.055, 0.055) - a.rollRad) * (1 - Math.exp(-7 * clampedDt));
-        a.wheelSpinRad += (nextSpeed / a.wheelRadius) * clampedDt;
-
-        // Exact rotated OBB player collision check at ANY heading angle around the 360° loop!
-        if (!playerCollision) {
-          const dx = player.x - a.x;
-          const dz = player.z - a.z;
-          if (dx * dx + dz * dz < 28) {
-            const fx = Math.sin(a.yaw);
-            const fz = Math.cos(a.yaw);
-            const lx = Math.cos(a.yaw);
-            const lz = -Math.sin(a.yaw);
-            const localX = dx * lx + dz * lz;
-            const localZ = dx * fx + dz * fz;
-            const halfW = (player.width + a.width) * 0.45;
-            const halfL = (player.length + a.length) * 0.45;
-            if (Math.abs(localX) < halfW && Math.abs(localZ) < halfL) {
-              const penX = halfW - Math.abs(localX);
-              const penZ = halfL - Math.abs(localZ);
-              let nx = 0;
-              let nz = 0;
-              if (penX < penZ) {
-                const sgn = localX >= 0 ? 1 : -1;
-                nx = lx * sgn;
-                nz = lz * sgn;
-              } else {
-                const sgn = localZ >= 0 ? 1 : -1;
-                nx = fx * sgn;
-                nz = fz * sgn;
-              }
-              const relVx = player.vx - a.vx;
-              const relVz = player.vz - a.vz;
-              const closing = -(relVx * nx + relVz * nz);
-              if (closing > 0.5 || penX > 0.14 || penZ > 0.14) {
-                playerCollision = {
-                  agent: a,
-                  normalX: nx,
-                  normalZ: nz,
-                  relSpeedMs: Math.max(closing, Math.hypot(relVx, relVz)),
-                  contactX: (player.x + a.x) * 0.5,
-                  contactZ: (player.z + a.z) * 0.5,
-                };
-              }
-            }
-          }
+      }
+      // Other AI agents ahead in the same lane (crashed wrecks included:
+      // they project back onto the spline wherever they slid to).
+      for (let j = 0; j < this.agents.length; j++) {
+        if (j === i) continue;
+        const o = this.agents[j];
+        if (o.crashed) {
+          const oq = queryForestRoad(o.x, o.z);
+          considerFront(oq.s, oq.lateral, o.length, 0);
+        } else if (o.dir === a.dir) {
+          considerFront(o.splineS, o.splineLateral, o.length, o.speed);
         }
-        continue;
+        // Oncoming agents in their own lane are never front obstacles;
+        // the lateral gate in considerFront already excludes them, and
+        // a crashed oncoming wreck is handled by the crashed branch.
       }
 
-      a.laneChangeCooldown = Math.max(0, a.laneChangeCooldown - clampedDt);
-
-      // 1. Scan active lane (and destination lane if mid-change!)
-      const activeLaneX = corridor.laneXs[a.laneIndex];
-      const currentScan = this.scanLane(a, activeLaneX, laneHalfBand, obs);
-
-      let effectiveFrontExists = currentScan.frontExists;
-      let effectiveFrontDist = currentScan.frontDist;
-      let effectiveFrontSpeed = currentScan.frontSpeed;
-
-      let escapeDecelCap = Infinity;
-      if (a.laneChangePhase !== 'none') {
-        const tgtX = corridor.laneXs[a.targetLaneIndex];
-        const tgtScan = this.scanLane(a, tgtX, laneHalfBand, obs);
-        // While changing lanes, obey the closer of current-lane & target-lane leaders
-        if (tgtScan.frontExists && (!effectiveFrontExists || tgtScan.frontDist < effectiveFrontDist)) {
-          effectiveFrontExists = true;
-          effectiveFrontDist = tgtScan.frontDist;
-          effectiveFrontSpeed = tgtScan.frontSpeed;
-        }
-        const targetClear = !tgtScan.frontExists || tgtScan.frontDist > 55;
-        if (targetClear && a.laneChangePhase !== 'settling') {
-          escapeDecelCap =
-            a.comfortDecel * (a.laneChangePhase === 'changing' ? 0.85 : 1.25);
-        }
-      }
-
-      // 2. Human longitudinal control: lagged perception of the leader,
-      // slowly wandering cruise speed, jerk-limited throttle/brake.
+      // Slow gently into tight forest bends for authentic cornering speed
+      const curSample = forestRoadToWorld(a.splineS, a.splineLateral).sample;
       const cruise =
         a.desiredSpeed *
-        (1 +
-          0.028 * Math.sin(a.ageSec * 0.11 + a.cruiseWanderPhase) +
-          0.015 * Math.sin(a.ageSec * 0.043 + a.cruiseWanderPhase * 2));
-      const desiredSpd =
-        a.laneChangePhase === 'changing'
-          ? Math.max(cruise, corridor.laneSpeeds[a.targetLaneIndex] * 0.98)
-          : cruise;
-      const perceived = this.perceive(
-        a,
-        effectiveFrontExists,
-        effectiveFrontDist,
-        effectiveFrontSpeed,
-        clampedDt
-      );
+        (1 + 0.028 * Math.sin(a.ageSec * 0.11 + a.cruiseWanderPhase));
+      const curveMaxSpd = Math.min(cruise, 13 + 0.17 / (Math.abs(curSample.curvature) + 0.004));
+      const perceived = this.perceive(a, frontExists, frontDist, frontSpeed, clampedDt);
       const targetAccel = this.computeIdmAccel(
         a,
         perceived.exists,
         perceived.dist,
         perceived.speed,
-        desiredSpd
+        curveMaxSpd
       );
-      const accel = this.applyJerkLimit(
-        a,
-        targetAccel,
-        clampedDt,
-        effectiveFrontExists,
-        effectiveFrontDist,
-        effectiveFrontSpeed,
-        escapeDecelCap,
-        // No reflex braking for a car you are already passing beside you.
-        a.laneChangePhase === 'none' ||
-          a.laneChangePhase === 'settling' ||
-          Math.abs(a.x - activeLaneX) < 0.55
-      );
+      const accel = this.applyJerkLimit(a, targetAccel, clampedDt, frontExists, frontDist, frontSpeed);
       a.accel = accel;
-
-      // 3. Human lane-change decisions: checked at glance intervals, not
-      // every frame; a stopped lane ahead is spotted from farther away.
-      a.decisionTimer = Math.max(0, a.decisionTimer - clampedDt);
-      const canMultiLane = corridor.laneXs.length > 1;
-      if (
-        canMultiLane &&
-        a.laneChangePhase === 'none' &&
-        a.laneChangeCooldown <= 0 &&
-        a.decisionTimer <= 0
-      ) {
-        const blockedAhead =
-          currentScan.frontExists &&
-          currentScan.frontIsStopped &&
-          currentScan.frontDist < 135;
-        const wantCheck =
-          blockedAhead ||
-          (currentScan.frontExists &&
-            (currentScan.frontSpeed < a.desiredSpeed * 0.85 ||
-              currentScan.frontDist < 68)) ||
-          (this.mode === 'highway' && a.laneIndex < corridor.laneXs.length - 1);
-        // Next glance: sooner when blocked, lazy when just cruising.
-        a.decisionTimer = blockedAhead
-          ? 0.25 + (1 - a.aggressiveness) * 0.35
-          : 0.5 + (1 - a.aggressiveness) * 0.9;
-
-        if (wantCheck) {
-          let bestLane = -1;
-          // Varied hysteresis: assertive drivers move for small gains,
-          // cautious ones need a clearly better lane.
-          let bestScore = 0.3 + (1 - a.aggressiveness) * 0.55;
-
-          // Check left (index - 1) and right (index + 1) adjacent lanes
-          const candidates = [a.laneIndex - 1, a.laneIndex + 1];
-          for (let c = 0; c < candidates.length; c++) {
-            const cand = candidates[c];
-            if (cand < 0 || cand >= corridor.laneXs.length) continue;
-            const res = this.evaluateLaneChange(a, corridor, cand, currentScan, accel, obs);
-            if (res.safe && res.score > bestScore) {
-              bestScore = res.score;
-              bestLane = cand;
-            }
-          }
-
-          if (bestLane !== -1) {
-            a.targetLaneIndex = bestLane;
-            a.laneChangePhase = 'signaling';
-            a.signalTimer = 0;
-            // Indicator 1.1-2.0 s BEFORE any lateral movement (shorter
-            // when escaping a blocked lane, never a token blink).
-            a.signalDuration = clamp(
-              a.signalLeadTime * (blockedAhead ? 0.8 : 1),
-              1.0,
-              2.0
-            );
-            a.laneChangeStartX = a.x;
-            a.laneChangeTargetX =
-              corridor.laneXs[bestLane] + a.lateralOffset * 0.7 * a.dir;
-            // 3.1-5.0 s S-curve: quicker at highway speed / assertive,
-            // slower and lazier at low speed / cautious.
-            a.laneChangeDuration = clamp(
-              4.6 - a.speed * 0.035 + (1 - a.aggressiveness) * 0.7,
-              3.1,
-              5.0
-            );
-            a.laneChangeElapsed = 0;
-          }
-        }
-      }
-
-      // Advance signaling -> smooth quintic lane change
-      let lateralVel = 0;
-      let lateralAccel = 0;
-      if (a.laneChangePhase === 'signaling') {
-        a.signalTimer += clampedDt;
-        const deltaX = a.laneChangeTargetX - a.x;
-        // For +Z driver: +X is left, -X is right. For -Z driver: -X is left, +X is right.
-        const movingDriverLeft = deltaX * a.dir > 0;
-        a.signalLeft = movingDriverLeft;
-        a.signalRight = !movingDriverLeft;
-
-        // Human drift inside the lane while signaling (wheels still straight).
-        lateralVel = this.laneKeepingLateralVel(a, corridor, clampedDt);
-        // One last mirror check just before steering: abort if the gap closed.
-        const recheck =
-          a.signalTimer >= a.signalDuration - 0.25
-            ? this.evaluateLaneChange(a, corridor, a.targetLaneIndex, currentScan, accel, obs)
-            : null;
-        if (recheck && !recheck.safe) {
-          a.laneChangePhase = 'none';
-          a.targetLaneIndex = a.laneIndex;
-          a.signalLeft = false;
-          a.signalRight = false;
-          a.laneChangeCooldown = 1.4 + (1 - a.aggressiveness) * 1.6;
-        } else if (a.signalTimer >= a.signalDuration) {
-          a.laneChangePhase = 'changing';
-          a.laneChangeElapsed = 0;
-          a.laneChangeStartX = a.x;
-        }
-      } else if (a.laneChangePhase === 'changing') {
-        a.laneChangeElapsed += clampedDt;
-        const u = clamp(a.laneChangeElapsed / a.laneChangeDuration, 0, 1);
-        const s = smootherstep(u);
-        const dsDu = smootherstepDeriv(u);
-        const totalDx = a.laneChangeTargetX - a.laneChangeStartX;
-        const nextX = a.laneChangeStartX + totalDx * s;
-        lateralVel = (totalDx * dsDu) / a.laneChangeDuration;
-        lateralAccel =
-          (totalDx * smootherstepDeriv2(u)) /
-          (a.laneChangeDuration * a.laneChangeDuration);
-        a.x = nextX;
-
-        // Indicator stays on for the WHOLE manoeuvre.
-        const movingDriverLeft = totalDx * a.dir > 0;
-        a.signalLeft = movingDriverLeft;
-        a.signalRight = !movingDriverLeft;
-
-        if (u >= 1) {
-          a.x = a.laneChangeTargetX;
-          a.laneIndex = a.targetLaneIndex;
-          // Settle in the new lane with the indicator still on, then cancel.
-          a.laneChangePhase = 'settling';
-          a.settleTimer = 0.35 + (1 - a.aggressiveness) * 0.4;
-          a.laneChangeCooldown = 3.5 + (1 - a.aggressiveness) * 4.5;
-          // Gently adapt desired pace toward new lane's natural flow
-          a.desiredSpeed =
-            a.desiredSpeed * 0.7 +
-            corridor.laneSpeeds[a.laneIndex] *
-              (0.84 + a.aggressiveness * 0.27) *
-              0.3;
-        }
-      } else if (a.laneChangePhase === 'settling') {
-        a.settleTimer -= clampedDt;
-        lateralVel = this.laneKeepingLateralVel(a, corridor, clampedDt);
-        const deltaX = corridor.laneXs[a.laneIndex] - a.laneChangeStartX;
-        const movingDriverLeft = deltaX * a.dir > 0;
-        a.signalLeft = movingDriverLeft;
-        a.signalRight = !movingDriverLeft;
-        if (a.settleTimer <= 0) {
-          a.laneChangePhase = 'none';
-          a.signalLeft = false;
-          a.signalRight = false;
-        }
-      } else {
-        lateralVel = this.laneKeepingLateralVel(a, corridor, clampedDt);
-        a.signalLeft = false;
-        a.signalRight = false;
-      }
-
-      // 4. Integrate longitudinal speed & position
+      // Small human wander inside the lane (never across the centre line)
+      const baseLat = corridor.laneXs[0];
+      a.splineLateral =
+        baseLat +
+        clamp(
+          a.lateralOffset * 0.6 +
+            a.wanderAmp * Math.sin(a.ageSec * a.wanderFreq + a.wanderPhase),
+          -0.42,
+          0.42
+        ) *
+          a.dir;
       const nextSpeed = Math.max(0, a.speed + accel * clampedDt);
       a.speed = nextSpeed;
-      a.vx = lateralVel;
-      a.vz = nextSpeed * a.dir;
-      a.z += a.vz * clampedDt;
+      a.splineS = ((a.splineS + nextSpeed * a.dir * clampedDt) % L + L) % L;
 
-      // Realistic yaw heading tangent to velocity (subtle 3-7 deg angle during lane changes!)
-      const baseYaw = a.dir === 1 ? 0 : Math.PI;
-      const headingOffset =
-        nextSpeed > 1.2 ? clamp(Math.atan2(lateralVel * a.dir, nextSpeed), -0.22, 0.22) : 0;
-      const targetYaw = baseYaw + headingOffset * a.dir;
-      a.yaw += (targetYaw - a.yaw) * (1 - Math.exp(-8.5 * clampedDt));
-      // Front-wheel steer a human would apply: turn in with the lateral
-      // acceleration, counter-steer to straighten (sign flips mid-change).
-      // Slightly exaggerated vs the geometric angle so the wheels visibly
-      // move at highway speed, as Hugo asked.
-      const steerTarget = clamp(
-        headingOffset * 1.7 + lateralAccel * a.dir * 0.06,
-        -0.26,
-        0.26
-      );
-      a.steerAngleRad += clamp(
-        steerTarget - a.steerAngleRad,
-        -1.15 * clampedDt,
-        1.15 * clampedDt
-      );
+      const pose = forestRoadToWorld(a.splineS, a.splineLateral);
+      a.x = pose.x;
+      a.y = pose.y;
+      a.z = pose.z;
+      const targetYaw = a.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
+      a.yaw = targetYaw;
+      a.vx = Math.sin(targetYaw) * nextSpeed;
+      a.vz = Math.cos(targetYaw) * nextSpeed;
 
-      // Realistic brake light activation & suspension pitch/roll
-      const isDecelerating = accel < -0.65 || (nextSpeed < 0.8 && effectiveFrontExists && effectiveFrontDist < 16);
-      a.braking = isDecelerating;
-      const targetBrake = isDecelerating ? clamp(-accel / 4.2, 0.45, 1.0) : 0;
+      const isDecel = accel < -0.65 || (nextSpeed < 0.8 && frontExists && frontDist < 16);
+      a.braking = isDecel;
+      const targetBrake = isDecel ? clamp(-accel / 4.2, 0.45, 1.0) : 0;
       a.brakeIntensity += (targetBrake - a.brakeIntensity) * (1 - Math.exp(-12 * clampedDt));
 
-      const targetPitch = clamp(-accel * 0.0055, -0.042, 0.028);
-      const targetRoll = clamp(-lateralVel * a.dir * 0.018, -0.045, 0.045);
-      a.pitchRad += (targetPitch - a.pitchRad) * (1 - Math.exp(-7 * clampedDt));
-      a.rollRad += (targetRoll - a.rollRad) * (1 - Math.exp(-7 * clampedDt));
+      const latAccel = pose.sample.curvature * a.dir * nextSpeed * nextSpeed;
+      const steerTarget = clamp(pose.sample.curvature * a.dir * 3.2, -0.35, 0.35);
+      a.steerAngleRad += clamp(
+        steerTarget - a.steerAngleRad,
+        -1.1 * clampedDt,
+        1.1 * clampedDt
+      );
+      a.pitchRad += (clamp(-accel * 0.0055, -0.04, 0.03) - a.pitchRad) * (1 - Math.exp(-7 * clampedDt));
+      a.rollRad += (clamp(-latAccel * 0.0085, -0.055, 0.055) - a.rollRad) * (1 - Math.exp(-7 * clampedDt));
       a.wheelSpinRad += (nextSpeed / a.wheelRadius) * clampedDt;
 
-      // 5. Endless Highway Boundary Recycling
-      if (this.mode === 'highway') {
-        const relZ = a.z - player.z;
-        if (relZ < -185 || relZ > 365) {
-          this.recycleAgent(a, player);
-        }
-      }
-
-      // 6. Player-to-Traffic OBB/AABB proximity collision check
+      // Exact rotated OBB player collision check at any heading on the loop
       if (!playerCollision) {
         const dx = player.x - a.x;
         const dz = player.z - a.z;
-        const halfW = (player.width + a.width) * 0.47;
-        const halfL = (player.length + a.length) * 0.47;
-        if (Math.abs(dx) < halfW && Math.abs(dz) < halfL) {
-          const penX = halfW - Math.abs(dx);
-          const penZ = halfL - Math.abs(dz);
-          let nx = 0;
-          let nz = 0;
-          if (penX < penZ) {
-            nx = dx >= 0 ? 1 : -1;
-          } else {
-            nz = dz >= 0 ? 1 : -1;
-          }
-          const relVx = player.vx - a.vx;
-          const relVz = player.vz - a.vz;
-          const closing = -(relVx * nx + relVz * nz);
-          if (closing > 0.6 || penX > 0.15 || penZ > 0.15) {
-            playerCollision = {
-              agent: a,
-              normalX: nx,
-              normalZ: nz,
-              relSpeedMs: Math.max(closing, Math.hypot(relVx, relVz)),
-              contactX: (player.x + a.x) * 0.5,
-              contactZ: (player.z + a.z) * 0.5,
-            };
+        if (dx * dx + dz * dz < 28) {
+          const fx = Math.sin(a.yaw);
+          const fz = Math.cos(a.yaw);
+          const lx = Math.cos(a.yaw);
+          const lz = -Math.sin(a.yaw);
+          const localX = dx * lx + dz * lz;
+          const localZ = dx * fx + dz * fz;
+          const halfW = (player.width + a.width) * 0.45;
+          const halfL = (player.length + a.length) * 0.45;
+          if (Math.abs(localX) < halfW && Math.abs(localZ) < halfL) {
+            const penX = halfW - Math.abs(localX);
+            const penZ = halfL - Math.abs(localZ);
+            let nx = 0;
+            let nz = 0;
+            if (penX < penZ) {
+              const sgn = localX >= 0 ? 1 : -1;
+              nx = lx * sgn;
+              nz = lz * sgn;
+            } else {
+              const sgn = localZ >= 0 ? 1 : -1;
+              nx = fx * sgn;
+              nz = fz * sgn;
+            }
+            const relVx = player.vx - a.vx;
+            const relVz = player.vz - a.vz;
+            const closing = -(relVx * nx + relVz * nz);
+            if (closing > 0.5 || penX > 0.14 || penZ > 0.14) {
+              playerCollision = {
+                agent: a,
+                normalX: nx,
+                normalZ: nz,
+                relSpeedMs: Math.max(closing, Math.hypot(relVx, relVz)),
+                contactX: (player.x + a.x) * 0.5,
+                contactZ: (player.z + a.z) * 0.5,
+              };
+            }
           }
         }
       }
@@ -1562,86 +982,41 @@ export class SmartTrafficManager {
     return playerCollision;
   }
 
-  /**
-   * Imperfect lane keeping: preferred offset + slow wander, corrected with
-   * a soft spring. Cars are never dead-centred robots.
-   */
-  private laneKeepingLateralVel(
-    a: TrafficAgent,
-    corridor: LaneCorridor,
-    dt: number
-  ): number {
-    const offset = clamp(
-      a.lateralOffset + a.wanderAmp * Math.sin(a.ageSec * a.wanderFreq + a.wanderPhase),
-      -0.5,
-      0.5
-    );
-    const targetX = corridor.laneXs[a.laneIndex] + offset * a.dir;
-    const err = targetX - a.x;
-    const lateralVel = clamp(err * 1.9, -0.85, 0.85);
-    a.x += lateralVel * dt;
-    return lateralVel;
-  }
-
-  private nudgeIfOccupied(agent: TrafficAgent, player: ExternalObstacle): void {
-    for (let attempt = 0; attempt < 6; attempt++) {
-      let conflict =
-        Math.abs(agent.x - player.x) < 3.0 && Math.abs(agent.z - player.z) < 28;
-      if (!conflict) {
-        for (let i = 0; i < this.agents.length; i++) {
-          const o = this.agents[i];
-          if (o.id === agent.id) continue;
-          if (Math.abs(agent.x - o.x) < 2.6 && Math.abs(agent.z - o.z) < 26) {
-            conflict = true;
-            break;
-          }
-        }
-      }
-      if (!conflict) return;
-      agent.z += 32 * agent.dir;
-    }
-  }
-
   private recycleAgent(agent: TrafficAgent, player: ExternalObstacle): void {
     const corridor = this.corridors[agent.corridorIndex];
     // A recycled slot is a new car with a new human driver.
     const driver = makeDriverProfile(this.rand);
     Object.assign(agent, driverFields(driver));
-    if (this.mode === 'lago') {
-      const L = LAGO_TRACK.totalLength;
-      const pq = queryLagoRoad(player.x, player.z);
-      const nextS = ((pq.s + 260 + this.rand() * 340) % L + L) % L;
-      const lat = corridor.laneXs[0];
-      const pose = lagoRoadToWorld(nextS, lat);
-      agent.splineS = nextS;
-      agent.splineLateral = lat;
-      agent.x = pose.x;
-      agent.y = pose.y;
-      agent.z = pose.z;
-      agent.yaw = agent.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
-      agent.desiredSpeed = corridor.laneSpeeds[0] * driver.desiredSpeedFactor;
-      agent.speed = agent.desiredSpeed;
-      agent.vx = Math.sin(agent.yaw) * agent.speed;
-      agent.vz = Math.cos(agent.yaw) * agent.speed;
-    } else {
-      const laneIdx = Math.floor(this.rand() * corridor.laneXs.length);
-      const laneX = corridor.laneXs[laneIdx];
-      const spawnAhead =
-        agent.dir === -1 || player.vz >= -2
-          ? player.z + 210 + this.rand() * 135
-          : player.z - 165 - this.rand() * 90;
-
-      agent.laneIndex = laneIdx;
-      agent.targetLaneIndex = laneIdx;
-      agent.x = laneX;
-      agent.y = 0;
-      agent.z = spawnAhead;
-      agent.yaw = agent.dir === 1 ? 0 : Math.PI;
-      agent.desiredSpeed = corridor.laneSpeeds[laneIdx] * driver.desiredSpeedFactor;
-      agent.speed = agent.desiredSpeed;
-      agent.vx = 0;
-      agent.vz = agent.speed * agent.dir;
+    const L = FOREST_TRACK.totalLength;
+    const pq = queryForestRoad(player.x, player.z);
+    // Respawn far along the loop in the agent's own travel direction
+    // relative to the player (380-700 m of spline distance: beyond the
+    // renderer's 520 m cull on straights, hidden by bends/fog before),
+    // nudged until no same-direction car is within 34 m.
+    let nextS = ((pq.s + agent.dir * (380 + this.rand() * 320)) % L + L) % L;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      let conflict = false;
+      for (const o of this.agents) {
+        if (o.id === agent.id || o.dir !== agent.dir || o.crashed) continue;
+        const ds = Math.abs(((o.splineS - nextS + L * 1.5) % L) - L * 0.5);
+        if (ds < 34) { conflict = true; break; }
+      }
+      if (!conflict) break;
+      nextS = ((nextS + agent.dir * 47) % L + L) % L;
     }
+    const lat = corridor.laneXs[0];
+    const pose = forestRoadToWorld(nextS, lat);
+    const speedFactor = this.mode === 'forest-mist' ? 0.85 : 1;
+    agent.splineS = nextS;
+    agent.splineLateral = lat;
+    agent.x = pose.x;
+    agent.y = pose.y;
+    agent.z = pose.z;
+    agent.yaw = agent.dir === 1 ? pose.yaw : pose.yaw + Math.PI;
+    agent.desiredSpeed = corridor.laneSpeeds[0] * speedFactor * driver.desiredSpeedFactor;
+    agent.speed = agent.desiredSpeed;
+    agent.vx = Math.sin(agent.yaw) * agent.speed;
+    agent.vz = Math.cos(agent.yaw) * agent.speed;
     agent.laneChangePhase = 'none';
     agent.signalLeft = false;
     agent.signalRight = false;
@@ -1662,9 +1037,5 @@ export class SmartTrafficManager {
     agent.steerAngleRad = 0;
     agent.accel = 0;
     agent.laneChangeCooldown = 1.5 + this.rand() * 2.5;
-
-    if (this.mode === 'highway') {
-      this.nudgeIfOccupied(agent, player);
-    }
   }
 }

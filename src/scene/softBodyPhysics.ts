@@ -7,16 +7,16 @@ import {
   DEFAULT_SUSPENSION_TUNING,
   GRID_MAP_SPEC,
   ImpactType,
+  OFFSET40_LOW_TROLLEY,
+  OFFSET40_LOW_WALL,
   PERMANENT_OBSTACLE_LANES,
+  SIDE_IMPACT_LOW,
   SuspensionTuning,
   crashExtensionEntryOffset,
   isCrashExtensionType,
 } from './carConfig';
 import { sampleSuspensionLanesHeight } from './suspensionLanes';
 import { getVehicleVFSettings, VehicleFundamentalsSim } from './vehicleFundamentals';
-import { LAGO_SPEC, sampleLagoGroundHeight, testLagoBarrierContact } from './lagoLayout';
-import { DOWNHILL_SPEC, groundHeightAt as downhillGroundHeightAt } from './buildDownhill';
-import { HIGHWAY_SPEC, testHighwayBarrierContact } from './highwayLayout';
 import {
   FOREST_SPEC,
   forestGroundHeightAt,
@@ -281,6 +281,30 @@ export interface MdbTrolleyState {
   height: number;
   groundY: number;
   wheelSpinRad: number;
+  /** Contact band of the honeycomb face (m above ground). */
+  faceYMin: number;
+  faceYMax: number;
+  crushCapM: number;
+  wheelRadiusM: number;
+  launchedSpeedKmh: number;
+  /** Measured trolley speed at first contact (0 before impact). */
+  impactSpeedKmh: number;
+}
+
+/** Hugo 2027-01-01: fixed low offset wall face state (never moves). */
+export interface OffsetLowWallState {
+  crushM: number;
+}
+
+export interface OffsetLowTrolleyState {
+  active: boolean;
+  /** Backward displacement from the painted start line, metres. */
+  offsetZ: number;
+  velocityZ: number;
+  crushM: number;
+  wheelSpinRad: number;
+  frameBendRad: number;
+  peakVelocityZ: number;
 }
 
 export interface CrashTelemetry {
@@ -989,64 +1013,21 @@ export class SoftBodyCarPhysics {
   // Permanent Proving Ground lane offset + Live BeamNG 4-Corner Suspension Tuning!
   public laneOffsetX = 0;
   public enableWorldObstacles = false;
-  /** When true, switches world collision & ground elevation to Lago di Sera Alpine Circuit */
-  public lagoMapMode = false;
-  /** When true, switches world bounds & guardrails to the Endless Divided Interstate Highway */
-  public highwayMapMode = false;
-  public downhillMapMode = false;
+  // Hugo 2026-12-31: only Grid + Forest maps remain.
   /** Forest Highway / Forest Mist (same loop, variant = direction+preset). */
   public forestMapMode = false;
   public forestVariant: ForestVariant = 'golden';
-
-  public setLagoMapMode(enabled: boolean): void {
-    this.lagoMapMode = enabled;
-    if (enabled) {
-      this.highwayMapMode = false;
-      this.forestMapMode = false;
-      this.enableWorldObstacles = false;
-      this.laneOffsetX = 0;
-    }
-  }
-
-  public setHighwayMapMode(enabled: boolean): void {
-    this.highwayMapMode = enabled;
-    if (enabled) {
-      this.lagoMapMode = false;
-      this.downhillMapMode = false;
-      this.forestMapMode = false;
-      this.enableWorldObstacles = false;
-      this.laneOffsetX = 0;
-    }
-  }
-
-  public setDownhillMapMode(enabled: boolean): void {
-    this.downhillMapMode = enabled;
-    if (enabled) {
-      this.lagoMapMode = false;
-      this.highwayMapMode = false;
-      this.forestMapMode = false;
-      this.enableWorldObstacles = false;
-      this.laneOffsetX = 0;
-    }
-  }
-
   public setForestMapMode(enabled: boolean, variant: ForestVariant = 'golden'): void {
     this.forestMapMode = enabled;
     this.forestVariant = variant;
     if (enabled) {
-      this.lagoMapMode = false;
-      this.highwayMapMode = false;
-      this.downhillMapMode = false;
       this.enableWorldObstacles = false;
       this.laneOffsetX = 0;
     }
   }
 
   private sampleCurrentGroundY(wx: number, wz: number): number {
-    if (this.lagoMapMode) return sampleLagoGroundHeight(wx, wz);
     if (this.forestMapMode) return forestGroundHeightAt(wx, wz);
-    if (this.downhillMapMode) return downhillGroundHeightAt(wx, wz);
-    if (this.highwayMapMode) return 0;
     if (this.enableWorldObstacles) return sampleWorldGroundHeight(wx, wz);
     return 0;
   }
@@ -1059,7 +1040,8 @@ export class SoftBodyCarPhysics {
    * (mass, engine torque curve, AWD/RWD drivetrain, gear ratios, redline, aero drag).
    */
   public setVehicleModel(modelId: CarModelId): void {
-    this.setVehicleClass(modelId === 'bmw-x7-m60i');
+    // Heavy-duty frame class: V8 SUV + off-road pickup (2,650 kg).
+    this.setVehicleClass(modelId === 'bmw-x7-m60i' || modelId === 'apex-offroad-pickup');
     if (this.vehicleModelId === modelId) return;
     this.vehicleModelId = modelId;
     const prevX = this.driveX;
@@ -1152,6 +1134,48 @@ export class SoftBodyCarPhysics {
     height: 0.90,
     groundY: 0.24,
     wheelSpinRad: 0,
+    faceYMin: 0.12,
+    faceYMax: 1.06,
+    crushCapM: 0.42,
+    wheelRadiusM: 0.34,
+    launchedSpeedKmh: 0,
+    impactSpeedKmh: 0,
+  };
+  // Hugo 2027-01-01 (21h15): Side Impact Low — same yellow trolley,
+  // parked east of its lane ready to charge the driver side low.
+  // Parked pose is the spawn pose (see reset()).
+  public sideLowTrolley: MdbTrolleyState = {
+    active: false,
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vz: 0,
+    mass: SIDE_IMPACT_LOW.massKg,
+    crushM: 0,
+    halfX: OFFSET40_LOW_TROLLEY.lengthM / 2,
+    halfZ: OFFSET40_LOW_TROLLEY.widthM / 2,
+    height: SIDE_IMPACT_LOW.faceYMax,
+    groundY: SIDE_IMPACT_LOW.faceYMin,
+    wheelSpinRad: 0,
+    faceYMin: SIDE_IMPACT_LOW.faceYMin,
+    faceYMax: SIDE_IMPACT_LOW.faceYMax,
+    crushCapM: 0.44,
+    wheelRadiusM: OFFSET40_LOW_TROLLEY.wheelRadiusM,
+    launchedSpeedKmh: 0,
+    impactSpeedKmh: 0,
+  };
+  public offsetLowWall: OffsetLowWallState = { crushM: 0 };
+  // Hugo 2027-01-01: wheeled yellow MPDB-style trolley for the low
+  // 40% offset lane. It starts on the obstacle line and rolls back.
+  public offsetLowTrolley: OffsetLowTrolleyState = {
+    active: true,
+    offsetZ: 0,
+    velocityZ: 0,
+    crushM: 0,
+    wheelSpinRad: 0,
+    frameBendRad: 0,
+    peakVelocityZ: 0,
   };
   public c2cRole: 'none' | 'player' | 'opponent' = 'none';
   private approachVx = 0;
@@ -3042,32 +3066,10 @@ export class SoftBodyCarPhysics {
 
   public reset(): void {
     const forestSpawn = this.forestMapMode ? forestSpawnFor(this.forestVariant) : null;
-    const sx = this.lagoMapMode
-      ? LAGO_SPEC.spawnX
-      : this.highwayMapMode
-        ? HIGHWAY_SPEC.spawnX
-        : this.downhillMapMode
-          ? DOWNHILL_SPEC.spawn.x
-          : forestSpawn
-            ? forestSpawn.x
-            : 0;
-    const sz = this.lagoMapMode
-      ? LAGO_SPEC.spawnZ
-      : this.highwayMapMode
-        ? HIGHWAY_SPEC.spawnZ
-        : this.downhillMapMode
-          ? DOWNHILL_SPEC.spawn.z
-          : forestSpawn
-            ? forestSpawn.z
-            : 0;
-    const sy = this.lagoMapMode
-      ? LAGO_SPEC.spawnY
-      : this.downhillMapMode
-        ? DOWNHILL_SPEC.spawn.y
-        : forestSpawn
-          ? forestSpawn.y
-          : 0;
-    const sYaw = this.lagoMapMode ? LAGO_SPEC.spawnYaw : forestSpawn ? forestSpawn.yaw : 0;
+    const sx = forestSpawn ? forestSpawn.x : 0;
+    const sz = forestSpawn ? forestSpawn.z : 0;
+    const sy = forestSpawn ? forestSpawn.y : 0;
+    const sYaw = forestSpawn ? forestSpawn.yaw : 0;
     const cosY = Math.cos(sYaw);
     const sinY = Math.sin(sYaw);
     for (const n of this.nodes) {
@@ -3245,11 +3247,64 @@ export class SoftBodyCarPhysics {
     this.mdb.vz = 0;
     this.mdb.crushM = 0;
     this.mdb.wheelSpinRad = 0;
+    this.mdb.launchedSpeedKmh = 0;
+    this.mdb.impactSpeedKmh = 0;
+    // Side Impact Low trolley back to its parked spawn pose, face
+    // restored: Repair/reset re-arms the test.
+    {
+      const laneX = PERMANENT_OBSTACLE_LANES['side-impact-low'];
+      const carZ = GRID_MAP_SPEC.wallFrontZ - SIDE_IMPACT_LOW.carCentreSouthM;
+      const t = this.sideLowTrolley;
+      t.active = false;
+      t.x =
+        laneX + BMW_DIMS.halfWidth + SIDE_IMPACT_LOW.spawnGapM + t.halfX;
+      t.y = 0;
+      t.z = carZ + SIDE_IMPACT_LOW.faceCentreForwardM;
+      t.vx = 0;
+      t.vz = 0;
+      t.crushM = 0;
+      t.wheelSpinRad = 0;
+      t.launchedSpeedKmh = 0;
+      t.impactSpeedKmh = 0;
+    }
+    this.offsetLowWall.crushM = 0;
+    this.offsetLowTrolley.active = true;
+    this.offsetLowTrolley.offsetZ = 0;
+    this.offsetLowTrolley.velocityZ = 0;
+    this.offsetLowTrolley.crushM = 0;
+    this.offsetLowTrolley.wheelSpinRad = 0;
+    this.offsetLowTrolley.frameBendRad = 0;
+    this.offsetLowTrolley.peakVelocityZ = 0;
     this.updateCabinReference();
   }
 
   public getMdbState(): MdbTrolleyState {
     return this.mdb;
+  }
+
+  public getOffsetLowTrolleyState(): OffsetLowTrolleyState {
+    return this.offsetLowTrolley;
+  }
+
+  public getSideLowTrolleyState(): MdbTrolleyState {
+    return this.sideLowTrolley;
+  }
+
+  public getOffsetLowWallState(): OffsetLowWallState {
+    return this.offsetLowWall;
+  }
+
+  private stepOffsetLowTrolley(h: number): void {
+    const trolley = this.offsetLowTrolley;
+    if (!trolley.active || trolley.velocityZ === 0) return;
+    trolley.offsetZ += trolley.velocityZ * h;
+    trolley.wheelSpinRad += (trolley.velocityZ * h) / OFFSET40_LOW_TROLLEY.wheelRadiusM;
+    // Rolling resistance plus bearing/driveline drag: a heavy test
+    // trolley rolls several metres, then settles instead of coasting
+    // through the proving ground.
+    const decel = 0.72 + Math.abs(trolley.velocityZ) * 0.16;
+    trolley.velocityZ = Math.max(0, trolley.velocityZ - decel * h);
+    if (trolley.velocityZ < 0.015) trolley.velocityZ = 0;
   }
 
   private applyVariationSeed(seed: number, maxLatOffsetM = 0.0045): void {
@@ -3454,15 +3509,25 @@ export class SoftBodyCarPhysics {
     const seed = variationSeed !== undefined ? variationSeed : ++this.crashVariationCounter;
     this.applyVariationSeed(seed, this.impactType === 'pole' || this.impactType === 'side-pole' ? 0.0035 : 0.0045);
 
-    // 1. Euro NCAP AE-MDB 90° Side Barrier Crash (1,400 kg trolley slams into driver side +X at z = 50 m!)
-    if (this.impactType === 'side-mdb') {
-      const arenaZ = 50.0;
+    // 1. Side barrier crashes: car parked, 1,400 kg trolley charges
+    // the driver side (+X) at the chosen test speed.
+    //  - side-mdb: Euro NCAP AE-MDB arena at z=50, tall face.
+    //  - side-impact-low (Hugo 2027-01-01): yellow low trolley in
+    //    its crash-zone lane, face 0.10-0.62 m (sill/lower doors),
+    //    preset 60 km/h, spawns a full gap east so Hugo sees it come.
+    if (this.impactType === 'side-mdb' || this.impactType === 'side-impact-low') {
+      const isLow = this.impactType === 'side-impact-low';
+      const trolley = isLow ? this.sideLowTrolley : this.mdb;
+      const carX = isLow ? this.laneOffsetX : 0;
+      const arenaZ = isLow
+        ? GRID_MAP_SPEC.wallFrontZ - SIDE_IMPACT_LOW.carCentreSouthM
+        : 50.0;
       const cosY = Math.cos(this.launchYawRad);
       const sinY = Math.sin(this.launchYawRad);
       for (const n of this.nodes) {
         const rotX = n.rx * cosY + n.rz * sinY;
         const rotZ = -n.rx * sinY + n.rz * cosY;
-        n.x = rotX + this.launchOffsetX;
+        n.x = rotX + carX + this.launchOffsetX;
         n.z = rotZ + arenaZ;
         n.prevX = n.x;
         n.prevZ = n.z;
@@ -3470,15 +3535,22 @@ export class SoftBodyCarPhysics {
         n.vy = 0;
         n.vz = 0;
       }
-      const gapM = instantDropDistanceM !== undefined ? Math.max(0.35, instantDropDistanceM) : 6.4;
-      this.mdb.active = true;
-      this.mdb.x = BMW_DIMS.halfWidth + this.mdb.halfX + gapM;
-      this.mdb.y = 0;
-      this.mdb.z = arenaZ + 0.14;
-      this.mdb.vx = -targetMs;
-      this.mdb.vz = 0;
-      this.mdb.crushM = 0;
-      this.mdb.wheelSpinRad = 0;
+      const defaultGapM = isLow ? SIDE_IMPACT_LOW.spawnGapM : 6.4;
+      const gapM =
+        instantDropDistanceM !== undefined
+          ? Math.max(0.35, instantDropDistanceM)
+          : defaultGapM;
+      trolley.active = true;
+      trolley.x = carX + BMW_DIMS.halfWidth + trolley.halfX + gapM;
+      trolley.y = 0;
+      trolley.z =
+        arenaZ + (isLow ? SIDE_IMPACT_LOW.faceCentreForwardM : 0.14);
+      trolley.vx = -targetMs;
+      trolley.vz = 0;
+      trolley.crushM = 0;
+      trolley.wheelSpinRad = 0;
+      trolley.launchedSpeedKmh = this.targetSpeedKmh;
+      trolley.impactSpeedKmh = 0;
       this.rigidTravelZ = arenaZ;
       this.currentSpeedMs = targetMs;
       this.prevCabinVz = 0;
@@ -3911,6 +3983,10 @@ export class SoftBodyCarPhysics {
       }
       return false;
     }
+    if (type === 'side-impact-low') {
+      // The charging trolley is the obstacle; no fixed wall here.
+      return false;
+    }
     if (type === 'side-mdb' || type === 'c2c-headon' || type === 'c2c-tbone') {
       return (
         n.z >= wallZ - 0.006 &&
@@ -3931,26 +4007,14 @@ export class SoftBodyCarPhysics {
     return false;
   }
 
-  private detectLagoBarrierHit(n: PhysicsNode): ImpactType | null {
-    const contact = testLagoBarrierContact(n.x, n.y, n.z);
-    return contact ? 'full' : null;
-  }
-
   private detectForestBarrierHit(n: PhysicsNode): ImpactType | null {
     const contact = testForestBarrierContact(n.x, n.y, n.z);
     return contact ? 'full' : null;
   }
 
   private detectWorldObstacleHit(n: PhysicsNode, wallZ: number, speedMs: number): ImpactType | null {
-    if (this.lagoMapMode) {
-      return this.detectLagoBarrierHit(n);
-    }
     if (this.forestMapMode) {
       return this.detectForestBarrierHit(n);
-    }
-    if (this.highwayMapMode) {
-      const contact = testHighwayBarrierContact(n.x, n.y, n.prevX);
-      return contact ? 'full' : null;
     }
     if (!this.enableWorldObstacles) {
       return this.wouldNodeHitTypeInLane(n, wallZ, this.impactType, this.laneOffsetX)
@@ -3992,46 +4056,17 @@ export class SoftBodyCarPhysics {
 
   private stepFreeDrive(dt: number, wallZ: number): boolean {
     const ctrl = this.drivingControls;
-    const sampleGround = this.lagoMapMode
-      ? (wx: number, wz: number) => sampleLagoGroundHeight(wx, wz)
-      : this.forestMapMode
-        ? (wx: number, wz: number) => forestGroundHeightAt(wx, wz)
-        : this.downhillMapMode
-        ? (wx: number, wz: number) => downhillGroundHeightAt(wx, wz)
-        : this.highwayMapMode
-        ? () => 0
-        : this.enableWorldObstacles
-          ? (wx: number, wz: number) => sampleWorldGroundHeight(wx, wz)
-          : () => 0;
+    const sampleGround = this.forestMapMode
+      ? (wx: number, wz: number) => forestGroundHeightAt(wx, wz)
+      : this.enableWorldObstacles
+        ? (wx: number, wz: number) => sampleWorldGroundHeight(wx, wz)
+        : () => 0;
 
-    // Step the complete Vehicle Fundamentals 4-wheel physics engine
-    const maxBoundX = this.lagoMapMode
-      ? LAGO_SPEC.worldHalfExtent
-      : this.forestMapMode
-        ? FOREST_SPEC.worldHalfExtent
-        : this.highwayMapMode
-        ? 24
-        : this.downhillMapMode
-          ? 380
-          : 286; // Grid floor is 600 m wide; suspension zone east x=186..271 must be reachable
-    const minBoundZ = this.lagoMapMode
-      ? -LAGO_SPEC.worldHalfExtent
-      : this.forestMapMode
-        ? -FOREST_SPEC.worldHalfExtent
-        : this.highwayMapMode
-        ? -1e7
-        : this.downhillMapMode
-          ? -200
-          : -160;
-    const maxBoundZ = this.lagoMapMode
-      ? LAGO_SPEC.worldHalfExtent
-      : this.forestMapMode
-        ? FOREST_SPEC.worldHalfExtent
-        : this.highwayMapMode
-        ? 1e7
-        : this.downhillMapMode
-          ? 1460
-          : 240;
+    const maxBoundX = this.forestMapMode
+      ? FOREST_SPEC.worldHalfExtent
+      : 286; // Grid floor is 600 m wide; suspension zone east x=186..271 must be reachable
+    const minBoundZ = this.forestMapMode ? -FOREST_SPEC.worldHalfExtent : -160;
+    const maxBoundZ = this.forestMapMode ? FOREST_SPEC.worldHalfExtent : 240;
     const vf = this.vfSim.step(dt, ctrl, this.suspensionTuning, sampleGround, maxBoundX, minBoundZ, maxBoundZ, {
       // Belly-vs-heightfield constraint on the Grid proving ground
       // (suspension lanes + axle-breaker ridges). Lago/highway keep
@@ -4249,7 +4284,7 @@ export class SoftBodyCarPhysics {
 
   /**
    * Triggers a realistic BeamNG-style soft-body collision impulse when the player strikes
-   * an AI traffic vehicle on the City or Endless Highway map.
+   * an AI traffic vehicle on the Forest loop.
    */
   public triggerTrafficCollision(
     normalX: number,
@@ -4679,42 +4714,6 @@ export class SoftBodyCarPhysics {
     this.pendingSparkEvents.push({ x, y, z, vx, vy, vz, intensity });
   }
 
-  private collideNodeWithLago(n: PhysicsNode): boolean {
-    const contact = testLagoBarrierContact(n.x, n.y, n.z);
-    if (!contact) return false;
-    const nx = contact.normalX;
-    const nz = contact.normalZ;
-    n.x = contact.hitX;
-    n.z = contact.hitZ;
-    const vn = n.vx * nx + n.vz * nz;
-    if (vn < 0) {
-      const carTang = Math.abs(-this.prevWorldCabinVx * nz + this.prevWorldCabinVz * nx);
-      n.abrasion = Math.min(1, n.abrasion + Math.min(0.42, Math.abs(vn) * 0.018 + carTang * 0.01));
-      if (carTang > 8.5) {
-        this.emitScrapeSpark(
-          n.x + nx * 0.05,
-          n.y,
-          n.z + nz * 0.05,
-          this.prevWorldCabinVx * 0.45 + nx * 2.6,
-          Math.max(1.2, Math.abs(n.vy) + 1.4),
-          this.prevWorldCabinVz * 0.45 + nz * 2.6,
-          clamp(carTang / 22, 0.4, 1.5)
-        );
-      }
-      // Realistic galvanized W-beam steel guardrail deflection & energy absorption
-      n.vx -= 1.12 * vn * nx;
-      n.vz -= 1.12 * vn * nz;
-      const tx = -nz;
-      const tz = nx;
-      const vt = n.vx * tx + n.vz * tz;
-      n.vx -= vt * 0.16 * tx;
-      n.vz -= vt * 0.16 * tz;
-      n.vy *= 0.82;
-      return true;
-    }
-    return false;
-  }
-
   private collideNodeWithForest(n: PhysicsNode): boolean {
     const contact = testForestBarrierContact(n.x, n.y, n.z);
     if (!contact) return false;
@@ -4751,27 +4750,12 @@ export class SoftBodyCarPhysics {
   }
 
   private collideNodeWithBarrier(n: PhysicsNode, wallZ: number): boolean {
-    if (this.lagoMapMode) {
-      return this.collideNodeWithLago(n);
-    }
     if (this.forestMapMode) {
       return this.collideNodeWithForest(n);
     }
-    if (this.highwayMapMode) {
-      const contact = testHighwayBarrierContact(n.x, n.y, n.prevX);
-      if (!contact) return false;
-      n.x = contact.hitX;
-      const vn = n.vx * contact.normalX;
-      if (vn < 0) {
-        n.vx -= vn * 1.24 * contact.normalX;
-      }
-      // Realistic guardrail steel scrape friction along Z
-      n.vz *= 0.94;
-      n.vy *= 0.85;
-      return true;
-    }
     if (
       this.impactType === 'side-mdb' ||
+      this.impactType === 'side-impact-low' ||
       this.impactType === 'c2c-headon' ||
       this.impactType === 'c2c-tbone'
     ) {
@@ -5578,6 +5562,176 @@ export class SoftBodyCarPhysics {
       return hit;
     }
 
+    if (this.impactType === 'offset40-low') {
+      // Hugo 2027-01-01 reference image: a yellow wheeled MPDB-style
+      // trolley, not a fixed block. True 40% overlap for the GT
+      // reference car; only nodes at/below the 0.62 m face engage,
+      // so the hood passes over. Contact crushes the honeycomb and
+      // transfers momentum into the 1,400 kg trolley, which rolls
+      // backward on its wheels with rolling resistance.
+      const trolley = this.offsetLowTrolley;
+      const edgeX = OFFSET40_LOW_TROLLEY.edgeX;
+      const maxX = edgeX + OFFSET40_LOW_TROLLEY.widthM;
+      const topY = OFFSET40_LOW_TROLLEY.faceYMax + 0.02;
+      const r = BARRIER_SPEC.cornerRadius;
+      const frontZ = wallZ + trolley.offsetZ;
+      const rearZ = frontZ + OFFSET40_LOW_TROLLEY.lengthM;
+      if (n.y > topY) return false;
+      if (n.x >= edgeX + r && n.x <= maxX) {
+        const faceZ = frontZ + 0.12 + trolley.crushM;
+        if (n.z >= frontZ && n.z <= rearZ) {
+          if (n.z > faceZ) n.z = faceZ + (n.z - faceZ) * 0.15;
+          const relVz = n.vz - trolley.velocityZ;
+          if (relVz > 0) {
+            n.abrasion = Math.min(1, n.abrasion + Math.min(0.42, relVz * 0.018));
+            // Per-node impulse is deliberately small: dozens of
+            // nodes contact over many substeps. The cap keeps the
+            // trolley heavy and prevents a catapult launch.
+            trolley.velocityZ = Math.min(
+              7.5,
+              trolley.velocityZ + relVz * 0.0016
+            );
+            trolley.peakVelocityZ = Math.max(trolley.peakVelocityZ, trolley.velocityZ);
+            trolley.crushM = Math.min(
+              0.38,
+              trolley.crushM + Math.min(0.0036, relVz * 0.00011)
+            );
+            trolley.frameBendRad = Math.min(0.035, trolley.crushM * 0.07);
+            n.vz = trolley.velocityZ * 0.92 - relVz * 0.025;
+            n.vx *= 0.72;
+            n.vy *= 0.76;
+            return true;
+          }
+        }
+        return false;
+      }
+      if (n.z >= frontZ && n.z <= rearZ) {
+        if (n.z <= frontZ + r) {
+          const cx = edgeX + r;
+          const cz = frontZ + r;
+          const dx = n.x - cx;
+          const dz = n.z - cz;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < r * r && dSq > 1e-10) {
+            const d = Math.sqrt(dSq);
+            const nx = dx / d;
+            const nz = dz / d;
+            n.x = cx + nx * r;
+            n.z = cz + nz * r;
+            const relVz = n.vz - trolley.velocityZ;
+            const vn = n.vx * nx + relVz * nz;
+            if (vn < 0) {
+              n.abrasion = Math.min(1, n.abrasion + Math.min(0.45, Math.abs(vn) * 0.024));
+              trolley.velocityZ = Math.min(
+                7.5,
+                trolley.velocityZ + Math.max(0, relVz) * 0.0009
+              );
+              trolley.peakVelocityZ = Math.max(trolley.peakVelocityZ, trolley.velocityZ);
+              n.vx -= 1.07 * vn * nx;
+              n.vz -= 1.07 * vn * nz;
+              n.vy *= 0.8;
+              return true;
+            }
+          }
+        } else if (n.x > edgeX) {
+          n.x = edgeX;
+          if (n.vx > 0) {
+            n.vx = -n.vx * 0.12;
+            n.vz *= 0.82;
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    if (this.impactType === 'offset40-low-wall') {
+      // Hugo 2027-01-01 (21h15): FIXED low offset wall — same true
+      // 40% overlap and 0.10-0.62 m honeycomb face as the wheeled
+      // trolley, but concrete behind it: the face crushes in place
+      // and the wall never recoils (no wheels). Hood passes over.
+      const wall = this.offsetLowWall;
+      const edgeX = OFFSET40_LOW_WALL.edgeX;
+      const maxX = edgeX + OFFSET40_LOW_WALL.faceWidthM;
+      const blockLeftX =
+        edgeX + OFFSET40_LOW_WALL.faceWidthM / 2 - OFFSET40_LOW_WALL.blockWidthM / 2;
+      const blockRightX =
+        edgeX + OFFSET40_LOW_WALL.faceWidthM / 2 + OFFSET40_LOW_WALL.blockWidthM / 2;
+      const blockFrontZ = wallZ + OFFSET40_LOW_WALL.faceDepthM;
+      const rearZ = blockFrontZ + OFFSET40_LOW_WALL.blockDepthM;
+      const topY = OFFSET40_LOW_WALL.faceYMax + 0.02;
+      const r = BARRIER_SPEC.cornerRadius;
+      if (n.y > topY) return false;
+      if (n.x >= edgeX + r && n.x <= maxX) {
+        const faceZ = wallZ + 0.18 + wall.crushM;
+        if (n.z >= wallZ && n.z <= rearZ) {
+          if (n.z > faceZ) n.z = faceZ + (n.z - faceZ) * 0.15;
+          if (n.vz > 0) {
+            n.abrasion = Math.min(1, n.abrasion + Math.min(0.42, n.vz * 0.018));
+            wall.crushM = Math.min(
+              0.38,
+              wall.crushM + Math.min(0.005, n.vz * 0.00016)
+            );
+            n.vz = -n.vz * 0.025;
+            n.vx *= 0.72;
+            n.vy *= 0.76;
+            return true;
+          }
+        }
+        return false;
+      }
+      if (n.z >= wallZ && n.z <= rearZ) {
+        if (n.z <= wallZ + r && n.x < edgeX + r) {
+          // Rounded driver-side corner, same glancing kick as the
+          // trolley / rigid offset barriers.
+          const cx = edgeX + r;
+          const cz = wallZ + r;
+          const dx = n.x - cx;
+          const dz = n.z - cz;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < r * r && dSq > 1e-10) {
+            const d = Math.sqrt(dSq);
+            const nx = dx / d;
+            const nz = dz / d;
+            n.x = cx + nx * r;
+            n.z = cz + nz * r;
+            const vn = n.vx * nx + n.vz * nz;
+            if (vn < 0) {
+              n.abrasion = Math.min(1, n.abrasion + Math.min(0.45, Math.abs(vn) * 0.024));
+              n.vx -= 1.07 * vn * nx;
+              n.vz -= 1.07 * vn * nz;
+              n.vy *= 0.8;
+              return true;
+            }
+          }
+        } else if (n.x > edgeX && n.x < maxX) {
+          // Side face of the honeycomb/block (car yawed into it).
+          n.x = edgeX;
+          if (n.vx > 0) {
+            n.vx = -n.vx * 0.12;
+            n.vz *= 0.82;
+            return true;
+          }
+        } else if (
+          n.x >= blockLeftX &&
+          n.x <= blockRightX &&
+          n.z >= blockFrontZ
+        ) {
+          // Concrete front beside the honeycomb face: rigid, the
+          // nose cannot pass through the block cheeks.
+          n.z = blockFrontZ;
+          if (n.vz > 0) {
+            n.abrasion = Math.min(1, n.abrasion + Math.min(0.42, n.vz * 0.018));
+            n.vz = -n.vz * 0.04;
+            n.vx *= 0.7;
+            n.vy *= 0.76;
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
     if (isCrashExtensionType(this.impactType)) {
       // West crash extension: spec-driven OBB/cylinder primitives.
       // Rigid (softness 0) = full positional projection + inelastic
@@ -5772,6 +5926,11 @@ export class SoftBodyCarPhysics {
         this.phase = 'impact';
         this.settledCalmTime = 0;
       } else {
+      // The wreck can settle while the barrier trolley is still
+      // rolling away; keep its wheels/friction alive independently.
+      if (this.impactType === 'offset40-low') {
+        this.stepOffsetLowTrolley(Math.min(0.05, Math.max(0.0001, dt)));
+      }
       // Allow realistic free-revving of S58 engine if car is immobilized (e.g. both rear drive wheels snapped off)
       if (this.engineFireIntensity < 0.35) {
         const targetRpm =
@@ -5835,17 +5994,23 @@ export class SoftBodyCarPhysics {
       if (!enteredImpact) return;
     }
 
-    // 0B. Euro NCAP Side AE-MDB Trolley Pre-Impact Approach (BMW parked at z = 50m, 1400 kg trolley approaches from +X)
+    // 0B. Side trolley pre-impact approach: guided straight run at
+    // the chosen speed from the spawn gap (side-mdb arena, or the
+    // Side Impact Low lane), free physics from first contact.
     if (
-      this.impactType === 'side-mdb' &&
+      (this.impactType === 'side-mdb' || this.impactType === 'side-impact-low') &&
       (this.phase === 'accelerating' || this.phase === 'cruising')
     ) {
-      const mdbFaceX = this.mdb.x - this.mdb.halfX;
-      const distToSide = mdbFaceX - BMW_DIMS.halfWidth;
+      const trolley =
+        this.impactType === 'side-impact-low' ? this.sideLowTrolley : this.mdb;
+      const carCentreX =
+        this.impactType === 'side-impact-low' ? this.laneOffsetX : 0;
+      const mdbFaceX = trolley.x - trolley.halfX;
+      const distToSide = mdbFaceX - (carCentreX + BMW_DIMS.halfWidth);
       if (distToSide > 0.025) {
-        const stepX = Math.min(distToSide - 0.005, Math.abs(this.mdb.vx) * clampedDt);
-        this.mdb.x -= stepX;
-        this.mdb.wheelSpinRad += stepX / 0.34;
+        const stepX = Math.min(distToSide - 0.005, Math.abs(trolley.vx) * clampedDt);
+        trolley.x -= stepX;
+        trolley.wheelSpinRad += stepX / trolley.wheelRadiusM;
         this.simTime += clampedDt;
         this.prevCabinVz = 0;
         this.prevWorldCabinVx = 0;
@@ -6025,6 +6190,7 @@ export class SoftBodyCarPhysics {
   private substepHitCount = 0;
 
   private stepPreContactSubstep(h: number, wallZ: number, impactType: ImpactType): void {
+    if (impactType === 'offset40-low') this.stepOffsetLowTrolley(h);
     const nodes = this.nodes;
     const nLen = nodes.length;
     this.simTime += h;
@@ -6056,24 +6222,32 @@ export class SoftBodyCarPhysics {
       }
     }
 
-    if (impactType === 'side-mdb' && this.mdb.active) {
-      this.mdb.x += this.mdb.vx * h;
-      this.mdb.wheelSpinRad += (-this.mdb.vx * h) / 0.34;
-      const honeyFaceX = this.mdb.x - this.mdb.halfX + this.mdb.crushM * 0.42;
-      const mdbMaxX = this.mdb.x + this.mdb.halfX;
-      const mdbMinZ = this.mdb.z - this.mdb.halfZ;
-      const mdbMaxZ = this.mdb.z + this.mdb.halfZ;
-      const mdbMaxY = this.mdb.height + 0.16;
+    const preTrolley =
+      impactType === 'side-impact-low'
+        ? this.sideLowTrolley
+        : impactType === 'side-mdb'
+          ? this.mdb
+          : null;
+    if (preTrolley && preTrolley.active) {
+      preTrolley.x += preTrolley.vx * h;
+      preTrolley.wheelSpinRad += (-preTrolley.vx * h) / preTrolley.wheelRadiusM;
+      const honeyFaceX = preTrolley.x - preTrolley.halfX + preTrolley.crushM * 0.42;
+      const mdbMaxX = preTrolley.x + preTrolley.halfX;
+      const mdbMinZ = preTrolley.z - preTrolley.halfZ;
+      const mdbMaxZ = preTrolley.z + preTrolley.halfZ;
       for (let i = 0; i < nLen; i++) {
         const n = nodes[i];
         if (
           n.z >= mdbMinZ &&
           n.z <= mdbMaxZ &&
-          n.y >= 0.12 &&
-          n.y <= mdbMaxY &&
+          n.y >= preTrolley.faceYMin &&
+          n.y <= preTrolley.faceYMax &&
           n.x >= honeyFaceX &&
           n.x <= mdbMaxX
         ) {
+          if (preTrolley.impactSpeedKmh === 0) {
+            preTrolley.impactSpeedKmh = Math.abs(preTrolley.vx) * 3.6;
+          }
           preHit = true;
           hitSumX += honeyFaceX;
           hitSumY += n.y;
@@ -6577,6 +6751,8 @@ export class SoftBodyCarPhysics {
     const isFrontalSev =
       this.impactType === 'full' ||
       this.impactType === 'offset40' ||
+      this.impactType === 'offset40-low' ||
+      this.impactType === 'offset40-low-wall' ||
       this.impactType === 'small25' ||
       this.impactType === 'pole' ||
       this.impactType === 'c2c-headon';
@@ -6657,6 +6833,7 @@ export class SoftBodyCarPhysics {
         if (
           downFoldEff &&
           this.impactType !== 'side-mdb' &&
+          this.impactType !== 'side-impact-low' &&
           this.impactType !== 'side-pole' &&
           !(this.impactType === 'pole' && !isFrontalSev)
         ) {
@@ -6728,6 +6905,7 @@ export class SoftBodyCarPhysics {
         !(
           downFoldEff &&
           (this.impactType === 'side-mdb' ||
+            this.impactType === 'side-impact-low' ||
             this.impactType === 'side-pole' ||
             (this.impactType === 'pole' && this.targetSpeedKmh < 100))
         )
@@ -6782,6 +6960,7 @@ export class SoftBodyCarPhysics {
           if (
             downFoldEff &&
             this.impactType !== 'side-mdb' &&
+            this.impactType !== 'side-impact-low' &&
             this.impactType !== 'side-pole' &&
             !(this.impactType === 'pole' && this.targetSpeedKmh < 100)
           ) {
@@ -7215,6 +7394,7 @@ export class SoftBodyCarPhysics {
     uprightWeight: number,
     wheelMask: number
   ): void {
+    if (impactType === 'offset40-low') this.stepOffsetLowTrolley(h);
     this.substepWallHit = false;
     this.substepHitSumX = 0;
     this.substepHitSumY = 0;
@@ -7255,9 +7435,7 @@ export class SoftBodyCarPhysics {
       // Impact solver ground: lane heightfield on the Grid (gated to
       // the suspension zone / axle-breaker lane so the 1000+ Hz node
       // loop stays cheap elsewhere), terrain on Lago, flat otherwise.
-      const groundY = this.lagoMapMode
-        ? sampleLagoGroundHeight(n.x, n.z)
-        : this.forestMapMode
+      const groundY = this.forestMapMode
           ? forestGroundHeightAt(n.x, n.z)
           : this.enableWorldObstacles &&
             ((n.x > 175 && n.x < 282 && n.z > 0 && n.z < 92) ||
@@ -7338,41 +7516,60 @@ export class SoftBodyCarPhysics {
     }
   }
 
-  private stepMdbImpact(h: number): void {
-    this.mdb.x += this.mdb.vx * h;
-    this.mdb.wheelSpinRad += (-this.mdb.vx * h) / 0.34;
-    this.mdb.vx *= Math.exp(-1.1 * h);
-    const mdbInvMass = 1 / this.mdb.mass;
-    const honeyFaceX = this.mdb.x - this.mdb.halfX + this.mdb.crushM * 0.42;
-    const mdbMaxX = this.mdb.x + this.mdb.halfX;
-    const mdbMinZ = this.mdb.z - this.mdb.halfZ;
-    const mdbMaxZ = this.mdb.z + this.mdb.halfZ;
-    const mdbMaxY = this.mdb.height + 0.16;
+  private stepMdbImpact(h: number, trolley: MdbTrolleyState = this.mdb): void {
+    // Low face (Side Impact Low): only the sill node row sits in the
+    // 0.10-0.62 m band, so the door/B-pillar load path above it and
+    // the floor crossmembers carry part of each impulse (below).
+    // Without that distribution the sill alone trips the car into a
+    // 35 deg roll + 60 deg yaw spin, nothing like the reference.
+    const isLowFace = trolley.faceYMax <= 0.65;
+    trolley.x += trolley.vx * h;
+    trolley.wheelSpinRad += (-trolley.vx * h) / trolley.wheelRadiusM;
+    trolley.vx *= Math.exp(-(isLowFace ? 1.55 : 1.1) * h);
+    const mdbInvMass = 1 / trolley.mass;
+    const honeyFaceX = trolley.x - trolley.halfX + trolley.crushM * 0.42;
+    const mdbMaxX = trolley.x + trolley.halfX;
+    const mdbMinZ = trolley.z - trolley.halfZ;
+    const mdbMaxZ = trolley.z + trolley.halfZ;
     const nodes = this.nodes;
     const nLen = nodes.length;
 
     for (let i = 0; i < nLen; i++) {
       const n = nodes[i];
-      if (n.z >= mdbMinZ && n.z <= mdbMaxZ && n.y >= 0.12 && n.y <= mdbMaxY && n.x >= honeyFaceX && n.x <= mdbMaxX) {
+      if (n.z >= mdbMinZ && n.z <= mdbMaxZ && n.y >= trolley.faceYMin && n.y <= trolley.faceYMax && n.x >= honeyFaceX && n.x <= mdbMaxX) {
         const pen = n.x - honeyFaceX;
-        const honeyYield = this.mdb.crushM < 0.42 ? 0.12 : 0.0;
+        const honeyYield =
+          trolley.crushM < trolley.crushCapM ? (isLowFace ? 0.22 : 0.12) : 0.0;
         n.x -= pen * (1 - honeyYield);
-        this.mdb.x += pen * 0.035;
-        const vRel = this.mdb.vx - n.vx;
+        trolley.x += pen * 0.035;
+        const vRel = trolley.vx - n.vx;
         if (vRel < 0) {
+          if (trolley.impactSpeedKmh === 0) {
+            trolley.impactSpeedKmh = Math.abs(trolley.vx) * 3.6;
+          }
           const j = (-1.05 * vRel) / (n.invMass + mdbInvMass);
           n.vx -= j * n.invMass;
-          this.mdb.vx += j * mdbInvMass;
+          trolley.vx += j * mdbInvMass;
+          if (isLowFace && n.iy === 0 && n.ix === 4) {
+            // Load path: door frame above + floor crossmember share
+            // the sill impulse, so the whole side moves together
+            // (intrusion at the door, car slides/pivots credibly).
+            const upper = this.getNode(1, n.iz, 4);
+            upper.vx -= j * upper.invMass * 0.55;
+            upper.x -= pen * 0.3;
+            const cross = this.getNode(0, n.iz, 3);
+            cross.vx -= j * cross.invMass * 0.3;
+          }
           n.vz *= 0.90;
           n.vy *= 0.90;
-          this.mdb.crushM = Math.min(0.42, this.mdb.crushM + Math.min(0.0028, Math.abs(vRel) * h * 0.55));
+          trolley.crushM = Math.min(trolley.crushCapM, trolley.crushM + Math.min(isLowFace ? 0.0042 : 0.0028, Math.abs(vRel) * h * (isLowFace ? 0.85 : 0.55)));
           const dmgAdd = Math.min(0.14, Math.abs(vRel) * 0.011);
           n.damage = Math.min(1, n.damage + dmgAdd);
           n.abrasion = Math.min(1, n.abrasion + dmgAdd * 0.95);
           if (Math.abs(n.vz) > 10.0) {
             this.emitScrapeSpark(
               honeyFaceX - 0.03, n.y, n.z,
-              -Math.abs(vRel) * 0.32, 1.8, (n.z - this.mdb.z) * 1.4,
+              -Math.abs(vRel) * 0.32, 1.8, (n.z - trolley.z) * 1.4,
               clamp(Math.abs(n.vz) / 22, 0.4, 1.5)
             );
           }
@@ -7852,10 +8049,16 @@ export class SoftBodyCarPhysics {
     // keeps its crown instead of standing up as a flat sheet — Hugo
     // 2026-12-26). While the car still moves, airflow makes it flap.
     const hoodOpenTarget = clamp(0.3 + (this.hoodLatchStrainPeak - 0.74) * 1.1, 0.3, 0.7);
+    // Aero flutter while the wreck still moves: frequency and
+    // amplitude grow with airflow (speed^2 lift under the panel),
+    // gravity torque pulls the panel back toward shut so it
+    // battens instead of freezing at a scripted angle.
+    const hoodAir = clamp(this.currentSpeedMs / 28, 0, 1);
     const hoodFlap =
-      Math.sin(this.simTime * 9.0) * clamp(this.currentSpeedMs / 18, 0, 1) * 2.4 +
-      this.currentG * 0.04;
-    this.stepHingePanel(this.hingedPanels.hood, evalDt, hoodOpenTarget, 0.8, 16, 4.2, hoodFlap);
+      Math.sin(this.simTime * (7 + hoodAir * 9)) * hoodAir * hoodAir * 5.2 +
+      this.currentG * 0.04 -
+      3.0 * Math.sin(this.hingedPanels.hood.angleRad + 0.12);
+    this.stepHingePanel(this.hingedPanels.hood, evalDt, hoodOpenTarget, 0.8, 16, 3.4, hoodFlap);
     this.stepHingePanel(this.hingedPanels.doorL, evalDt, clamp(0.22 + (this.targetSpeedKmh - 55) * 0.0035, 0.20, 0.72), 1.15, 14, 3.2, Math.max(0, rollKick));
     this.stepHingePanel(this.hingedPanels.doorR, evalDt, clamp(0.18 + (this.targetSpeedKmh - 65) * 0.0032, 0.16, 0.65), 1.15, 14, 3.2, Math.max(0, -rollKick));
     this.stepHingePanel(this.hingedPanels.trunk, evalDt, clamp(0.32 + (rolledOver ? 0.55 : 0.22), 0.28, 1.05), 1.35, 16, 3.2, Math.abs(rollKick) * 0.65);
@@ -7987,17 +8190,20 @@ export class SoftBodyCarPhysics {
     }
 
     this.simTime += h;
-    const isOpenWorldMap = this.lagoMapMode || this.highwayMapMode || this.forestMapMode;
+    const isOpenWorldMap = this.forestMapMode;
     const isBarrierScenario =
       !isOpenWorldMap &&
       (impactType === 'full' ||
         impactType === 'offset40' ||
+        impactType === 'offset40-low' ||
+        impactType === 'offset40-low-wall' ||
         impactType === 'small25' ||
         impactType === 'pole' ||
         impactType === 'side-pole');
     const isLateralMode =
       !isOpenWorldMap &&
       (impactType === 'side-mdb' ||
+        impactType === 'side-impact-low' ||
         impactType === 'side-pole' ||
         impactType === 'c2c-tbone');
     const uprightWeight = clamp((this.livePose.uy - 0.35) / 0.45, 0, 1);
@@ -8023,6 +8229,9 @@ export class SoftBodyCarPhysics {
 
     if (!isOpenWorldMap && impactType === 'side-mdb' && this.mdb.active) {
       this.stepMdbImpact(h);
+    }
+    if (!isOpenWorldMap && impactType === 'side-impact-low' && this.sideLowTrolley.active) {
+      this.stepMdbImpact(h, this.sideLowTrolley);
     }
     if (!isOpenWorldMap && (impactType === 'pole' || impactType === 'side-pole')) {
       this.stepPoleConstraints(wallZ, impactType);
@@ -8064,8 +8273,10 @@ export class SoftBodyCarPhysics {
     this.currentG = this.currentG + (instG - this.currentG) * alphaG;
     if (this.currentG > this.peakG) this.peakG = this.currentG;
     if (this.impactEndTime < 0) {
-      if (impactType === 'side-mdb') {
-        if (impactAgePre > 0.075 && Math.abs(this.mdb.vx - cabinVx) < 0.85) this.impactEndTime = this.simTime;
+      if (impactType === 'side-mdb' || impactType === 'side-impact-low') {
+        const trolleyVx =
+          impactType === 'side-impact-low' ? this.sideLowTrolley.vx : this.mdb.vx;
+        if (impactAgePre > 0.075 && Math.abs(trolleyVx - cabinVx) < 0.85) this.impactEndTime = this.simTime;
       } else if (impactType === 'side-pole') {
         if (Math.abs(cabinVz) <= 0.35) this.impactEndTime = this.simTime;
       } else if (this.carForwardSpeedMs <= 0.05) {
@@ -8086,6 +8297,8 @@ export class SoftBodyCarPhysics {
     const isBarrierScenario =
       this.impactType === 'full' ||
       this.impactType === 'offset40' ||
+      this.impactType === 'offset40-low' ||
+      this.impactType === 'offset40-low-wall' ||
       this.impactType === 'small25' ||
       this.impactType === 'pole' ||
       this.impactType === 'side-pole';
@@ -8156,6 +8369,9 @@ export class SoftBodyCarPhysics {
           }
           if (this.mdb.active) {
             this.mdb.vx = 0;
+          }
+          if (this.sideLowTrolley.active) {
+            this.sideLowTrolley.vx = 0;
           }
           this.currentSpeedMs = 0;
           this.prevCabinVz = 0;
@@ -9137,7 +9353,33 @@ export class SoftBodyCarPhysics {
       const nlx = Math.cos(this.driveYaw);
       const nlz = -Math.sin(this.driveYaw);
       worldX = this.driveX + nlx * bx + nfx * bz;
-      worldY = by + this.wheelGroundY[cornerIdx];
+      if (this.wheelGrounded[cornerIdx]) {
+        // Even grounded, the hub cannot stretch past full droop
+        // below its arch (one Cascade frame measured 7 m when the
+        // patch ground fell away under a still-"grounded" corner).
+        const p = this.livePose;
+        const sprungDeltaY = p.y - 0.65 + p.ry * bx + p.fy * bz;
+        worldY = Math.max(
+          by + this.wheelGroundY[cornerIdx],
+          by + sprungDeltaY - 0.18
+        );
+      } else {
+        // Hugo 2026-12-31: airborne wheel must HANG at full droop
+        // under its arch, not stay glued to the ground far below.
+        // Before, worldY always followed wheelGroundY, so on the
+        // giant Downhill the visual wheel stretched metres below
+        // the body (measured up to 19.7 m on Cascade) and the
+        // arch-cap min() in the controller rendered it on the
+        // ground, wrecking the bodywork look. Hang from the sprung
+        // corner (livePose), never below the actual ground.
+        const p = this.livePose;
+        const sprungDeltaY = p.y - 0.65 + p.ry * bx + p.fy * bz;
+        const droopM = this.isSuvFrame ? 0.16 : 0.11;
+        worldY = Math.max(
+          by + this.wheelGroundY[cornerIdx],
+          by + sprungDeltaY - droopM
+        );
+      }
       worldZ = this.driveZ + nlz * bx + nfz * bz;
     } else if (this.impactStartTime < 0) {
       // Exact rigid pose before physical impact contact (ZERO pre-impact wheel hub jump, tires stay grounded even when lifted/lowered!)
@@ -9581,6 +9823,7 @@ export class SoftBodyCarPhysics {
       (this.impactType === 'offset40' ||
         this.impactType === 'small25' ||
         this.impactType === 'side-mdb' ||
+        this.impactType === 'side-impact-low' ||
         this.impactType === 'side-pole' ||
         this.impactType === 'c2c-tbone' ||
         this.impactType === 'c2c-headon' ||

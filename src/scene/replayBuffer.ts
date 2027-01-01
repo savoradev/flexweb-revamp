@@ -40,7 +40,9 @@ export const REPLAY_TRAFFIC_STRIDE = 8;
 export const REPLAY_WHEEL_OFFSET = 0;
 export const REPLAY_WHEEL_STRIDE = 10;
 export const REPLAY_DAMAGE_OFFSET = 40;
-export const REPLAY_DAMAGE_STRIDE = 26;
+// 26 base slots + 9 low-obstacle trio slots (side trolley x/z/crush/
+// spin, offset trolley offsetZ/crush/spin/bend, wall crush).
+export const REPLAY_DAMAGE_STRIDE = 35;
 export const REPLAY_ANCHOR_OFFSET = REPLAY_DAMAGE_OFFSET + REPLAY_DAMAGE_STRIDE;
 export const REPLAY_MAX_ANCHORS = 8;
 export const REPLAY_ANCHOR_STRIDE = 8;

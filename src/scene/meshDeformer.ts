@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { BMW_DIMS, CRASH_EXTENSION_SPEC, GRID_MAP_SPEC, isCrashExtensionType } from './carConfig';
 import { JBeamGpuSkinningState } from './jbeamGpuSkinning';
 import { hoodOpenDisplacement, HoodPose } from './hoodPanel';
-import { sampleLagoGroundHeight } from './lagoLayout';
+import { forestGroundHeightAt } from './forestLayout';
 import {
   driftSmokeIntensity,
   frontSmokeIntensity,
@@ -659,12 +659,12 @@ export class CarMeshDeformer {
       // Start detached part at its EXACT live crumpled world position & orientation (ZERO teleport pop!)
       // Keep detached front parts visibly in front of solid barrier wall face so they never vanish inside concrete
       const isOpenWorld =
-        physics.enableWorldObstacles || physics.lagoMapMode || physics.highwayMapMode;
+        physics.enableWorldObstacles || physics.forestMapMode;
       const spawnCz =
         !isOpenWorld && physics.impactType === 'full'
           ? Math.min(cz, GRID_MAP_SPEC.wallFrontZ - Math.min(0.32, maxAbsZ * 0.72))
           : cz;
-      const terrainAtSpawn = physics.lagoMapMode ? sampleLagoGroundHeight(cx, spawnCz) : 0;
+      const terrainAtSpawn = physics.forestMapMode ? forestGroundHeightAt(cx, spawnCz) : 0;
       this.rotMat.identity();
       const minSpawnCy = computeExactGroundCentroidY(terrainAtSpawn, hullPts, this.rotMat.elements, 0.008);
       const detState: DetachedPartState = {
@@ -703,8 +703,7 @@ export class CarMeshDeformer {
     const impactType = physics?.impactType ?? 'full';
     const isFreeDriveWorld =
       physics?.enableWorldObstacles === true ||
-      physics?.lagoMapMode === true ||
-      physics?.highwayMapMode === true;
+      physics?.forestMapMode === true;
     const backstopOff = isCrashExtensionType(impactType)
       ? CRASH_EXTENSION_SPEC[impactType].backstopOffset
       : impactType === 'ramp'
@@ -719,7 +718,7 @@ export class CarMeshDeformer {
                 ? OBSTACLE_SPEC.bumps.backstopOffset
                 : impactType === 'pole' || impactType === 'side-pole'
                   ? 5.0
-                  : impactType === 'side-mdb' || impactType === 'c2c-headon' || impactType === 'c2c-tbone'
+                  : impactType === 'side-mdb' || impactType === 'side-impact-low' || impactType === 'c2c-headon' || impactType === 'c2c-tbone'
                     ? 12.0
                     : impactType === 'full'
                       ? 0
@@ -826,7 +825,7 @@ export class CarMeshDeformer {
 
       this.rotEuler.set(st.rx, st.ry, st.rz, 'YXZ');
       this.rotMat.makeRotationFromEuler(this.rotEuler);
-      const terrainY = physics?.lagoMapMode ? sampleLagoGroundHeight(st.cx, st.cz) : 0;
+      const terrainY = physics?.forestMapMode ? forestGroundHeightAt(st.cx, st.cz) : 0;
       let groundClearY = computeExactGroundCentroidY(terrainY, st.hullPts, this.rotMat.elements, 0.008);
 
       const { targetRx: targetFlatX, targetRz: targetFlatZ } = getDetachedPartRestAngles(
@@ -1086,8 +1085,7 @@ export class CarMeshDeformer {
 
       // NEVER clamp body vertices to the Grid Map's concrete wallZ (102.397 m) on Highway, Lago di Sera, or open-world traffic impacts!
       const clampToFrontWall =
-        !physics.lagoMapMode &&
-        !physics.highwayMapMode &&
+        !physics.forestMapMode &&
         physics.impactType === 'full' &&
         (!physics.isFreeDriveActive ||
           (Math.abs(physics.cabinCenterX - physics.laneOffsetX) <= GRID_MAP_SPEC.wallWidth * 0.5 + 1.2 &&
@@ -1981,12 +1979,13 @@ export class RigidAnchorSystem {
                 : physics.impactType === 'pole' || physics.impactType === 'side-pole'
                   ? 5.0
                   : physics.impactType === 'side-mdb' ||
+                      physics.impactType === 'side-impact-low' ||
                       physics.impactType === 'c2c-headon' ||
                       physics.impactType === 'c2c-tbone'
                     ? 12.0
                     : 0;
     const isFreeDriveWorld =
-      physics.enableWorldObstacles || physics.lagoMapMode || physics.highwayMapMode;
+      physics.enableWorldObstacles || physics.forestMapMode;
     const wallLimitZ = isFreeDriveWorld
       ? 1e6
       : GRID_MAP_SPEC.wallFrontZ + backstopOff - 0.14;
@@ -2024,7 +2023,7 @@ export class RigidAnchorSystem {
 
       // Detached headlight / wing mirror 3D rigid-body tumble + car-hull/pole/wall bounce + EXACT hull ground contact!
       const hull = this.getAnchorHull(a);
-      const terrainY = physics.lagoMapMode ? sampleLagoGroundHeight(a.group.position.x, a.group.position.z) : 0;
+      const terrainY = physics.forestMapMode ? forestGroundHeightAt(a.group.position.x, a.group.position.z) : 0;
       this.tmpEuler.set(a.group.rotation.x, a.group.rotation.y, a.group.rotation.z, 'YXZ');
       this.tmpMat.makeRotationFromEuler(this.tmpEuler);
       let groundY = computeExactGroundCentroidY(terrainY, hull, this.tmpMat.elements, 0.006);
@@ -2821,7 +2820,7 @@ export class CrashEffectsSystem {
   }> | null = null;
   // Skid-ribbon frame state (was three closures allocated per step).
   private skidDirtyFrame = false;
-  private skidLagoMode = false;
+  private skidForestMode = false;
   private skidWorldObstacles = false;
 
   constructor(steamTexture: THREE.CanvasTexture, maxAniso = 4) {
@@ -3722,7 +3721,7 @@ export class CrashEffectsSystem {
     floorOffsetY: number,
     bounceFactor: number,
     dragRate: number,
-    useLagoTerrain: boolean,
+    useForestTerrain: boolean,
     hasPole: boolean,
     poleX: number,
     poleZ: number
@@ -3770,7 +3769,7 @@ export class CrashEffectsSystem {
       p.ry += p.vry * dt;
       p.rz += p.vrz * dt;
 
-      const localFloorY = (useLagoTerrain ? sampleLagoGroundHeight(p.x, p.z) : 0) + floorOffsetY;
+      const localFloorY = (useForestTerrain ? forestGroundHeightAt(p.x, p.z) : 0) + floorOffsetY;
 
       if (p.y <= localFloorY) {
         p.y = localFloorY;
@@ -3932,8 +3931,8 @@ export class CrashEffectsSystem {
    *  lanes), ribbons hug the surface instead of floating at a fixed Y. */
   private skidGroundYAt(x: number, z: number): number {
     return (
-      (this.skidLagoMode
-        ? sampleLagoGroundHeight(x, z)
+      (this.skidForestMode
+        ? forestGroundHeightAt(x, z)
         : this.skidWorldObstacles
           ? sampleWorldGroundHeight(x, z)
           : 0) + 0.009
@@ -4036,9 +4035,9 @@ export class CrashEffectsSystem {
 
   public step(dt: number, physics: SoftBodyCarPhysics, cachedTelemetry?: CrashTelemetry): boolean {
     let anyActive = false;
-    const useLago = physics.lagoMapMode;
+    const useForest = physics.forestMapMode;
     const isFreeDriveWorld =
-      physics.enableWorldObstacles || physics.lagoMapMode || physics.highwayMapMode;
+      physics.enableWorldObstacles || physics.forestMapMode;
     const hasPole =
       !isFreeDriveWorld &&
       (physics.impactType === 'pole' || physics.impactType === 'side-pole');
@@ -4054,7 +4053,7 @@ export class CrashEffectsSystem {
         0.010,
         0.24,
         9.0,
-        useLago,
+        useForest,
         hasPole,
         poleX,
         poleZ
@@ -4072,7 +4071,7 @@ export class CrashEffectsSystem {
         0.009,
         0.26,
         9.2,
-        useLago,
+        useForest,
         hasPole,
         poleX,
         poleZ
@@ -4090,7 +4089,7 @@ export class CrashEffectsSystem {
         0.012,
         0.22,
         9.8,
-        useLago,
+        useForest,
         hasPole,
         poleX,
         poleZ
@@ -4108,7 +4107,7 @@ export class CrashEffectsSystem {
         0.009,
         0.24,
         9.4,
-        useLago,
+        useForest,
         hasPole,
         poleX,
         poleZ
@@ -4142,7 +4141,7 @@ export class CrashEffectsSystem {
         s.vy -= 11.2 * dt;
         s.x += s.vx * dt;
         s.y += s.vy * dt;
-        const sparkFloorY = (useLago ? sampleLagoGroundHeight(s.x, s.z) : 0) + 0.018;
+        const sparkFloorY = (useForest ? forestGroundHeightAt(s.x, s.z) : 0) + 0.018;
         if (s.y < sparkFloorY) {
           s.y = sparkFloorY;
           if (s.vy < -0.6) {
@@ -4185,7 +4184,7 @@ export class CrashEffectsSystem {
         0.008,
         0.30,
         9.2,
-        useLago,
+        useForest,
         hasPole,
         poleX,
         poleZ
@@ -4718,7 +4717,7 @@ export class CrashEffectsSystem {
       physics.cabinCenterY < 1.15;
 
     this.skidDirtyFrame = false;
-    this.skidLagoMode = physics.lagoMapMode;
+    this.skidForestMode = physics.forestMapMode;
     this.skidWorldObstacles = physics.enableWorldObstacles;
     this.skidClock += dt;
     if (canSkidDrive || canSkidImpact) {

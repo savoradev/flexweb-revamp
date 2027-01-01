@@ -138,71 +138,6 @@ test('T opens the trunk, Shift+T cycles slow-mo, help list agrees', () => {
   assert.ok(hud.includes("'Open Trunk (T)'"), 'trunk button title');
 });
 
-test('Lago Day: frank-day sun geometry, env and headlight boost', () => {
-  const lago = read('./buildLago.ts');
-  const m = lago.match(/const sunOffset = new THREE\.Vector3\((-?[\d.]+), ([\d.]+), ([\d.]+)\)/);
-  assert.ok(m, 'shared Lago sunOffset');
-  const [x, y, z] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const elevationDeg = (Math.atan2(y, Math.hypot(x, z)) * 180) / Math.PI;
-  // Was 15.6 deg, iter4 49 deg — still shaded, because solid canopies
-  // overhung the spawn asphalt. Iter5: ~65 deg near-axial sun plus
-  // canopy clearance (below) at the same exposure/key/hemi.
-  assert.ok(elevationDeg > 60, `sun elevation ${elevationDeg.toFixed(1)} deg`);
-  assert.ok(!lago.includes('new THREE.Vector3(-24, 15, 48)'), 'golden-hour offset gone');
-  assert.ok(!lago.includes('new THREE.Vector3(-20, 46, 34);'), 'iter4 sun gone');
-  // Canopy clearance: roadside crowns (oak radius 6.9*sc, birch
-  // 4.7*sc, plus inward lean shift) must clear 8.6 m from the road
-  // centreline — 3.8 m beyond the asphalt edge (half-width 4.8 m) —
-  // so the spawn corridor is sunlit with a real sky band overhead.
-  assert.ok(
-    lago.includes('const canopyRadius = (isBirch ? 4.7 : 6.9) * sc;'),
-    'canopy radius model'
-  );
-  assert.ok(
-    lago.includes('const minDistOut = 8.6 + canopyRadius + leanShift;'),
-    'canopy edge clearance 8.6 m'
-  );
-  // Shadow geometry: a 12 m canopy shadow offset at this sun stays
-  // mostly along the road, so cleared crowns cannot re-shade it.
-  const shadowOffX = Math.abs((12 * x) / y);
-  assert.ok(shadowOffX < 2, `12 m canopy shadow lateral offset ${shadowOffX.toFixed(2)} m`);
-  // Deeper day sky/fog (pale horizon slot was part of the bug).
-  assert.ok(lago.includes("skyUniforms.uZenith.value.set('#1f62ad')"), 'deep zenith');
-  assert.ok(lago.includes("skyUniforms.uHorizon.value.set('#c4e0ee')"), 'less pale horizon');
-  assert.ok(lago.includes('fogObj.density = 0.0013'), 'lighter day fog');
-  assert.ok(lago.includes('uLeafSunDir: { value: sunDir }'), 'leaf sun aligned');
-  assert.ok(lago.includes('uSunDir: { value: sunDir }'), 'sky/water sun aligned');
-  assert.ok(lago.includes('const keyLightOffset = sunOffset;'), 'key light aligned');
-  // Iter3 values kept; bloom threshold untouched elsewhere.
-  assert.ok(lago.includes(': 1.22; // frank daylight'), 'exposure 1.22 kept');
-  assert.ok(lago.includes('keyLight.intensity = 3.6;'), 'key 3.6 kept');
-  assert.ok(lago.includes('hemiLight.intensity = 1.45;'), 'hemi 1.45 kept');
-  // Displayed env base matches the promised environmentIntensityBase.
-  assert.ok(lago.includes('let displayedEnvBase = 1.3;'), 'env base 1.3 displayed');
-
-  const studio = read('./buildStudio.ts');
-  // Iter5: env PMREM aligned with Lago key (-8, 68, 30) / zenith #1f62ad.
-  assert.ok(
-    studio.includes("new THREE.Vector3(-8, 68, 30).normalize()"),
-    'env PMREM sun aligned with Lago key'
-  );
-  assert.ok(!studio.includes("'#274b63'"), 'dark blue-hour Lago env zenith gone');
-  assert.ok(studio.includes("isLago ? '#1f62ad'"), 'Lago env zenith aligned');
-
-  const ctrl = read('./BMWSceneController.ts');
-  assert.ok(
-    // Forest maps share Lago's near-zero daylight headlight boost.
-    ctrl.includes("this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.06 : 0.45"),
-    'Lago frank-day headlight boost near zero'
-  );
-  assert.ok(
-    ctrl.includes('Math.min(0.03 + nightBoost * 0.17, nightBoost * 0.24)'),
-    'halo floor scales with boost'
-  );
-  const grade = read('./stradaGrade.ts');
-  assert.ok(/1\.35/.test(grade), 'bloom threshold 1.35 kept');
-});
-
 test('Trunk pose resets beside hood/doors (spare invisible desync)', () => {
   // 2026-12-29: fresh-session captures (software GL and Mac-like
   // shadows/bloom) show the spare clearly; the Mac bug was session
@@ -235,7 +170,7 @@ test('Trunk pose resets beside hood/doors (spare invisible desync)', () => {
   // slow-motion at software frame rates, captures showed a shut lid).
   assert.ok(
     ctrl.includes(
-      'this.currentTrunkAngle = next.trunkOpen ? TRUNK_OPEN_ANGLE_RAD : 0;'
+      'this.currentTrunkAngle = next.trunkOpen ? this.trunkOpenAngleRad() : 0;'
     ),
     'software-GL trunk snap in updateState'
   );

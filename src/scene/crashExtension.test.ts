@@ -43,8 +43,16 @@ function launchAndRun(type: (typeof CRASH_EXTENSION_TYPES)[number], kmh: number,
 }
 
 test('Crash extension organisation: 18 m rhythm west, suspension buffer intact', () => {
-  const lanes = CRASH_EXTENSION_TYPES.map((t) => PERMANENT_OBSTACLE_LANES[t]);
+  // West extension lanes (the low-obstacle trio sits east).
+  const lanes = CRASH_EXTENSION_TYPES.filter(
+    (t) => t !== 'offset40-low' && t !== 'offset40-low-wall'
+  ).map((t) => PERMANENT_OBSTACLE_LANES[t]);
   assert.deepEqual(lanes, [-166, -184, -202, -220, -238, -256, -274]);
+  // Low trio east, compact 9 m rhythm, suspension untouched.
+  assert.equal(PERMANENT_OBSTACLE_LANES['offset40-low-wall'], 157);
+  assert.equal(PERMANENT_OBSTACLE_LANES['offset40-low'], 166);
+  assert.equal(PERMANENT_OBSTACLE_LANES['side-impact-low'], 175);
+  assert.ok(PERMANENT_OBSTACLE_LANES['side-impact-low'] + 4.5 <= 180.5);
   // Continues the existing row rhythm from double-wedge (-148).
   assert.equal(PERMANENT_OBSTACLE_LANES['double-wedge'] - lanes[0], CRASH_ZONE.laneSpacing);
   for (let i = 1; i < lanes.length; i++) {

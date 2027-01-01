@@ -1,4 +1,4 @@
-import { CarModelId, PaintFinish, ShowroomState } from './carConfig';
+import { CarModelId, getCarModel, PaintFinish, ShowroomState } from './carConfig';
 
 export interface PaintDamageMaterialParams {
   roughness: number;
@@ -27,8 +27,10 @@ export function buildMapSwitchShowroomState(liveState: ShowroomState): ShowroomS
 
 /**
  * Builds the ShowroomState after switching vehicles (model swap or fleet switch).
- * Preserves the selected paint color identically while forcing doors closed and
- * steering/wheel-spin reset so no previous vehicle state carries over.
+ * Preserves the selected paint color identically (unless the target car
+ * declares a factory defaultPaint, e.g. the red Classic Hatch) while
+ * forcing doors closed and steering/wheel-spin reset so no previous
+ * vehicle state carries over.
  */
 export function buildVehicleSwitchShowroomState(
   liveState: ShowroomState,
@@ -37,6 +39,9 @@ export function buildVehicleSwitchShowroomState(
   return {
     ...liveState,
     carModel: nextCarModel ?? liveState.carModel,
+    paint:
+      (nextCarModel ? getCarModel(nextCarModel).defaultPaint : undefined) ??
+      liveState.paint,
     doorsOpen: false,
     hoodOpen: false,
     trunkOpen: false,

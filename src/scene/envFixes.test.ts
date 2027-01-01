@@ -10,35 +10,13 @@ import { readFileSync } from 'node:fs';
 const read = (name: string) =>
   readFileSync(new URL(name, import.meta.url), 'utf8');
 
-test('Lago foliage is desaturated/cooled per condition, strongest at night', () => {
-  const lago = read('./buildLago.ts');
-  const desats = [...lago.matchAll(/uLeafDesat\.value = ([\d.]+)/g)].map((m) =>
-    Number(m[1])
-  );
-  // night, snow, rain, frank daylight (was blue-hour dusk)
-  assert.deepEqual(desats, [0.55, 0.45, 0.38, 0.08]);
-  assert.ok(lago.includes('uLeafTint'));
-  assert.ok(lago.includes("diffuseColor.rgb =\n               mix(diffuseColor.rgb, vec3(leafLuma), uLeafDesat) * uLeafTint;"));
-  // Canopy env reflection contained (was full scene env = bright at night).
-  assert.ok(lago.includes('envMapIntensity: 0.35'));
-});
-
 test('taillight ground halo is contained, wet streaks stay', () => {
   const ctrl = read('./BMWSceneController.ts');
   assert.ok(ctrl.includes("mode === 'full' ? 15"));
   assert.ok(ctrl.includes('Math.PI * 0.30'));
   assert.ok(!ctrl.includes("mode === 'full' ? 28"));
-  const lago = read('./buildLago.ts');
-  assert.ok(lago.includes('tailMat.opacity = 0.36'));
-  assert.ok(!lago.includes('tailMat.opacity = 0.72'));
   // Wet reflection streaks still exist, narrower and longer.
   assert.ok(ctrl.includes('new THREE.PlaneGeometry(1.35, 6.4)'));
-});
-
-test('contact shadow: Highway gets per-tire patches like Lago', () => {
-  const highway = read('./buildHighway.ts');
-  assert.ok(highway.includes('updateCarWheelShadows(wheels'));
-  assert.ok(highway.includes('map: textures.wheelShadow'));
 });
 
 test('cockpit eye sits lower and further back, gaze raised', () => {
@@ -81,15 +59,4 @@ test('Mac playtest env fixes: droplets, headlight hotspot, Lago day, gantry sign
   const grade = read('./stradaGrade.ts');
   assert.ok(/1\.35/.test(grade), 'bloom threshold 1.35 kept');
 
-  const lago = read('./buildLago.ts');
-  // Day lifted, road/barrier contained.
-  assert.ok(lago.includes('hemiLight.intensity = 1.45'), 'Lago frank-day hemi');
-  assert.ok(lago.includes("color: '#8d97a1'"), 'rail no longer near-white');
-  assert.ok(lago.includes('currentNight ? 0.68 : 0.22'), 'day road wetness contained');
-
-  const highway = read('./buildHighway.ts');
-  // Gantry sign: plain back (no mirrored EXIT), contained env wash.
-  assert.ok(highway.includes('signBackMat'), 'plain sign back/edges');
-  assert.ok(highway.includes('envMapIntensity: 0.25'), 'sign face env contained');
-  assert.ok(highway.includes('c.width = 2048'), 'sign texture resolution up');
 });

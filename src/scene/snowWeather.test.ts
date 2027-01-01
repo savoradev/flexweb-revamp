@@ -225,7 +225,7 @@ test('accumulation reaches shaders/grip at high fps (per-frame delta gate regres
   assert.ok(!ctrl.includes('prevGround'), 'per-frame delta gate removed');
   // Early dusting terms: perceptible whitening in the first seconds
   // of the slow build, on every ground shader and the car body.
-  for (const f of ['./buildStudio.ts', './buildLago.ts', './buildHighway.ts']) {
+  for (const f of ['./buildStudio.ts']) {
     const src = readFileSync(new URL(f, import.meta.url), 'utf8');
     assert.ok(
       src.includes('smoothstep(0.01, 0.16, uSnowAmount) * 0.18'),

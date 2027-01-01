@@ -723,7 +723,7 @@ test('BeamNG Free-Drive: S58 acceleration, ZF 8-speed upshifts, steering yaw, br
   assert.ok(tImpact.frontalCrushCm >= 30, `Free-drive wall collision must crush front structure (>=30cm), got ${tImpact.frontalCrushCm.toFixed(1)}cm`);
 });
 
-test('Garage contains only real 3D HD models with generic debadged names (7 cars)', () => {
+test('Garage contains only real 3D HD models with generic debadged names (9 cars)', () => {
   const ids = CAR_MODELS.map((m) => m.id);
   assert.deepEqual(ids, [
     'bmw-m4-gltf',
@@ -733,11 +733,13 @@ test('Garage contains only real 3D HD models with generic debadged names (7 cars
     'apex-muscle-demon',
     'apex-hyper-gt',
     'apex-classic-sedan',
+    'apex-classic-hatch',
+    'apex-offroad-pickup',
   ]);
   for (const m of CAR_MODELS) {
     assert.ok(m.modelUrl.length > 0, `Model ${m.id} must have a valid 3D modelUrl`);
     assert.ok(
-      !/bmw|mercedes|benz|dodge|challenger|bugatti|chiron/i.test(m.name + m.shortLabel),
+      !/bmw|mercedes|benz|dodge|challenger|bugatti|chiron|volkswagen|golf|ford|raptor|f-?150/i.test(m.name + m.shortLabel),
       `Garage name must stay generic (no brand): ${m.name}`
     );
   }
@@ -1279,61 +1281,6 @@ test('Direct wall impacts emit zero sparks, high-speed scrapes spark, and 100% w
     scrapeSparks += scrape.drainScrapeSparkEvents().length;
   }
   assert.ok(scrapeSparks >= 15, `High-speed offset40 edge scrape (140 km/h) must emit sparks (>=15), got ${scrapeSparks}`);
-});
-
-test('Lago di Sera Alpine Circuit: Bosco Verde spawn, rolling road elevation, and real JBeam guardrail collisions', async () => {
-  const { LAGO_SPEC, LAGO_TRACK, queryLagoRoad, sampleLagoGroundHeight, testLagoBarrierContact } =
-    await import('./lagoLayout');
-  assert.ok(LAGO_TRACK.totalLength > 1400, `Expected >1400m alpine loop, got ${LAGO_TRACK.totalLength.toFixed(0)}m`);
-  const spawnQ = queryLagoRoad(LAGO_SPEC.spawnX, LAGO_SPEC.spawnZ);
-  assert.equal(spawnQ.zone, 'bosco', 'Spawn must be inside Bosco Verde forest section');
-  assert.ok(Math.abs(spawnQ.lateral - LAGO_SPEC.forwardLaneLateral) < 0.25, 'Spawn must align with right-hand forward lane');
-  assert.ok(
-    Math.abs(sampleLagoGroundHeight(LAGO_SPEC.spawnX, LAGO_SPEC.spawnZ) - LAGO_SPEC.spawnY) < 0.08,
-    'Spawn ground height must match LAGO_SPEC.spawnY'
-  );
-  assert.equal(
-    testLagoBarrierContact(LAGO_SPEC.spawnX, LAGO_SPEC.spawnY + 0.5, LAGO_SPEC.spawnZ),
-    null,
-    'Center of right-hand lane must have clear guardrail margin'
-  );
-
-  // 1. Driving forward along Bosco Verde stays on elevated road with finite suspension height
-  const cruise = new SoftBodyCarPhysics();
-  cruise.setLagoMapMode(true);
-  cruise.startFreeDrive();
-  cruise.setDrivingControls({ throttle: 1, brake: 0, steer: 0, handbrake: false });
-  for (let f = 0; f < 110; f++) {
-    cruise.step(1 / 60);
-  }
-  const cruiseTel = cruise.getTelemetry();
-  assert.equal(cruiseTel.phase, 'driving', `Initial Bosco Verde cruise must stay clear of walls, got phase=${cruiseTel.phase}`);
-  const movedDist = Math.hypot(cruise.cabinCenterX - LAGO_SPEC.spawnX, cruise.cabinCenterZ - LAGO_SPEC.spawnZ);
-  assert.ok(movedDist > 12, `Car must advance >12m down Bosco Verde in 1.8s, got ${movedDist.toFixed(1)}m`);
-  const curGroundY = sampleLagoGroundHeight(cruise.cabinCenterX, cruise.cabinCenterZ);
-  assert.ok(
-    cruise.cabinCenterY > curGroundY + 0.3 && cruise.cabinCenterY < curGroundY + 1.4,
-    `Car must ride flush above elevated mountain road (y=${cruise.cabinCenterY.toFixed(2)}, roadY=${curGroundY.toFixed(2)})`
-  );
-
-  // 2. Steering hard into the galvanized steel guardrail triggers real JBeam soft-body impact without tunneling
-  const crash = new SoftBodyCarPhysics();
-  crash.setLagoMapMode(true);
-  crash.startFreeDrive();
-  crash.setDrivingControls({ throttle: 1, brake: 0, steer: 0, handbrake: false });
-  for (let f = 0; f < 70; f++) crash.step(1 / 60);
-  crash.setDrivingControls({ throttle: 1, brake: 0, steer: -0.85, handbrake: false });
-  let impacted = false;
-  for (let f = 0; f < 180; f++) {
-    crash.step(1 / 60);
-    if (crash.phase === 'impact' || crash.phase === 'settled') impacted = true;
-  }
-  const crashTel = crash.getTelemetry();
-  assert.equal(impacted, true, 'Steering at speed into Lago di Sera guardrail must trigger soft-body crash');
-  assert.ok(crashTel.peakG >= 8, `Guardrail impact must register real deceleration (>=8G), got ${crashTel.peakG.toFixed(1)}G`);
-  for (const n of crash.nodes) {
-    assert.ok(Number.isFinite(n.x) && Number.isFinite(n.y) && Number.isFinite(n.z), 'Lago crash nodes must stay finite');
-  }
 });
 
 test('Prompt 3 Crash Finesse Suite: 64 frontal, 100 pole, 200 frontal cabin crush, rollover, persistent mechanical damage & Repair reset', () => {

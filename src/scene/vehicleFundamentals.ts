@@ -580,6 +580,34 @@ const classicEngine: EngineSettings = {
   inertia: 0.15,
 };
 
+// Classic Hatch 1.8L 16V naturally aspirated I4 (139 PS / 168 N·m,
+// peak torque high in the rev range, 7,200 rpm limit)
+const hatchEngine: EngineSettings = {
+  maxTorque: 168,
+  torqueCurve: new Curve([
+    key(0, 0.35, 1.2),
+    key(0.25, 0.72, 0.9),
+    key(0.45, 0.92, 0.3),
+    key(0.64, 1.0, 0.0),
+    key(0.85, 0.94, -0.3),
+    key(0.97, 0.82, -0.9),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 900,
+  maxRpm: 7200,
+  engineBrakeTorque: 42,
+  inertia: 0.12,
+};
+
+// Period performance tire (195/50R15): a touch more bite than touring
+const hatchTire: TireSettings = {
+  longitudinal: new Curve([key(0, 0, 7.4), key(0.15, 1.04), key(1, 0.76, 0.007)]),
+  lateral: new Curve([key(0, 0, 16.5), key(0.075, 1.05), key(0.22, 0.99), key(1, 0.78)]),
+  longitudinalRelaxationLength: 0.018,
+  lateralRelaxationLength: 0.013,
+  rollingResistance: 0.012,
+};
+
 const luxGearbox: GearboxSettings = {
   gearRatios: [5.35, 3.24, 2.25, 1.64, 1.21, 1.0, 0.865, 0.72, 0.6],
   reverseRatio: 4.8,
@@ -595,6 +623,15 @@ const classicGearbox: GearboxSettings = {
   finalDriveRatio: 3.27,
   shiftUpRpm: 5800,
   shiftDownRpm: 2000,
+};
+
+// Classic Hatch close-ratio 5-speed manual (real GTI 16V ratios)
+const hatchGearbox: GearboxSettings = {
+  gearRatios: [3.45, 2.12, 1.44, 1.13, 0.89],
+  reverseRatio: 3.67,
+  finalDriveRatio: 3.67,
+  shiftUpRpm: 7000,
+  shiftDownRpm: 2600,
 };
 
 const muscleGearbox: GearboxSettings = {
@@ -782,6 +819,150 @@ export const CLASSIC_SEDAN_VF_SETTINGS: VehicleSettings = {
   },
 };
 
+export const CLASSIC_HATCH_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 990,
+  yawInertia: 1450,
+  centerOfMass: { x: 0, y: 0.48, z: 0.45 },
+  turningCircle: 10.7,
+  turnCenter: -0.896,
+  maxBrakeTorque: 2800,
+  maxHandbrakeTorque: 9000,
+  speedLimit: 208,
+  dragArea: 0.50,
+  maxBumpTravelM: 0.13,
+  groundClearanceM: 0.13,
+  engine: hatchEngine,
+  gearbox: hatchGearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    // Arch-lip circle fits on the source model (front z=1.250, rear
+    // z=-1.220, wheelbase 2.470 m), mapped through loader
+    // normalisation (scale 1.0073, nose at +2.397 m): front axle
+    // z=1.592, rear z=-0.896, tracks 1.45/1.47, tire radius 0.290.
+    position: 1.592,
+    trackWidth: 1.45,
+    mountHeight: 0.58,
+    wheelRadius: 0.29,
+    wheelMass: 15,
+    springRate: 20000,
+    damperRate: 2000,
+    antiRollRate: 7000,
+    driveShare: 1.0,
+    limitedSlip: 0.2,
+    brakeShare: 1.0,
+    handbrakeShare: 0,
+    tire: hatchTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -0.896,
+    trackWidth: 1.47,
+    mountHeight: 0.58,
+    wheelRadius: 0.29,
+    wheelMass: 14,
+    springRate: 17000,
+    damperRate: 1800,
+    antiRollRate: 4500,
+    driveShare: 0,
+    limitedSlip: 0,
+    brakeShare: 0.42,
+    handbrakeShare: 1.0,
+    tire: hatchTire,
+  },
+};
+
+// All-terrain 37-inch tire (Off-Road Pickup): lower peak grip than the
+// SUV performance tire, more rolling resistance, slower relaxation.
+const allTerrainTire: TireSettings = {
+  longitudinal: new Curve([key(0, 0, 6.4), key(0.16, 0.92), key(1, 0.68, 0.007)]),
+  lateral: new Curve([key(0, 0, 14.0), key(0.08, 0.88), key(0.22, 0.83), key(1, 0.64)]),
+  longitudinalRelaxationLength: 0.022,
+  lateralRelaxationLength: 0.016,
+  rollingResistance: 0.02,
+};
+
+// Off-Road Pickup 3.5L twin-turbo V6 (450 PS / 691 N·m, 6,000 rpm):
+// fat low-end plateau like the real truck engine.
+const offroadV6Engine: EngineSettings = {
+  maxTorque: 691,
+  torqueCurve: new Curve([
+    key(0, 0.45, 1.6),
+    key(0.2, 0.78, 0.7), // ~1,650 rpm: boost in
+    key(0.38, 0.90, 0.1), // ~2,700 rpm: peak torque plateau (calibrated 0-100 ~5.7 s)
+    key(0.72, 0.88, -0.15),
+    key(0.92, 0.88, -0.6), // ~5,600 rpm: 450 PS
+    key(1, 0, -30),
+  ]),
+  idleRpm: 700,
+  maxRpm: 6000,
+  engineBrakeTorque: 110,
+  inertia: 0.28,
+};
+
+// 10-speed automatic (real ratios) + 4.10 final drive.
+const offroad10Gearbox: GearboxSettings = {
+  gearRatios: [4.69, 2.98, 2.14, 1.76, 1.52, 1.27, 1.0, 0.85, 0.69, 0.64],
+  reverseRatio: 4.3,
+  finalDriveRatio: 4.1,
+  shiftUpRpm: 5700,
+  shiftDownRpm: 2000,
+};
+
+export const OFFROAD_PICKUP_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 2650,
+  yawInertia: 6100,
+  centerOfMass: { x: 0, y: 0.85, z: 0.25 },
+  turningCircle: 13.5,
+  // Rear axle z measured on the prepared model after loader
+  // normalisation (nose +2.397 m, length 5.91 m, scale 0.990):
+  // front arch centre z=1.417, rear z=-2.266 (wheelbase 3.68 m).
+  turnCenter: -2.266,
+  maxBrakeTorque: 6500,
+  maxHandbrakeTorque: 17000,
+  speedLimit: 185, // 37-inch tire speed rating limiter
+  dragArea: 1.25,
+  maxBumpTravelM: 0.2,
+  groundClearanceM: 0.3,
+  engine: offroadV6Engine,
+  gearbox: offroad10Gearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    position: 1.417,
+    trackWidth: 1.8,
+    mountHeight: 0.95,
+    wheelRadius: 0.465,
+    wheelMass: 38,
+    suspensionTravel: 0.36,
+    springRate: 55000,
+    damperRate: 4800,
+    antiRollRate: 12000,
+    driveShare: 0.42,
+    limitedSlip: 0.35,
+    brakeShare: 1.0,
+    handbrakeShare: 0,
+    tire: allTerrainTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -2.266,
+    trackWidth: 1.74,
+    mountHeight: 0.95,
+    wheelRadius: 0.465,
+    wheelMass: 38,
+    suspensionTravel: 0.38,
+    springRate: 50000,
+    damperRate: 4400,
+    antiRollRate: 9000,
+    driveShare: 0.58,
+    limitedSlip: 0.65,
+    brakeShare: 0.58,
+    handbrakeShare: 1.0,
+    tire: allTerrainTire,
+  },
+};
+
 export function getVehicleVFSettings(modelId: CarModelId): VehicleSettings {
   if (modelId === 'bmw-x7-m60i') return V8_SUV_VF_SETTINGS;
   if (modelId === 'bmw-m4-f82') return CS_COUPE_VF_SETTINGS;
@@ -789,6 +970,8 @@ export function getVehicleVFSettings(modelId: CarModelId): VehicleSettings {
   if (modelId === 'apex-muscle-demon') return MUSCLE_DEMON_VF_SETTINGS;
   if (modelId === 'apex-hyper-gt') return HYPER_GT_VF_SETTINGS;
   if (modelId === 'apex-classic-sedan') return CLASSIC_SEDAN_VF_SETTINGS;
+  if (modelId === 'apex-classic-hatch') return CLASSIC_HATCH_VF_SETTINGS;
+  if (modelId === 'apex-offroad-pickup') return OFFROAD_PICKUP_VF_SETTINGS;
   return BMW_M4_VF_SETTINGS;
 }
 

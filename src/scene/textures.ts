@@ -1237,7 +1237,14 @@ export function createLaneMarkerTexture(
   ctx.fillRect(24, h - 38, w - 48, 14);
 
   ctx.fillStyle = fg;
-  ctx.font = `800 ${fontPx}px "Outfit", sans-serif`;
+  // Auto-fit long lane names ("40% OFFSET LOW") inside the stencil.
+  let fitPx = fontPx;
+  ctx.font = `800 ${fitPx}px "Outfit", sans-serif`;
+  const textW = ctx.measureText(label).width;
+  if (textW > w - 64) {
+    fitPx = Math.max(40, Math.floor(fitPx * ((w - 64) / textW)));
+    ctx.font = `800 ${fitPx}px "Outfit", sans-serif`;
+  }
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, w / 2, h / 2 + 4);
