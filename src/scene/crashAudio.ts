@@ -11,12 +11,18 @@
 
 export type EngineProfile = 'i6' | 'v8';
 
+import { driftAudioParams } from './driftRealism';
+
 export interface EngineAudioState {
   rpm: number;
   throttle: number;
   speedKmh: number;
   boostBar: number;
   tireSlip: number;
+  /** drft_realism: signed drift angle (deg) for screech pan/pitch. */
+  driftAngleDeg?: number;
+  /** drft_realism: snow cover 0..1, muffles the screech. */
+  snowAmount?: number;
   engineSmoke: number;
   slowMoScale: number;
   active: boolean;
@@ -71,6 +77,7 @@ export class CrashAudioEngine {
   private tireFilterA: BiquadFilterNode | null = null;
   private tireFilterB: BiquadFilterNode | null = null;
   private tireGain: GainNode | null = null;
+  private tirePanner: StereoPannerNode | null = null;
 
   private roadFilter: BiquadFilterNode | null = null;
   private roadGain: GainNode | null = null;
@@ -333,7 +340,11 @@ export class CrashAudioEngine {
       tireFilterA.connect(tireGain);
       tireFilterB.connect(tireMixB);
       tireMixB.connect(tireGain);
-      tireGain.connect(dest);
+      // drft_realism: screech pans with the slide instead of dead-centre mono.
+      const tirePanner = ctx.createStereoPanner();
+      tireGain.connect(tirePanner);
+      tirePanner.connect(dest);
+      this.tirePanner = tirePanner;
 
       // 5. Rolling Tire-on-Concrete Road Rumble (low-frequency rumble scales naturally with speed)
       const roadSrc = this.createLoopSource(ctx, this.pinkNoiseBuffer);
@@ -502,11 +513,17 @@ export class CrashAudioEngine {
       const slip = Math.max(0, Math.min(1, s.tireSlip));
       if (slip > 0.08 && this.tireGain && this.tireFilterA && this.tireFilterB) {
         const spdNorm = Math.min(1, s.speedKmh / 140);
-        this.tireFilterA.frequency.setTargetAtTime((780 + slip * 190 + spdNorm * 85) * pitchScale, t, 0.04);
-        this.tireFilterB.frequency.setTargetAtTime((1460 + slip * 320 + spdNorm * 130) * pitchScale, t, 0.04);
-        this.tireGain.gain.setTargetAtTime(Math.pow(slip, 1.35) * 0.11, t, 0.035);
+        // drft_realism: pan toward the slide side, pitch rises with
+        // drift angle, snow cover muffles frequency and gain.
+        const da = driftAudioParams(s.driftAngleDeg ?? 0, s.snowAmount ?? 0);
+        const freqScale = pitchScale * da.pitchMul * da.freqMul;
+        this.tireFilterA.frequency.setTargetAtTime((780 + slip * 190 + spdNorm * 85) * freqScale, t, 0.04);
+        this.tireFilterB.frequency.setTargetAtTime((1460 + slip * 320 + spdNorm * 130) * freqScale, t, 0.04);
+        this.tireGain.gain.setTargetAtTime(Math.pow(slip, 1.35) * 0.11 * da.gainMul, t, 0.035);
+        this.tirePanner?.pan.setTargetAtTime(da.pan, t, 0.05);
       } else {
         this.tireGain?.gain.setTargetAtTime(0.0001, t, 0.05);
+        this.tirePanner?.pan.setTargetAtTime(0, t, 0.08);
       }
 
       // 3. Tire-on-Concrete Rolling Road Rumble (starts naturally from 10 km/h)

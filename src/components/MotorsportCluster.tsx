@@ -103,11 +103,11 @@ export const MotorsportCluster: React.FC<MotorsportClusterProps> = React.memo(({
       data-testid="beamng-tacho"
       aria-label="Vehicle speedometer and tachometer"
       className={`pointer-events-none fixed right-4 sm:right-5 z-10 flex flex-col items-center select-none transition-[bottom] duration-200 ${
-        dockOpen ? 'bottom-[260px] lg:bottom-[132px]' : 'bottom-[132px]'
+        'bottom-[132px]'
       }`}
     >
       {/* Classic Circular Matte Dark Tachometer / Speedometer Dial (BeamNG Tacho2 Style) */}
-      <div className="relative h-[184px] w-[184px] sm:h-[196px] sm:w-[196px] rounded-full bg-[#111419]/86 border border-white/15 shadow-[0_8px_28px_rgba(0,0,0,0.55)]">
+      <div className="relative h-[140px] w-[140px] lg:h-[196px] lg:w-[196px] rounded-full bg-[#111419]/86 border border-white/15 shadow-[0_8px_28px_rgba(0,0,0,0.55)]">
         <svg viewBox="0 0 200 200" className="h-full w-full" aria-hidden="true">
           {/* Clean recessed inner matte dial face */}
           <circle cx={CX} cy={CY} r={93} fill="#101318" fillOpacity="0.92" />
@@ -206,7 +206,7 @@ export const MotorsportCluster: React.FC<MotorsportClusterProps> = React.memo(({
         </svg>
 
         {/* Center Lower Readout: Boxed Gear + Large Crisp Digital Speed (km/h) */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-[38px] flex flex-col items-center leading-none">
+        <div className="pointer-events-none absolute inset-x-0 bottom-[25px] lg:bottom-[38px] flex flex-col items-center leading-none">
           <div className="flex items-center gap-2">
             <span
               data-testid="tacho-gear"
@@ -222,7 +222,7 @@ export const MotorsportCluster: React.FC<MotorsportClusterProps> = React.memo(({
             </span>
             <span
               data-testid="tacho-speed"
-              className="font-mono text-[28px] sm:text-[31px] font-bold tracking-tight tabular-nums text-white"
+              className="font-mono text-[21px] lg:text-[31px] font-bold tracking-tight tabular-nums text-white"
             >
               {Math.round(speedKmh)}
             </span>
@@ -233,7 +233,7 @@ export const MotorsportCluster: React.FC<MotorsportClusterProps> = React.memo(({
         </div>
 
         {/* Authentic Lower-Dial Dashboard Indicator Strip (Turn Signals, Lights, Parking Brake, ABS, ESC) */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-[14px] flex items-center justify-center gap-2">
+        <div className="pointer-events-none absolute inset-x-0 bottom-[8px] lg:bottom-[14px] flex items-center justify-center gap-2">
           {/* Left Turn Signal Arrow */}
           <svg
             viewBox="0 0 12 10"

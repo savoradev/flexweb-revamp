@@ -13,66 +13,23 @@ import {
   ShowroomState,
   StudioId,
   WeatherId,
+  ZoneId,
 } from './scene/carConfig';
 import { BMWSceneController, SpawnedVehicleInfo } from './scene/BMWSceneController';
-import { AirportCameraMode, AirportSceneController } from './scene/AirportSceneController';
-import { A320_SPEC, FlapSetting, FlightControls, FlightTelemetry } from './scene/flightPhysics';
 import { CrashTelemetry, DrivingControls } from './scene/softBodyPhysics';
+import { rampSteerInput, rampThrottleInput } from './scene/driftRealism';
+import { ThrowableKind } from './scene/throwables';
 import {
   buildMapSwitchShowroomState,
   buildRepairShowroomState,
   buildVehicleSwitchShowroomState,
 } from './scene/vehicleStateRules';
 import { ShowroomHUD } from './components/ShowroomHUD';
-import { AirportHUD } from './components/AirportHUD';
 
-type ActiveMapId = 'grid' | 'lago' | 'highway' | 'airport';
+// Hugo 2026-12-31 Grid + Forest; City tried 2027-01-01 and removed
+// the same day ("Enleve je veux pas de trucs bizzard").
+type ActiveMapId = 'grid' | 'forest' | 'forest-mist';
 
-const INITIAL_FLIGHT_TELEMETRY: FlightTelemetry = {
-  airspeedKt: 0,
-  airspeedKmh: 0,
-  groundSpeedKt: 0,
-  altitudeM: 0,
-  altitudeFt: 0,
-  vsFpm: 0,
-  headingDeg: 0,
-  pitchDeg: 0,
-  rollDeg: 0,
-  aoaDeg: 0,
-  sideslipDeg: 0,
-  throttlePct: 0,
-  n1Pct: 21,
-  gLoad: 1.0,
-  flaps: 1,
-  gearDown: true,
-  gearProgress: 1,
-  brakesOn: false,
-  spoilersOn: false,
-  reverseActive: false,
-  onGround: true,
-  stallWarning: false,
-  stalled: false,
-  crashed: false,
-  crashReason: '',
-  detachedCount: 0,
-  engineFire: false,
-  fireIntensity: 0,
-  maxDeformM: 0,
-  crushedNodes: 0,
-  airframeDamagePct: 0,
-  touchdownFpm: null,
-  touchdownG: 1,
-  runwayOffsetM: 0,
-  gear: [
-    { id: 'nose', bodyX: 0, bodyY: -4.09, bodyZ: 10.78, maxStroke: 0.52, compressionM: 0.18, compressionFrac: 0.34, compressionVel: 0, forceN: 0, onGround: true, worldY: 0 },
-    { id: 'mainL', bodyX: 3.86, bodyY: -4.09, bodyZ: -1.67, maxStroke: 0.58, compressionM: 0.2, compressionFrac: 0.34, compressionVel: 0, forceN: 0, onGround: true, worldY: 0 },
-    { id: 'mainR', bodyX: -3.86, bodyY: -4.09, bodyZ: -1.67, maxStroke: 0.58, compressionM: 0.2, compressionFrac: 0.34, compressionVel: 0, forceN: 0, onGround: true, worldY: 0 },
-  ],
-  worldX: 0,
-  worldY: A320_SPEC.cgHeightRestM,
-  worldZ: 0,
-  onRunway: true,
-};
 
 const INITIAL_TELEMETRY: CrashTelemetry = {
   phase: 'idle',
@@ -156,11 +113,10 @@ interface SavedPrefs {
   resolutionScale?: ResolutionScaleId;
   activeMap?: ActiveMapId;
   weather?: WeatherId;
-  trafficEnabled?: boolean;
 }
 
-const VALID_MAPS = new Set<ActiveMapId>(['grid', 'lago', 'highway', 'airport']);
-const VALID_WEATHERS = new Set<WeatherId>(['clear', 'rain']);
+const VALID_MAPS = new Set<ActiveMapId>(['grid', 'forest', 'forest-mist']);
+const VALID_WEATHERS = new Set<WeatherId>(['clear', 'rain', 'snow']);
 
 function loadSavedPrefs(): SavedPrefs {
   try {
@@ -168,9 +124,8 @@ function loadSavedPrefs(): SavedPrefs {
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (parsed && typeof parsed === 'object') {
-      if (parsed.activeMap === 'city') {
-        parsed.activeMap = 'lago';
-      }
+      // Saved map from a removed map (lago/highway/downhill/city)
+      // falls back to Grid via the VALID_MAPS check below.
       if (typeof parsed.activeMap === 'string' && !VALID_MAPS.has(parsed.activeMap as ActiveMapId)) {
         delete parsed.activeMap;
       }
@@ -196,22 +151,24 @@ export default function App() {
     ...DEFAULT_SHOWROOM_STATE,
     ...(saved.state ?? {}),
     doorsOpen: false,
+    hoodOpen: false,
+    trunkOpen: false,
     wheelSpin: false,
     steerDeg: 0,
   };
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<BMWSceneController | null>(null);
-  const airportRef = useRef<AirportSceneController | null>(null);
 
-  const [activeMap, setActiveMap] = useState<ActiveMapId>(saved.activeMap ?? 'grid');
+  const [activeMap, setActiveMap] = useState<ActiveMapId>(() => {
+    // Deep link / capture hook: ?map=forest (etc.) wins over saved prefs.
+    try {
+      const param = new URLSearchParams(window.location.search).get('map');
+      if (param && VALID_MAPS.has(param as ActiveMapId)) return param as ActiveMapId;
+    } catch { /* non-browser */ }
+    return saved.activeMap ?? 'grid';
+  });
   const [weather, setWeather] = useState<WeatherId>(saved.weather ?? 'clear');
-  const [trafficEnabled, setTrafficEnabled] = useState<boolean>(saved.trafficEnabled ?? true);
-  const [flightTelemetry, setFlightTelemetry] = useState<FlightTelemetry>(INITIAL_FLIGHT_TELEMETRY);
-  const [flightLoading, setFlightLoading] = useState<boolean>(false);
-  const [flightLoadingPct, setFlightLoadingPct] = useState<number>(0);
-  const [flightError, setFlightError] = useState<string | null>(null);
-  const [airportCamMode, setAirportCamMode] = useState<AirportCameraMode>('chase');
 
   const [state, setState] = useState<ShowroomState>(initialShowroomState);
   const [dockOpen, setDockOpen] = useState<boolean>(saved.dockOpen ?? true);
@@ -229,9 +186,16 @@ export default function App() {
   const [crashSpeedKmh, setCrashSpeedKmh] = useState<number>(saved.crashSpeedKmh ?? 64);
   const [impactType, setImpactType] = useState<ImpactType>(saved.impactType ?? 'full');
   const [slowMo, setSlowMo] = useState<number>(saved.slowMo ?? 1);
+  const [replayActive, setReplayActive] = useState<boolean>(false);
   const [autoSlowMo, setAutoSlowMo] = useState<boolean>(saved.autoSlowMo ?? false);
   const [audioMuted, setAudioMuted] = useState<boolean>(saved.audioMuted ?? false);
   const [showJBeam, setShowJBeam] = useState<boolean>(false);
+  const [seatbeltOn, setSeatbeltOn] = useState<boolean>(false);
+  const [grabberOn, setGrabberOn] = useState<boolean>(false);
+  const [throwKind, setThrowKind] = useState<ThrowableKind>('wheel');
+  const [throwPower, setThrowPower] = useState<number>(0.65);
+  const [throwCharge, setThrowCharge] = useState<number | null>(null);
+  const throwChargeRef = useRef<{ startMs: number; raf: number } | null>(null);
   const [telemetry, setTelemetry] = useState<CrashTelemetry>(INITIAL_TELEMETRY);
   const [vehicles, setVehicles] = useState<SpawnedVehicleInfo[]>([]);
   const [activeDrivingControls, setActiveDrivingControls] = useState<DrivingControls>({
@@ -252,7 +216,6 @@ export default function App() {
     graphicsQuality,
     resolutionScale,
     weather,
-    trafficEnabled,
   });
   latestConfigRef.current = {
     state,
@@ -263,9 +226,9 @@ export default function App() {
     graphicsQuality,
     resolutionScale,
     weather,
-    trafficEnabled,
   };
   const lastActiveVehicleKeyRef = useRef<string>('');
+  const seatbeltOnRef = useRef<boolean>(false);
 
   // Persist user settings in localStorage so refreshing never loses setup
   useEffect(() => {
@@ -290,8 +253,7 @@ export default function App() {
         resolutionScale,
         activeMap,
         weather,
-        trafficEnabled,
-      };
+          };
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage quota or private-mode errors
@@ -314,44 +276,18 @@ export default function App() {
     resolutionScale,
     activeMap,
     weather,
-    trafficEnabled,
   ]);
 
-  // Mount ONLY the active 3D controller (Grid Map OR Lago/Highway OR Airport) — zero double WebGL contexts!
+  // Mount ONLY the active 3D controller (Grid/Lago/Highway/Downhill) — zero double WebGL contexts!
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
     const cfg = latestConfigRef.current;
 
-    if (activeMap === 'airport') {
-      setFlightError(null);
-      setFlightLoading(true);
-      setFlightLoadingPct(0);
-      const airportCtrl = new AirportSceneController({
-        container: mount,
-        studio: cfg.state.studio,
-        graphicsQuality: cfg.graphicsQuality,
-        resolutionScale: cfg.resolutionScale,
-        muted: cfg.audioMuted,
-        onTelemetry: (t) => setFlightTelemetry(t),
-        onLoading: (loading, pct) => {
-          setFlightLoading(loading);
-          if (pct !== undefined) setFlightLoadingPct(pct);
-        },
-        onError: (msg) => setFlightError(msg),
-      });
-      airportRef.current = airportCtrl;
-      setAirportCamMode('chase');
-      return () => {
-        airportCtrl.dispose();
-        airportRef.current = null;
-      };
-    }
-
     const mountState = buildMapSwitchShowroomState(cfg.state);
     lastActiveVehicleKeyRef.current = '';
     setState((prev) =>
-      !prev.doorsOpen && !prev.wheelSpin && prev.steerDeg === 0
+      !prev.doorsOpen && !prev.hoodOpen && !prev.wheelSpin && prev.steerDeg === 0
         ? prev
         : buildMapSwitchShowroomState(prev)
     );
@@ -375,7 +311,7 @@ export default function App() {
             setState((prev) => {
               const needsModelSync = prev.carModel !== active.modelId;
               const needsDoorReset =
-                switchedVehicle && (prev.doorsOpen || prev.wheelSpin || prev.steerDeg !== 0);
+                switchedVehicle && (prev.doorsOpen || prev.hoodOpen || prev.wheelSpin || prev.steerDeg !== 0);
               if (!needsModelSync && !needsDoorReset) return prev;
               return switchedVehicle
                 ? buildVehicleSwitchShowroomState(prev, active.modelId)
@@ -384,12 +320,12 @@ export default function App() {
           }
         },
         undefined,
-        activeMap === 'lago' ? 'lago' : activeMap === 'highway' ? 'highway' : 'grid'
+        activeMap
       );
+      controller.setSeatbelt(seatbeltOnRef.current);
+      controller.onReplayStateChange = (active) => setReplayActive(active);
+      controller.onGrabberModeChange = (on) => setGrabberOn(on);
       controllerRef.current = controller;
-      if (!cfg.trafficEnabled) {
-        controller.setTrafficEnabled(false);
-      }
       if (cfg.impactType && cfg.impactType !== 'full') {
         controller.setImpactType(cfg.impactType);
       }
@@ -408,8 +344,8 @@ export default function App() {
       if (cfg.resolutionScale && cfg.resolutionScale !== 'auto') {
         controller.setResolutionScale(cfg.resolutionScale);
       }
-      if (cfg.weather === 'rain') {
-        controller.setWeather('rain');
+      if (cfg.weather && cfg.weather !== 'clear') {
+        controller.setWeather(cfg.weather);
       }
     } catch (err) {
       setWebglError(
@@ -435,7 +371,12 @@ export default function App() {
         impactType === 'blocks' ||
         impactType === 'wedge' ||
         impactType === 'bumps' ||
+        impactType === 'guardrail' ||
+        impactType === 'corner45' ||
+        impactType === 'truck-underride' ||
+        impactType === 'foam-wall' ||
         impactType === 'side-mdb' ||
+        impactType === 'side-impact-low' ||
         impactType === 'side-pole' ||
         impactType === 'c2c-headon' ||
         impactType === 'c2c-tbone';
@@ -447,6 +388,8 @@ export default function App() {
         return {
           ...prev,
           doorsOpen: false,
+          hoodOpen: false,
+    trunkOpen: false,
           steerDeg: 0,
           wheelSpin: false,
           camera: keepWallCam ? prev.camera : 'chase',
@@ -460,11 +403,28 @@ export default function App() {
   const handleImpactType = useCallback((nextType: ImpactType) => {
     setImpactType(nextType);
     controllerRef.current?.setImpactType(nextType);
+    // Low-obstacle presets (Hugo 2027-01-01): selecting one sets the
+    // advised test speed; Hugo can still change it in the panel and
+    // the chosen speed is what the trolley/car launches at.
+    if (nextType === 'side-impact-low') setCrashSpeedKmh(60);
+    if (nextType === 'offset40-low-wall' || nextType === 'offset40-low') {
+      setCrashSpeedKmh(64);
+    }
   }, []);
 
   const handleResetCrash = useCallback(() => {
     controllerRef.current?.resetCrash();
     setState((prev) => buildRepairShowroomState(prev));
+  }, []);
+
+  const handleToggleReplay = useCallback(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    if (controller.isReplayActive()) {
+      controller.stopReplay();
+    } else {
+      controller.startReplay();
+    }
   }, []);
 
   const handleSpawnVehicle = useCallback((modelId: CarModelId) => {
@@ -508,12 +468,60 @@ export default function App() {
       return {
         ...prev,
         doorsOpen: false,
+        hoodOpen: false,
+    trunkOpen: false,
         steerDeg: 0,
         wheelSpin: false,
         camera: isOnboard ? prev.camera : 'chase',
       };
     });
     controllerRef.current?.startFreeDrive();
+  }, []);
+
+  const handleTeleportToZone = useCallback((zone: ZoneId) => {
+    // Drop any held driving input so the car does not lurch on arrival.
+    pressedKeysRef.current.clear();
+    touchControlsRef.current = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    // Zero the input ramp too, so a held key cannot re-apply after arrival.
+    rampTargetRef.current = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    rampCurrentRef.current = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    setActiveDrivingControls(touchControlsRef.current);
+    setState((prev) => {
+      const isOnboard = prev.camera === 'cockpit' || prev.camera === 'hood';
+      return {
+        ...prev,
+        doorsOpen: false,
+        hoodOpen: false,
+    trunkOpen: false,
+        steerDeg: 0,
+        wheelSpin: false,
+        camera: isOnboard ? prev.camera : 'chase',
+      };
+    });
+    controllerRef.current?.teleportToZone(zone);
+  }, []);
+
+  const handleToggleGrabber = useCallback(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    // Controller refuses during Replay and reports the real mode back
+    // through onGrabberModeChange.
+    controller.setGrabberMode(!controller.isGrabberMode());
+  }, []);
+
+  const handleThrowObject = useCallback(
+    (power01?: number) => {
+      controllerRef.current?.throwObject(throwKind, power01 ?? throwPower);
+    },
+    [throwKind, throwPower]
+  );
+
+  const handleDropObject = useCallback(() => {
+    controllerRef.current?.dropObject(throwKind);
+  }, [throwKind]);
+
+  const handleClearThrowables = useCallback(() => {
+    controllerRef.current?.clearThrowables();
   }, []);
 
   const handleToggleJBeam = useCallback(() => {
@@ -595,6 +603,24 @@ export default function App() {
     steer: 0,
     handbrake: false,
   });
+  // drft_realism input shaping: digital steer/throttle are ramped toward
+  // their target (steer attack ~3/s, return ~5/s, throttle smoothed) so
+  // keyboard/touch inputs read like hands+rack instead of a step function.
+  // Brake and handbrake stay instant. VF input format is unchanged.
+  const rampTargetRef = useRef<DrivingControls>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+  });
+  const rampCurrentRef = useRef<DrivingControls>({
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+  });
+  const rampRafRef = useRef<number | null>(null);
+  const rampLastMsRef = useRef(0);
 
   const syncMergedDrivingControls = useCallback(() => {
     const keys = pressedKeysRef.current;
@@ -606,14 +632,48 @@ export default function App() {
     const kbSteer = kbLeft - kbRight;
     const kbHandbrake = keys.has(' ');
 
-    const merged: DrivingControls = {
+    const target: DrivingControls = {
       throttle: Math.max(kbThrottle, touch.throttle),
       brake: Math.max(kbBrake, touch.brake),
       steer: kbSteer !== 0 ? kbSteer : touch.steer,
       handbrake: kbHandbrake || touch.handbrake,
     };
-    setActiveDrivingControls(merged);
-    controllerRef.current?.setDrivingControls(merged);
+    rampTargetRef.current = target;
+    // Brake/handbrake apply this instant; steer/throttle keep their
+    // current ramped value and travel toward the target in the loop.
+    const immediate: DrivingControls = {
+      throttle: rampCurrentRef.current.throttle,
+      brake: target.brake,
+      steer: rampCurrentRef.current.steer,
+      handbrake: target.handbrake,
+    };
+    rampCurrentRef.current = immediate;
+    setActiveDrivingControls(immediate);
+    controllerRef.current?.setDrivingControls(immediate);
+
+    if (rampRafRef.current !== null) return;
+    rampLastMsRef.current = performance.now();
+    const stepRamp = (nowMs: number) => {
+      const dt = Math.min(0.05, Math.max(0, (nowMs - rampLastMsRef.current) / 1000));
+      rampLastMsRef.current = nowMs;
+      const tgt = rampTargetRef.current;
+      const cur = rampCurrentRef.current;
+      const next: DrivingControls = {
+        throttle: rampThrottleInput(cur.throttle, tgt.throttle, dt),
+        brake: tgt.brake,
+        steer: rampSteerInput(cur.steer, tgt.steer, dt),
+        handbrake: tgt.handbrake,
+      };
+      rampCurrentRef.current = next;
+      setActiveDrivingControls(next);
+      controllerRef.current?.setDrivingControls(next);
+      if (next.steer !== tgt.steer || next.throttle !== tgt.throttle) {
+        rampRafRef.current = window.requestAnimationFrame(stepRamp);
+      } else {
+        rampRafRef.current = null;
+      }
+    };
+    rampRafRef.current = window.requestAnimationFrame(stepRamp);
   }, []);
 
   const handleTouchControlChange = useCallback(
@@ -624,8 +684,17 @@ export default function App() {
     [syncMergedDrivingControls]
   );
 
+  useEffect(
+    () => () => {
+      if (rampRafRef.current !== null) {
+        window.cancelAnimationFrame(rampRafRef.current);
+        rampRafRef.current = null;
+      }
+    },
+    []
+  );
+
   useEffect(() => {
-    if (activeMap === 'airport') return;
     const syncDrivingInputs = () => syncMergedDrivingControls();
 
     const driveKeys = new Set([
@@ -676,11 +745,39 @@ export default function App() {
         latestConfigRef.current.state = next;
         setState(next);
         controllerRef.current?.updateState(next);
+      } else if (k === 'n') {
+        const next = { ...latestConfigRef.current.state, hoodOpen: !latestConfigRef.current.state.hoodOpen };
+        latestConfigRef.current.state = next;
+        setState(next);
+        controllerRef.current?.updateState(next);
+      } else if (k === 't' && e.shiftKey) {
+        // Shift+T: slow-mo cycle (plain T opens the trunk below; the
+        // old second 't' branch was unreachable dead code, so the
+        // keyboard slow-mo never fired at all).
+        setSlowMo((prev) => {
+          const idx = slowMoCycle.indexOf(prev);
+          const nextScale = slowMoCycle[(idx + 1) % slowMoCycle.length];
+          controllerRef.current?.setSlowMo(nextScale);
+          return nextScale;
+        });
+      } else if (k === 't') {
+        const next = { ...latestConfigRef.current.state, trunkOpen: !latestConfigRef.current.state.trunkOpen };
+        latestConfigRef.current.state = next;
+        setState(next);
+        controllerRef.current?.updateState(next);
       } else if (k === 'r') {
         pressedKeysRef.current.clear();
         handleResetCrash();
       } else if (k === 'b') {
+        // Ceinture du crash dummy (Hugo 2027-01-01); JBeam moved to J.
+        const next = !seatbeltOnRef.current;
+        seatbeltOnRef.current = next;
+        setSeatbeltOn(next);
+        controllerRef.current?.setSeatbelt(next);
+      } else if (k === 'j') {
         handleToggleJBeam();
+      } else if (k === 'g') {
+        handleToggleGrabber();
       } else if (k === 'c') {
         const prev = latestConfigRef.current.state;
         const idx = camCycle.indexOf(prev.camera);
@@ -689,13 +786,6 @@ export default function App() {
         latestConfigRef.current.state = next;
         setState(next);
         controllerRef.current?.updateState(next, nextCam);
-      } else if (k === 't') {
-        setSlowMo((prev) => {
-          const idx = slowMoCycle.indexOf(prev);
-          const nextScale = slowMoCycle[(idx + 1) % slowMoCycle.length];
-          controllerRef.current?.setSlowMo(nextScale);
-          return nextScale;
-        });
       } else if (k === 'f') {
         const next = { ...latestConfigRef.current.state, hazardsOn: !latestConfigRef.current.state.hazardsOn };
         latestConfigRef.current.state = next;
@@ -711,13 +801,53 @@ export default function App() {
         controllerRef.current?.updateState(next);
       } else if (k === 'm') {
         handleToggleAudioMuted();
+      } else if (k === 'y') {
+        // Windshield wipers: auto -> on -> off (auto = rain/snow).
+        controllerRef.current?.toggleWipers();
       } else if (k === 'u') {
         setGuiHidden((prev) => !prev);
+      } else if (k === 'p') {
+        handleToggleReplay();
+      } else if (k >= '1' && k <= '5') {
+        const kinds: ThrowableKind[] = ['wheel', 'rock', 'barrel', 'crate', 'cone'];
+        setThrowKind(kinds[Number(k) - 1]);
+      } else if (k === 'x') {
+        handleClearThrowables();
+      } else if (k === 'v') {
+        // Hold V to charge the throw, release to launch.
+        if (!throwChargeRef.current) {
+          const startMs = performance.now();
+          const tick = () => {
+            const charge = Math.min(1, 0.15 + ((performance.now() - startMs) / 1200) * 0.85);
+            setThrowCharge(charge);
+            if (throwChargeRef.current) {
+              throwChargeRef.current.raf = window.requestAnimationFrame(tick);
+            }
+          };
+          throwChargeRef.current = { startMs, raf: window.requestAnimationFrame(tick) };
+          setThrowCharge(0.15);
+        }
+      } else if (k === 'escape') {
+        if (controllerRef.current?.isGrabberMode()) {
+          controllerRef.current.setGrabberMode(false);
+        } else {
+          controllerRef.current?.stopReplay();
+        }
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
+      if (k === 'v' && throwChargeRef.current) {
+        const charge = Math.min(
+          1,
+          0.15 + ((performance.now() - throwChargeRef.current.startMs) / 1200) * 0.85
+        );
+        window.cancelAnimationFrame(throwChargeRef.current.raf);
+        throwChargeRef.current = null;
+        setThrowCharge(null);
+        handleThrowObject(charge);
+      }
       if (pressedKeysRef.current.delete(k)) {
         syncDrivingInputs();
       }
@@ -738,23 +868,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [activeMap, handleResetCrash, handleToggleJBeam, handleToggleAudioMuted, syncMergedDrivingControls]);
-
-  useEffect(() => {
-    airportRef.current?.setStudio(state.studio);
-  }, [state.studio]);
-
-  useEffect(() => {
-    airportRef.current?.setMuted(audioMuted);
-  }, [audioMuted]);
-
-  useEffect(() => {
-    airportRef.current?.setGraphicsQuality(graphicsQuality);
-  }, [graphicsQuality]);
-
-  useEffect(() => {
-    airportRef.current?.setResolutionScale(resolutionScale);
-  }, [resolutionScale]);
+  }, [activeMap, handleResetCrash, handleToggleJBeam, handleToggleGrabber, handleThrowObject, handleClearThrowables, handleToggleAudioMuted, handleToggleReplay, syncMergedDrivingControls]);
 
   const applyUpdate = useCallback(
     (updater: (prev: ShowroomState) => ShowroomState, cameraTrigger?: CameraPresetId) => {
@@ -797,6 +911,16 @@ export default function App() {
     [applyUpdate]
   );
 
+  const handleToggleHood = useCallback(
+    () => applyUpdate((p) => ({ ...p, hoodOpen: !p.hoodOpen })),
+    [applyUpdate]
+  );
+
+  const handleToggleTrunk = useCallback(
+    () => applyUpdate((p) => ({ ...p, trunkOpen: !p.trunkOpen })),
+    [applyUpdate]
+  );
+
   const handleLightMode = useCallback(
     (lightMode: LightMode) => applyUpdate((p) => ({ ...p, lightMode })),
     [applyUpdate]
@@ -827,9 +951,11 @@ export default function App() {
       data-studio={state.studio}
       data-camera={state.camera}
       data-doors={state.doorsOpen ? 'open' : 'closed'}
+      data-hood={state.hoodOpen ? 'open' : 'closed'}
       data-lights={state.lightMode}
       data-crash-phase={telemetry.phase}
       data-jbeam={showJBeam ? 'on' : 'off'}
+      data-grabber={grabberOn ? 'on' : 'off'}
       data-controls-open={dockOpen ? 'true' : 'false'}
     >
       {/* Dedicated empty mount div strictly separated from sibling React HUD overlays */}
@@ -839,7 +965,7 @@ export default function App() {
         aria-label="Interactive 3D Soft-Body Vehicle Crash Simulator"
       />
 
-      {webglError && activeMap !== 'airport' && (
+      {webglError && (
         <div
           role="alert"
           className="fixed inset-0 z-20 flex items-center justify-center bg-[#0b0d12] p-6 text-center text-slate-200"
@@ -851,44 +977,23 @@ export default function App() {
         </div>
       )}
 
-      {activeMap === 'airport' ? (
-        <AirportHUD
-          telemetry={flightTelemetry}
-          studio={state.studio}
-          loading={flightLoading}
-          loadingPct={flightLoadingPct}
-          errorMsg={flightError}
-          muted={audioMuted}
-          guiHidden={guiHidden}
-          isFullscreen={isFullscreen}
-          cameraMode={airportCamMode}
-          onSwitchToGridMap={() => setActiveMap('grid')}
-          onSwitchToLagoMap={() => setActiveMap('lago')}
-          onSwitchToHighwayMap={() => setActiveMap('highway')}
-          onChangeStudio={handleStudio}
-          onToggleMuted={handleToggleAudioMuted}
-          onToggleGuiHidden={handleToggleGuiHidden}
-          onToggleFullscreen={handleToggleFullscreen}
-          onSetCameraMode={(mode) => {
-            setAirportCamMode(mode);
-            airportRef.current?.setCameraMode(mode);
-          }}
-          onSetThrottle={(val) => airportRef.current?.setThrottle(val)}
-          onSetFlaps={(f: FlapSetting) => airportRef.current?.setFlaps(f)}
-          onToggleGear={() => airportRef.current?.toggleGear()}
-          onToggleBrakes={() => airportRef.current?.toggleBrakes()}
-          onToggleSpoilers={() => airportRef.current?.toggleSpoilers()}
-          onToggleReverse={() => airportRef.current?.toggleReverse()}
-          onResetRunway={() => airportRef.current?.resetToRunway()}
-          onFinalApproach={() => airportRef.current?.startFinalApproach()}
-          onTouchPatch={(patch: Partial<FlightControls>) => airportRef.current?.setTouchPatch(patch)}
-        />
-      ) : (
-        <ShowroomHUD
+      {!guiHidden && (
+        <div
+          data-testid="seatbelt-indicator"
+          className={`pointer-events-none fixed bottom-3 left-3 z-20 rounded-lg border px-3 py-1.5 text-sm font-semibold ${
+            seatbeltOn
+              ? 'border-emerald-400/50 bg-emerald-950/70 text-emerald-200'
+              : 'border-red-400/60 bg-red-950/70 text-red-200'
+          }`}
+        >
+          Ceinture : {seatbeltOn ? 'OUI' : 'NON'} (B)
+        </div>
+      )}
+
+      <ShowroomHUD
           state={state}
           activeMap={activeMap}
           weather={weather}
-          trafficEnabled={trafficEnabled}
           dockOpen={dockOpen}
           guiHidden={guiHidden}
           isFullscreen={isFullscreen}
@@ -901,6 +1006,16 @@ export default function App() {
           autoSlowMo={autoSlowMo}
           audioMuted={audioMuted}
           showJBeam={showJBeam}
+          grabberOn={grabberOn}
+          onToggleGrabber={handleToggleGrabber}
+          throwKind={throwKind}
+          onSelectThrowKind={setThrowKind}
+          throwPower={throwPower}
+          onChangeThrowPower={setThrowPower}
+          throwCharge={throwCharge}
+          onThrowObject={() => handleThrowObject()}
+          onDropObject={handleDropObject}
+          onClearThrowables={handleClearThrowables}
           telemetry={telemetry}
           vehicles={vehicles}
           activeDrivingControls={activeDrivingControls}
@@ -919,6 +1034,8 @@ export default function App() {
           onChangeStudio={handleStudio}
           onSelectCamera={handleCamera}
           onToggleDoors={handleToggleDoors}
+          onToggleHood={handleToggleHood}
+          onToggleTrunk={handleToggleTrunk}
           onChangeLightMode={handleLightMode}
           onToggleHazards={handleToggleHazards}
           onToggleWheelSpin={handleToggleWheelSpin}
@@ -927,7 +1044,10 @@ export default function App() {
           onChangeImpactType={handleImpactType}
           onLaunchCrash={() => handleLaunchCrash()}
           onStartFreeDrive={handleStartFreeDrive}
+          onTeleportToZone={handleTeleportToZone}
           onResetCrash={handleResetCrash}
+          replayActive={replayActive}
+          onToggleReplay={handleToggleReplay}
           onChangeSlowMo={handleSlowMo}
           onToggleAutoSlowMo={handleToggleAutoSlowMo}
           onToggleAudioMuted={handleToggleAudioMuted}
@@ -937,15 +1057,7 @@ export default function App() {
             setWeather(nextWeather);
             controllerRef.current?.setWeather(nextWeather);
           }}
-          onToggleTraffic={() => {
-            setTrafficEnabled((prev) => {
-              const next = !prev;
-              controllerRef.current?.setTrafficEnabled(next);
-              return next;
-            });
-          }}
-        />
-      )}
+      />
     </main>
   );
 }

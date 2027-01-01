@@ -207,6 +207,11 @@ export interface VehicleSettings {
   assists: AssistSettings;
   frontAxle: AxleSettings;
   rearAxle: AxleSettings;
+  /** Bump-stop travel (m): sprung arch may not sit lower than
+   *  effective ground minus this. Mirrors wheelFitment maxBumpTravelM. */
+  maxBumpTravelM?: number;
+  /** Static ground clearance (m) for the underbody constraint. */
+  groundClearanceM?: number;
 }
 
 export interface VFInput {
@@ -351,6 +356,8 @@ export const BMW_M4_VF_SETTINGS: VehicleSettings = {
   maxHandbrakeTorque: 14000,
   speedLimit: 295,
   dragArea: 0.68,
+  maxBumpTravelM: 0.14,
+  groundClearanceM: 0.12,
   engine: s58Engine,
   gearbox: zf8Gearbox,
   assists: {
@@ -411,6 +418,8 @@ export const CS_COUPE_VF_SETTINGS: VehicleSettings = {
   turningCircle: 10.2,
   speedLimit: 282,
   dragArea: 0.66,
+  maxBumpTravelM: 0.13,
+  groundClearanceM: 0.11,
   engine: s55Engine,
   gearbox: dct7Gearbox,
   frontAxle: {
@@ -438,6 +447,8 @@ export const V8_SUV_VF_SETTINGS: VehicleSettings = {
   maxHandbrakeTorque: 16500,
   speedLimit: 252,
   dragArea: 0.98,
+  maxBumpTravelM: 0.17,
+  groundClearanceM: 0.21,
   engine: s68V8Engine,
   gearbox: suvZf8Gearbox,
   frontAxle: {
@@ -466,11 +477,538 @@ export const V8_SUV_VF_SETTINGS: VehicleSettings = {
   },
 };
 
+
+// ---------------------------------------------------------------------------
+// New garage cars (2026-12-27): Luxury Sedan / Muscle Demon / Hyper GT.
+// Axle positions/tracks/radii measured from the prepared models after
+// loader normalisation (nose at +2.397 m); powertrains are the real
+// cars' headline figures mapped onto the same VF system.
+// ---------------------------------------------------------------------------
+
+// Touring sedan tire (Luxury Sedan)
+const touringTire: TireSettings = {
+  longitudinal: new Curve([key(0, 0, 6.8), key(0.16, 0.98), key(1, 0.72, 0.007)]),
+  lateral: new Curve([key(0, 0, 15.5), key(0.075, 1.02), key(0.22, 0.97), key(1, 0.76)]),
+  longitudinalRelaxationLength: 0.02,
+  lateralRelaxationLength: 0.014,
+  rollingResistance: 0.011,
+};
+
+// Drag radial (Muscle Demon): huge longitudinal bite, softer lateral.
+const dragTire: TireSettings = {
+  longitudinal: new Curve([key(0, 0, 10.5), key(0.13, 1.55), key(1, 0.98, 0.007)]),
+  lateral: new Curve([key(0, 0, 16.5), key(0.08, 1.05), key(0.22, 0.98), key(1, 0.74)]),
+  longitudinalRelaxationLength: 0.012,
+  lateralRelaxationLength: 0.01,
+  rollingResistance: 0.017,
+};
+
+// Hyper GT tire: highest all-round grip in the garage.
+const hyperTire: TireSettings = {
+  longitudinal: new Curve([key(0, 0, 9.0), key(0.14, 1.32), key(1, 0.9, 0.007)]),
+  lateral: new Curve([key(0, 0, 21.0), key(0.062, 1.38), key(0.2, 1.3), key(1, 0.96)]),
+  longitudinalRelaxationLength: 0.011,
+  lateralRelaxationLength: 0.007,
+  rollingResistance: 0.014,
+};
+
+// Luxury Sedan 2.0L turbo I4 (204 PS / 300 N·m, 6,200 rpm)
+const luxEngine: EngineSettings = {
+  maxTorque: 300,
+  torqueCurve: new Curve([
+    key(0, 0.4, 1.4),
+    key(0.22, 0.82, 1.1),
+    key(0.45, 1.0, 0.15),
+    key(0.72, 0.96, -0.2),
+    key(0.93, 0.8, -0.8),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 750,
+  maxRpm: 6200,
+  engineBrakeTorque: 55,
+  inertia: 0.16,
+};
+
+// Muscle Demon 6.2L supercharged V8 (840 PS / 1,043 N·m, 6,300 rpm)
+const muscleEngine: EngineSettings = {
+  maxTorque: 1043,
+  torqueCurve: new Curve([
+    key(0, 0.58, 1.6),
+    key(0.18, 0.88, 0.8),
+    key(0.45, 1.0, 0.05),
+    key(0.78, 0.97, -0.25),
+    key(0.94, 0.85, -0.8),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 700,
+  maxRpm: 6300,
+  engineBrakeTorque: 130,
+  inertia: 0.34,
+};
+
+// Hyper GT 8.0L quad-turbo W16 (1,500 PS / 1,600 N·m, 6,700 rpm)
+const hyperEngine: EngineSettings = {
+  maxTorque: 1600,
+  torqueCurve: new Curve([
+    key(0, 0.42, 1.5),
+    key(0.2, 0.78, 1.2),
+    key(0.38, 1.0, 0.2),
+    key(0.7, 1.0, -0.05),
+    key(0.92, 0.88, -0.7),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 800,
+  maxRpm: 6700,
+  engineBrakeTorque: 160,
+  inertia: 0.42,
+};
+
+// Classic Sedan 1.8L supercharged I4 (184 PS / 250 N·m, 6,000 rpm)
+const classicEngine: EngineSettings = {
+  maxTorque: 250,
+  torqueCurve: new Curve([
+    key(0, 0.42, 1.3),
+    key(0.25, 0.86, 0.9),
+    key(0.5, 1.0, 0.1),
+    key(0.75, 0.94, -0.25),
+    key(0.93, 0.78, -0.9),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 750,
+  maxRpm: 6000,
+  engineBrakeTorque: 48,
+  inertia: 0.15,
+};
+
+// Classic Hatch 1.8L 16V naturally aspirated I4 (139 PS / 168 N·m,
+// peak torque high in the rev range, 7,200 rpm limit)
+const hatchEngine: EngineSettings = {
+  maxTorque: 168,
+  torqueCurve: new Curve([
+    key(0, 0.35, 1.2),
+    key(0.25, 0.72, 0.9),
+    key(0.45, 0.92, 0.3),
+    key(0.64, 1.0, 0.0),
+    key(0.85, 0.94, -0.3),
+    key(0.97, 0.82, -0.9),
+    key(1, 0, -30),
+  ]),
+  idleRpm: 900,
+  maxRpm: 7200,
+  engineBrakeTorque: 42,
+  inertia: 0.12,
+};
+
+// Period performance tire (195/50R15): a touch more bite than touring
+const hatchTire: TireSettings = {
+  longitudinal: new Curve([key(0, 0, 7.4), key(0.15, 1.04), key(1, 0.76, 0.007)]),
+  lateral: new Curve([key(0, 0, 16.5), key(0.075, 1.05), key(0.22, 0.99), key(1, 0.78)]),
+  longitudinalRelaxationLength: 0.018,
+  lateralRelaxationLength: 0.013,
+  rollingResistance: 0.012,
+};
+
+const luxGearbox: GearboxSettings = {
+  gearRatios: [5.35, 3.24, 2.25, 1.64, 1.21, 1.0, 0.865, 0.72, 0.6],
+  reverseRatio: 4.8,
+  finalDriveRatio: 2.47,
+  shiftUpRpm: 6000,
+  shiftDownRpm: 2100,
+};
+
+// Classic Sedan 5-speed automatic
+const classicGearbox: GearboxSettings = {
+  gearRatios: [3.95, 2.42, 1.49, 1.0, 0.83],
+  reverseRatio: 3.15,
+  finalDriveRatio: 3.27,
+  shiftUpRpm: 5800,
+  shiftDownRpm: 2000,
+};
+
+// Classic Hatch close-ratio 5-speed manual (real GTI 16V ratios)
+const hatchGearbox: GearboxSettings = {
+  gearRatios: [3.45, 2.12, 1.44, 1.13, 0.89],
+  reverseRatio: 3.67,
+  finalDriveRatio: 3.67,
+  shiftUpRpm: 7000,
+  shiftDownRpm: 2600,
+};
+
+const muscleGearbox: GearboxSettings = {
+  gearRatios: [4.71, 3.14, 2.11, 1.67, 1.29, 1.0, 0.84, 0.67],
+  reverseRatio: 3.32,
+  finalDriveRatio: 3.09,
+  shiftUpRpm: 6100,
+  shiftDownRpm: 2400,
+};
+
+const hyperGearbox: GearboxSettings = {
+  gearRatios: [3.08, 2.19, 1.65, 1.29, 1.03, 0.84, 0.69],
+  reverseRatio: 2.9,
+  finalDriveRatio: 3.05,
+  shiftUpRpm: 6500,
+  shiftDownRpm: 2800,
+};
+
+export const LUXURY_SEDAN_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 1650,
+  yawInertia: 2700,
+  centerOfMass: { x: 0, y: 0.52, z: 0.1 },
+  turningCircle: 11.1,
+  maxBrakeTorque: 4200,
+  speedLimit: 240,
+  dragArea: 0.58,
+  maxBumpTravelM: 0.15,
+  groundClearanceM: 0.13,
+  engine: luxEngine,
+  gearbox: luxGearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    position: 1.587,
+    trackWidth: 1.53,
+    wheelRadius: 0.326,
+    wheelMass: 20,
+    springRate: 27000,
+    damperRate: 2600,
+    antiRollRate: 9000,
+    driveShare: 0,
+    limitedSlip: 0,
+    tire: touringTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -1.263,
+    trackWidth: 1.53,
+    wheelRadius: 0.326,
+    wheelMass: 20,
+    springRate: 25000,
+    damperRate: 2400,
+    antiRollRate: 7000,
+    driveShare: 1.0,
+    limitedSlip: 0.25,
+    tire: touringTire,
+  },
+};
+
+export const MUSCLE_DEMON_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 1930,
+  yawInertia: 3600,
+  centerOfMass: { x: 0, y: 0.5, z: 0.16 },
+  turningCircle: 12.0,
+  maxBrakeTorque: 5200,
+  maxHandbrakeTorque: 15000,
+  speedLimit: 270,
+  dragArea: 0.88,
+  maxBumpTravelM: 0.14,
+  groundClearanceM: 0.13,
+  engine: muscleEngine,
+  gearbox: muscleGearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    position: 1.459,
+    trackWidth: 1.65,
+    wheelRadius: 0.361,
+    wheelMass: 26,
+    springRate: 34000,
+    damperRate: 3000,
+    antiRollRate: 11000,
+    driveShare: 0,
+    limitedSlip: 0,
+    tire: dragTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -1.503,
+    trackWidth: 1.69,
+    wheelRadius: 0.361,
+    wheelMass: 28,
+    springRate: 32000,
+    damperRate: 2800,
+    antiRollRate: 8000,
+    driveShare: 1.0,
+    limitedSlip: 0.85,
+    tire: dragTire,
+  },
+};
+
+export const HYPER_GT_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 1995,
+  yawInertia: 3100,
+  centerOfMass: { x: 0, y: 0.42, z: -0.05 },
+  turningCircle: 12.6,
+  maxBrakeTorque: 7000,
+  maxHandbrakeTorque: 16000,
+  speedLimit: 420,
+  dragArea: 0.72,
+  maxBumpTravelM: 0.11,
+  groundClearanceM: 0.11,
+  engine: hyperEngine,
+  gearbox: hyperGearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    position: 1.47,
+    trackWidth: 1.76,
+    wheelRadius: 0.338,
+    wheelMass: 24,
+    springRate: 52000,
+    damperRate: 4200,
+    antiRollRate: 18000,
+    driveShare: 0.35,
+    limitedSlip: 0.45,
+    tire: hyperTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -1.239,
+    trackWidth: 1.67,
+    wheelRadius: 0.36,
+    wheelMass: 26,
+    springRate: 56000,
+    damperRate: 4400,
+    antiRollRate: 16000,
+    driveShare: 0.65,
+    limitedSlip: 0.7,
+    tire: hyperTire,
+  },
+};
+
+export const CLASSIC_SEDAN_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 1490,
+  yawInertia: 2300,
+  centerOfMass: { x: 0, y: 0.52, z: 0.12 },
+  turningCircle: 10.8,
+  maxBrakeTorque: 3800,
+  speedLimit: 234,
+  dragArea: 0.57,
+  maxBumpTravelM: 0.15,
+  groundClearanceM: 0.13,
+  engine: classicEngine,
+  gearbox: classicGearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    // Measured on the prepared model after loader normalisation
+    // (nose +2.397 m, length 4.53 m): front axle z=1.527, rear
+    // z=-1.107, track 1.53, tire radius 0.313.
+    position: 1.527,
+    trackWidth: 1.53,
+    wheelRadius: 0.313,
+    wheelMass: 18,
+    springRate: 24000,
+    damperRate: 2300,
+    antiRollRate: 8000,
+    driveShare: 0,
+    limitedSlip: 0,
+    tire: touringTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -1.107,
+    trackWidth: 1.51,
+    wheelRadius: 0.313,
+    wheelMass: 18,
+    springRate: 22000,
+    damperRate: 2100,
+    antiRollRate: 6000,
+    driveShare: 1.0,
+    limitedSlip: 0.15,
+    tire: touringTire,
+  },
+};
+
+export const CLASSIC_HATCH_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 990,
+  yawInertia: 1450,
+  centerOfMass: { x: 0, y: 0.48, z: 0.45 },
+  turningCircle: 10.7,
+  turnCenter: -0.896,
+  maxBrakeTorque: 2800,
+  maxHandbrakeTorque: 9000,
+  speedLimit: 208,
+  dragArea: 0.50,
+  maxBumpTravelM: 0.13,
+  groundClearanceM: 0.13,
+  engine: hatchEngine,
+  gearbox: hatchGearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    // Arch-lip circle fits on the source model (front z=1.250, rear
+    // z=-1.220, wheelbase 2.470 m), mapped through loader
+    // normalisation (scale 1.0073, nose at +2.397 m): front axle
+    // z=1.592, rear z=-0.896, tracks 1.45/1.47, tire radius 0.290.
+    position: 1.592,
+    trackWidth: 1.45,
+    mountHeight: 0.58,
+    wheelRadius: 0.29,
+    wheelMass: 15,
+    springRate: 20000,
+    damperRate: 2000,
+    antiRollRate: 7000,
+    driveShare: 1.0,
+    limitedSlip: 0.2,
+    brakeShare: 1.0,
+    handbrakeShare: 0,
+    tire: hatchTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -0.896,
+    trackWidth: 1.47,
+    mountHeight: 0.58,
+    wheelRadius: 0.29,
+    wheelMass: 14,
+    springRate: 17000,
+    damperRate: 1800,
+    antiRollRate: 4500,
+    driveShare: 0,
+    limitedSlip: 0,
+    brakeShare: 0.42,
+    handbrakeShare: 1.0,
+    tire: hatchTire,
+  },
+};
+
+// All-terrain 37-inch tire (Off-Road Pickup): lower peak grip than the
+// SUV performance tire, more rolling resistance, slower relaxation.
+const allTerrainTire: TireSettings = {
+  longitudinal: new Curve([key(0, 0, 6.4), key(0.16, 0.92), key(1, 0.68, 0.007)]),
+  lateral: new Curve([key(0, 0, 14.0), key(0.08, 0.88), key(0.22, 0.83), key(1, 0.64)]),
+  longitudinalRelaxationLength: 0.022,
+  lateralRelaxationLength: 0.016,
+  rollingResistance: 0.02,
+};
+
+// Off-Road Pickup 3.5L twin-turbo V6 (450 PS / 691 N·m, 6,000 rpm):
+// fat low-end plateau like the real truck engine.
+const offroadV6Engine: EngineSettings = {
+  maxTorque: 691,
+  torqueCurve: new Curve([
+    key(0, 0.45, 1.6),
+    key(0.2, 0.78, 0.7), // ~1,650 rpm: boost in
+    key(0.38, 0.90, 0.1), // ~2,700 rpm: peak torque plateau (calibrated 0-100 ~5.7 s)
+    key(0.72, 0.88, -0.15),
+    key(0.92, 0.88, -0.6), // ~5,600 rpm: 450 PS
+    key(1, 0, -30),
+  ]),
+  idleRpm: 700,
+  maxRpm: 6000,
+  engineBrakeTorque: 110,
+  inertia: 0.28,
+};
+
+// 10-speed automatic (real ratios) + 4.10 final drive.
+const offroad10Gearbox: GearboxSettings = {
+  gearRatios: [4.69, 2.98, 2.14, 1.76, 1.52, 1.27, 1.0, 0.85, 0.69, 0.64],
+  reverseRatio: 4.3,
+  finalDriveRatio: 4.1,
+  shiftUpRpm: 5700,
+  shiftDownRpm: 2000,
+};
+
+export const OFFROAD_PICKUP_VF_SETTINGS: VehicleSettings = {
+  ...BMW_M4_VF_SETTINGS,
+  mass: 2650,
+  yawInertia: 6100,
+  centerOfMass: { x: 0, y: 0.85, z: 0.25 },
+  turningCircle: 13.5,
+  // Rear axle z measured on the prepared model after loader
+  // normalisation (nose +2.397 m, length 5.91 m, scale 0.990):
+  // front arch centre z=1.417, rear z=-2.266 (wheelbase 3.68 m).
+  turnCenter: -2.266,
+  maxBrakeTorque: 6500,
+  maxHandbrakeTorque: 17000,
+  speedLimit: 185, // 37-inch tire speed rating limiter
+  dragArea: 1.25,
+  maxBumpTravelM: 0.2,
+  groundClearanceM: 0.3,
+  engine: offroadV6Engine,
+  gearbox: offroad10Gearbox,
+  frontAxle: {
+    ...BMW_M4_VF_SETTINGS.frontAxle,
+    position: 1.417,
+    trackWidth: 1.8,
+    mountHeight: 0.95,
+    wheelRadius: 0.465,
+    wheelMass: 38,
+    suspensionTravel: 0.36,
+    springRate: 55000,
+    damperRate: 4800,
+    antiRollRate: 12000,
+    driveShare: 0.42,
+    limitedSlip: 0.35,
+    brakeShare: 1.0,
+    handbrakeShare: 0,
+    tire: allTerrainTire,
+  },
+  rearAxle: {
+    ...BMW_M4_VF_SETTINGS.rearAxle,
+    position: -2.266,
+    trackWidth: 1.74,
+    mountHeight: 0.95,
+    wheelRadius: 0.465,
+    wheelMass: 38,
+    suspensionTravel: 0.38,
+    springRate: 50000,
+    damperRate: 4400,
+    antiRollRate: 9000,
+    driveShare: 0.58,
+    limitedSlip: 0.65,
+    brakeShare: 0.58,
+    handbrakeShare: 1.0,
+    tire: allTerrainTire,
+  },
+};
+
 export function getVehicleVFSettings(modelId: CarModelId): VehicleSettings {
   if (modelId === 'bmw-x7-m60i') return V8_SUV_VF_SETTINGS;
   if (modelId === 'bmw-m4-f82') return CS_COUPE_VF_SETTINGS;
+  if (modelId === 'apex-luxury-sedan') return LUXURY_SEDAN_VF_SETTINGS;
+  if (modelId === 'apex-muscle-demon') return MUSCLE_DEMON_VF_SETTINGS;
+  if (modelId === 'apex-hyper-gt') return HYPER_GT_VF_SETTINGS;
+  if (modelId === 'apex-classic-sedan') return CLASSIC_SEDAN_VF_SETTINGS;
+  if (modelId === 'apex-classic-hatch') return CLASSIC_HATCH_VF_SETTINGS;
+  if (modelId === 'apex-offroad-pickup') return OFFROAD_PICKUP_VF_SETTINGS;
   return BMW_M4_VF_SETTINGS;
 }
+
+/**
+ * Underbody stations for the belly-vs-heightfield constraint: local z
+ * (m, +forward) and static clearance (m) of the lowest bodywork at
+ * that station for the M4 (groundClearanceM 0.12). Sill/bumper-corner
+ * points (|x| > 0.7) sit 5 cm higher. The same grid is what the
+ * suspension-lane tests measure body penetration against.
+ */
+export const UNDERBODY_STATIONS: ReadonlyArray<{ z: number; clearanceM: number }> = [
+  { z: -2.38, clearanceM: 0.2 },
+  { z: -2.05, clearanceM: 0.15 },
+  { z: -1.33, clearanceM: 0.12 },
+  { z: -0.7, clearanceM: 0.13 },
+  { z: 0, clearanceM: 0.13 },
+  { z: 0.7, clearanceM: 0.13 },
+  { z: 1.527, clearanceM: 0.12 },
+  { z: 1.95, clearanceM: 0.13 },
+  { z: 2.2, clearanceM: 0.14 },
+  { z: 2.38, clearanceM: 0.2 },
+];
+export const UNDERBODY_LATERAL_M: readonly number[] = [-0.85, -0.42, 0, 0.42, 0.85];
+
+export function underbodyClearanceM(
+  stationClearanceM: number,
+  lx: number,
+  groundClearanceM: number
+): number {
+  return stationClearanceM + (Math.abs(lx) > 0.7 ? 0.05 : 0) + (groundClearanceM - 0.12);
+}
+
+/** Contact-patch sample offsets (m): longitudinal x lateral. */
+const PATCH_LONG_OFFSETS_M: readonly number[] = [
+  -0.25, -0.2, -0.15, -0.1, -0.05, 0, 0.05, 0.1, 0.15, 0.2, 0.25,
+];
+const PATCH_LAT_OFFSETS_M: readonly number[] = [-0.11, 0, 0.11];
 
 // ============================================================================
 // Constants from Vehicle Fundamentals chapters
@@ -756,7 +1294,19 @@ class VFWheel {
     if (this.isRolling && !this.isAntiLockActive && this.load > 10) {
       const wheelTorqueReq = Math.max(Math.abs(this.driveTorque), this.brakeTorque);
       const demandGrip = wheelTorqueReq / (this.radius * this.load);
-      longitudinalTarget = Math.min(this.longitudinalPeakGrip, Math.max(longitudinalTarget, demandGrip));
+      // longitudinalTarget is still in dry-mu units here: the surface
+      // scale is applied once below (longitudinalTarget *= surfaceGrip).
+      // Capping at longitudinalPeakGrip (already surface-scaled) and
+      // comparing against raw demandGrip double-scaled traction on snow
+      // (mu^2: 0-50 km/h took 12.4 s at grip 0.38 while braking, which
+      // takes the ABS branch, scaled once). Divide both by the surface
+      // scale so the single multiply below lands on
+      // min(demand, peak * surfaceGrip). Identity when surfaceGrip = 1.
+      const surf = Math.max(this.surfaceGrip, 0.01);
+      longitudinalTarget = Math.min(
+        this.longitudinalPeakGrip / surf,
+        Math.max(longitudinalTarget, demandGrip / surf)
+      );
     }
 
     if (!isHolding && (isLocked || this.isSpinning)) {
@@ -1231,10 +1781,14 @@ class VFSteerLimit {
     rearSlipAngle: number,
     driftIntent: number,
     counterSteer: number,
-    dt: number
+    dt: number,
+    gripScale = 1
   ): number {
     const speedSquared = Math.max(localVelX * localVelX + localVelZ * localVelZ, MIN_SPEED_SQUARED);
-    const gripSteer = (this.peakGrip * GRAVITY * this.minTurnRadius) / speedSquared;
+    // Aero downforce raises the lateral-accel ceiling with v^2, so the
+    // steer limit no longer collapses to nothing at high speed
+    // (Hugo 2026-12-28: tires felt grip-less at high speed).
+    const gripSteer = (this.peakGrip * gripScale * GRAVITY * this.minTurnRadius) / speedSquared;
     this.updateReach(steer, gripSteer, rearSlipAngle / Math.max(this.peakSlipAngle, 0.5), dt);
 
     const maxSteer = this.reach * gripSteer;
@@ -1249,7 +1803,7 @@ class VFSteerLimit {
     limited = lerp(limited, steer, counterSteer);
     limited = lerp(limited, steer, driftIntent);
 
-    const rollSteer = (this.rollGrip * GRAVITY * this.minTurnRadius) / speedSquared;
+    const rollSteer = (this.rollGrip * gripScale * GRAVITY * this.minTurnRadius) / speedSquared;
     return clamp(limited, -rollSteer, rollSteer);
   }
 }
@@ -1468,6 +2022,11 @@ export interface VFStepOutput {
   latG: number;
   wheelCompression: [number, number, number, number];
   wheelGroundY: [number, number, number, number];
+  /** Per-corner tire contact (FL, FR, RL, RR): false = wheel airborne
+   *  past full droop, zero load, zero grip. */
+  wheelGrounded: [boolean, boolean, boolean, boolean];
+  /** Per-corner vertical tire load (N), 0 when airborne. */
+  wheelLoadN: [number, number, number, number];
   pendingSuspensionThump: number;
   didUpshift: boolean;
   didDownshift: boolean;
@@ -1512,8 +2071,25 @@ export class VehicleFundamentalsSim {
   private prevWheelGroundY: [number, number, number, number] = [0, 0, 0, 0];
   wheelGroundY: [number, number, number, number] = [0, 0, 0, 0];
   wheelCompression: [number, number, number, number] = [0, 0, 0, 0];
+  wheelGrounded: [boolean, boolean, boolean, boolean] = [true, true, true, true];
+  wheelLoadN: [number, number, number, number] = [0, 0, 0, 0];
+  private prevDeflection: [number, number, number, number] = [0, 0, 0, 0];
+  private prevContactCount = 4;
 
   // Vehicle Fundamentals assist & speed states
+  /** Active-spoiler aero set by the controller (Hyper GT; 0 = inert). */
+  spoilerDownforceN = 0;
+  /** Aero downforce (N) at speed: ClA ~ 1.1x drag area for these
+   *  sports cars, capped; ~1.3 kN at 200 km/h, ~2 kN at 250. */
+  aeroDownforceN(speedMs: number): number {
+    const clA = Math.min(1.0, this.settings.dragArea * 1.1);
+    return 0.5 * AIR_DENSITY * clA * speedMs * speedMs;
+  }
+  aeroGripScale(speedMs: number): number {
+    const weight = this.settings.mass * GRAVITY;
+    return 1 + Math.min(0.35, this.aeroDownforceN(speedMs) / weight);
+  }
+  spoilerDragN = 0;
   speedForward = 0;
   travelSpeed = 0;
   slideAngle = 0;
@@ -1574,6 +2150,21 @@ export class VehicleFundamentalsSim {
     );
   }
 
+  /**
+   * Surface grip scale (1 = dry tarmac, ~0.38 = packed snow) plus extra
+   * rolling-resistance coefficient. Written to every wheel; survives
+   * resetPose (wheel.reset does not touch surface fields).
+   */
+  setSurfaceGrip(gripScale: number, extraRollingResistance = 0): void {
+    const grip = Math.max(0.05, Math.min(1.2, gripScale));
+    for (const axle of this.axles) {
+      for (const wheel of [axle.left, axle.right]) {
+        wheel.surfaceGrip = grip;
+        wheel.surfaceRollingResistance = Math.max(0, extraRollingResistance);
+      }
+    }
+  }
+
   resetPose(
     x = 0,
     z = 0,
@@ -1600,6 +2191,10 @@ export class VehicleFundamentalsSim {
     this.prevWheelGroundY = [groundY, groundY, groundY, groundY];
     this.wheelGroundY = [groundY, groundY, groundY, groundY];
     this.wheelCompression = [0, 0, 0, 0];
+    this.wheelGrounded = [true, true, true, true];
+    this.wheelLoadN = [0, 0, 0, 0];
+    this.prevDeflection = [0, 0, 0, 0];
+    this.prevContactCount = 4;
 
     const fx = Math.sin(yaw);
     const fz = Math.cos(yaw);
@@ -1790,7 +2385,8 @@ export class VehicleFundamentalsSim {
     sampleGroundY: (wx: number, wz: number) => number,
     worldHalfExtentX = 210,
     worldMinZ = -160,
-    worldMaxZ = 240
+    worldMaxZ = 240,
+    options?: { bellyCollision?: boolean }
   ): VFStepOutput {
     const s = this.settings;
     const com = s.centerOfMass;
@@ -1925,7 +2521,8 @@ export class VehicleFundamentalsSim {
           this.rearSlipAngle(),
           this.driftIntent,
           freeCounterSteer,
-          h
+          h,
+          this.aeroGripScale(speed)
         );
         steer = fade(steer, limited, steering);
       }
@@ -1958,26 +2555,80 @@ export class VehicleFundamentalsSim {
       }
 
       // 4c. Wheel contacts, suspension loads & dynamic weight transfer + anti-roll bar
+      // Multi-point contact-patch sampling at the predicted end-of-
+      // substep hub positions (kills the one-substep stale sample).
+      // One centre sample per wheel let the tire flank sink ~18 cm
+      // into suspension-lane ribs before the hub reacted; the patch
+      // max over the tire circle (effGround) is what the hub rides
+      // on, while the mean patch height drives the sprung-body
+      // target so a sharp edge cannot catapult the car.
       const nlx = -rx; // Three.js +left
       const nlz = -rz;
-      const gFL = sampleGroundY(
-        this.x + nlx * fTrackHalf + fx * s.frontAxle.position,
-        this.z + nlz * fTrackHalf + fz * s.frontAxle.position
-      );
-      const gFR = sampleGroundY(
-        this.x - nlx * fTrackHalf + fx * s.frontAxle.position,
-        this.z - nlz * fTrackHalf + fz * s.frontAxle.position
-      );
-      const gRL = sampleGroundY(
-        this.x + nlx * rTrackHalf + fx * s.rearAxle.position,
-        this.z + nlz * rTrackHalf + fz * s.rearAxle.position
-      );
-      const gRR = sampleGroundY(
-        this.x - nlx * rTrackHalf + fx * s.rearAxle.position,
-        this.z - nlz * rTrackHalf + fz * s.rearAxle.position
-      );
-
-      const curG: [number, number, number, number] = [gFL, gFR, gRL, gRR];
+      const predX = this.x + this.vx * h;
+      const predZ = this.z + this.vz * h;
+      const yawRateThree = -this.vfYawRate;
+      const cornerDefs = [
+        { lx: fTrackHalf, lz: s.frontAxle.position, radius: s.frontAxle.wheelRadius, steerDeg: this.frontAxle.left.steerAngle },
+        { lx: -fTrackHalf, lz: s.frontAxle.position, radius: s.frontAxle.wheelRadius, steerDeg: this.frontAxle.right.steerAngle },
+        { lx: rTrackHalf, lz: s.rearAxle.position, radius: s.rearAxle.wheelRadius, steerDeg: 0 },
+        { lx: -rTrackHalf, lz: s.rearAxle.position, radius: s.rearAxle.wheelRadius, steerDeg: 0 },
+      ];
+      const effG: [number, number, number, number] = [0, 0, 0, 0];
+      const curG: [number, number, number, number] = [0, 0, 0, 0];
+      for (let c = 0; c < 4; c++) {
+        const def = cornerDefs[c];
+        // Hub offset rotation over the substep: d/dt(L*lx + F*lz).
+        const rotX = yawRateThree * h * (-fx * def.lx + nlx * def.lz);
+        const rotZ = yawRateThree * h * (-fz * def.lx + nlz * def.lz);
+        const hubX = predX + nlx * def.lx + fx * def.lz + rotX;
+        const hubZ = predZ + nlz * def.lx + fz * def.lz + rotZ;
+        // Patch frame rotated by yaw + front steer (VF steer +right
+        // is Three.js -left).
+        const wheelYaw = this.yaw - def.steerDeg * DEG_TO_RAD;
+        const wfx = Math.sin(wheelYaw);
+        const wfz = Math.cos(wheelYaw);
+        const wlx = Math.cos(wheelYaw);
+        const wlz = -Math.sin(wheelYaw);
+        const R = def.radius;
+        // v = h + circleLift is the ground height the hub must clear
+        // for that patch point; effGround is its max. A sharp corner
+        // (slat/rib edge) can poke between samples, so effGround gets
+        // a margin proportional to the sharpest sample-to-sample jump.
+        // The sprung-body target (curG) is the mean height over the
+        // contact length: a top-biased value made the body ride at
+        // crest height over periodic profiles with the wheels drooping
+        // into every valley.
+        let eff = -Infinity;
+        let softSum = 0;
+        let softCount = 0;
+        let maxJump = 0;
+        const hGrid: number[][] = [];
+        for (let i = 0; i < PATCH_LONG_OFFSETS_M.length; i++) {
+          const dLong = PATCH_LONG_OFFSETS_M[i];
+          const circleLift = Math.sqrt(Math.max(0, R * R - dLong * dLong)) - R;
+          const row: number[] = [];
+          for (let j = 0; j < PATCH_LAT_OFFSETS_M.length; j++) {
+            const dLat = PATCH_LAT_OFFSETS_M[j];
+            const hSample = sampleGroundY(
+              hubX + wfx * dLong + wlx * dLat,
+              hubZ + wfz * dLong + wlz * dLat
+            );
+            const v = hSample + circleLift;
+            row.push(hSample);
+            if (v > eff) eff = v;
+            if (Math.abs(dLong) <= 0.2) {
+              softSum += hSample;
+              softCount++;
+            }
+            if (i > 0) maxJump = Math.max(maxJump, Math.abs(hSample - hGrid[i - 1][j]));
+            if (j > 0) maxJump = Math.max(maxJump, Math.abs(hSample - row[j - 1]));
+          }
+          hGrid.push(row);
+        }
+        effG[c] = eff + clamp(0.3 * maxJump, 0, 0.025);
+        curG[c] = softSum / softCount;
+      }
+      const [gFL, gFR, gRL, gRR] = curG;
       const riseRates: [number, number, number, number] = [0, 0, 0, 0];
       for (let c = 0; c < 4; c++) {
         const riseRate = (curG[c] - this.prevWheelGroundY[c]) / Math.max(1e-4, h);
@@ -1987,15 +2638,22 @@ export class VehicleFundamentalsSim {
           if (thump > this.pendingSuspensionThump) this.pendingSuspensionThump = thump;
         }
         this.prevWheelGroundY[c] = curG[c];
-        this.wheelGroundY[c] = curG[c];
+        // Hub rides on the effective (patch-max) ground, not the centre.
+        this.wheelGroundY[c] = effG[c];
       }
 
       // Static axle loads + dynamic longitudinal & lateral load transfer + anti-roll bar
       const staticFront = (s.mass * GRAVITY * Lr) / L;
       const staticRear = (s.mass * GRAVITY * Lf) / L;
       const longTransfer = (s.mass * this.lastLongAccel * com.y) / L;
-      const fzFrontTotal = clamp(staticFront - longTransfer, 2200, 15500);
-      const fzRearTotal = clamp(staticRear + longTransfer, 2200, 15500);
+      const aeroN = this.aeroDownforceN(speed);
+      // No load floor: an axle can fully unload (braking lift, crest,
+      // jump). Grip is mu * real vertical load, never a guaranteed
+      // minimum — Hugo 2026-12-28: infinite suspension/grip, wheels
+      // never left the ground.
+      const fzFrontTotal = clamp(staticFront - longTransfer, 0, 15500) + aeroN * 0.4;
+      const fzRearTotal =
+        clamp(staticRear + longTransfer, 0, 15500) + this.spoilerDownforceN + aeroN * 0.6;
 
       const swayScale = clamp(suspensionTuning.swayBarStiffness, 0, 2.2);
       const latTransferF =
@@ -2003,15 +2661,88 @@ export class VehicleFundamentalsSim {
       const latTransferR =
         ((s.mass * this.lastLatAccel * com.y) / (2 * rTrackHalf)) * (0.48 - 0.04 * swayScale);
 
-      // In VF (+X right), turning right gives lastLatAccel > 0 -> loads LEFT (-X) wheel
-      this.frontAxle.left.suspensionForce = clamp(fzFrontTotal * 0.5 + latTransferF, 600, 10500);
-      this.frontAxle.right.suspensionForce = clamp(fzFrontTotal * 0.5 - latTransferF, 600, 10500);
-      this.rearAxle.left.suspensionForce = clamp(fzRearTotal * 0.5 + latTransferR, 600, 10500);
-      this.rearAxle.right.suspensionForce = clamp(fzRearTotal * 0.5 - latTransferR, 600, 10500);
+      // Finite suspension travel per corner. Deflection d > 0 =
+      // compression (ground above the arch rest plane), d < 0 =
+      // extension toward droop. Past full droop the tire leaves the
+      // ground: zero load, zero grip, free spin. Load factor follows
+      // the spring (1 + d/staticDeflection) plus a mild damper term
+      // and a progressive bump-stop past maxBumpTravelM, so a
+      // delested wheel really loses grip and a compressed one gains
+      // it — total load is conserved to first order on flat ground
+      // (d = 0 everywhere), keeping 0-100/braking unchanged.
+      const maxBumpTravel = s.maxBumpTravelM ?? 0.12;
+      const cornerAxles = [s.frontAxle, s.frontAxle, s.rearAxle, s.rearAxle];
+      const cornerStatic = [staticFront / 2, staticFront / 2, staticRear / 2, staticRear / 2];
+      const baseLoad = [
+        fzFrontTotal * 0.5 + latTransferF,
+        fzFrontTotal * 0.5 - latTransferF,
+        fzRearTotal * 0.5 + latTransferR,
+        fzRearTotal * 0.5 - latTransferR,
+      ];
+      const cornerWheels = [
+        this.frontAxle.left,
+        this.frontAxle.right,
+        this.rearAxle.left,
+        this.rearAxle.right,
+      ];
+      let contactCount = 0;
+      for (let c = 0; c < 4; c++) {
+        const def = cornerDefs[c];
+        const axleS = cornerAxles[c];
+        const droop = clamp(
+          axleS.suspensionTravel - maxBumpTravel,
+          0.06,
+          axleS.suspensionTravel > 0.38 ? 0.16 : 0.11
+        );
+        const d =
+          effG[c] -
+          (this.heave - rideHeightM - (def.lz - com.z) * this.pitch + def.lx * this.roll);
+        const staticDefl = Math.max(0.04, cornerStatic[c] / Math.max(1000, axleS.springRate));
+        const dRate = clamp((d - this.prevDeflection[c]) / Math.max(1e-4, h), -3, 3);
+        this.prevDeflection[c] = d;
+        // Gain < 1: pitch/roll/heave deflection already reflects the
+        // analytic load transfer in baseLoad; counting it fully
+        // would double-transfer (launch/braking grip). Delesting
+        // toward droop still reaches zero at full extension.
+        let loadFactor = 1 + (0.35 * d) / staticDefl;
+        loadFactor += (axleS.damperRate * dRate * 0.2) / Math.max(500, cornerStatic[c]);
+        if (d > maxBumpTravel) loadFactor += (d - maxBumpTravel) * 9; // progressive bump-stop
+        loadFactor = clamp(loadFactor, 0, 2.4);
+        const grounded = d > -droop && loadFactor > 0.03;
+        if (grounded) contactCount++;
+        this.wheelGrounded[c] = grounded;
+        cornerWheels[c].isGrounded = grounded;
+        cornerWheels[c].suspensionForce = grounded ? baseLoad[c] * loadFactor : 0;
+      }
+      // Conserve total vertical load over grounded wheels (weight +
+      // aero + transfer): spring factors redistribute, they do not
+      // create or destroy load while tires touch the ground.
+      {
+        let rawSum = 0;
+        let baseSum = 0;
+        for (let c = 0; c < 4; c++) {
+          if (!this.wheelGrounded[c]) continue;
+          rawSum += cornerWheels[c].suspensionForce;
+          baseSum += Math.max(0, baseLoad[c]);
+        }
+        const scale = rawSum > 1 ? clamp(baseSum / rawSum, 0.7, 1.45) : 1;
+        for (let c = 0; c < 4; c++) {
+          const load = this.wheelGrounded[c]
+            ? clamp(cornerWheels[c].suspensionForce * scale, 0, 12500)
+            : 0;
+          cornerWheels[c].suspensionForce = load;
+          this.wheelLoadN[c] = load;
+        }
+      }
+      // Landing thump: regaining contact with downward heave velocity.
+      if (this.prevContactCount === 0 && contactCount > 0 && this.heaveVel < -0.8) {
+        const thump = clamp(0.3 + -this.heaveVel * 0.22, 0.3, 1.0);
+        if (thump > this.pendingSuspensionThump) this.pendingSuspensionThump = thump;
+      }
+      this.prevContactCount = contactCount;
+      const contactFrac = contactCount / 4;
 
       for (const axle of this.axles) {
-        axle.left.isGrounded = true;
-        axle.right.isGrounded = true;
         axle.left.updateContactVelocities(localVelX, localVelZ, this.vfYawRate, com.x, com.z);
         axle.right.updateContactVelocities(localVelX, localVelZ, this.vfYawRate, com.x, com.z);
       }
@@ -2136,6 +2867,12 @@ export class VehicleFundamentalsSim {
       const dragCoeff = 0.5 * AIR_DENSITY * s.dragArea * vMag;
       sumFx -= dragCoeff * localVelX;
       sumFz -= dragCoeff * localVelZ;
+      // Active-spoiler drag (airbrake especially): a measured force
+      // opposing the velocity vector, on top of the body CdA.
+      if (this.spoilerDragN > 0 && vMag > 0.5) {
+        sumFx -= (this.spoilerDragN * localVelX) / vMag;
+        sumFz -= (this.spoilerDragN * localVelZ) / vMag;
+      }
 
       // Integrate rigid body in rotating vehicle frame:
       // dv_z/dt = F_z/m - omega_y * v_x   (left-handed VF: turning right rotates +Z toward +X)
@@ -2256,23 +2993,135 @@ export class VehicleFundamentalsSim {
         (targetRoll - this.roll) * (this.rollVel - rollRoadVel) < 0 ? cBump * 1.05 : cRebound * 1.05;
 
       const bumpKickScale = 0.55 + 0.35 / Math.max(0.35, suspensionTuning.bumpDamping);
-      const heaveKick = Math.max(0, avgRoadVel) * 4.2 * bumpKickScale;
+      const heaveKick = Math.max(0, avgRoadVel) * 2.2 * bumpKickScale;
 
-      this.pitchVel +=
-        (kSus * (targetPitch - this.pitch) - cPitch * (this.pitchVel - pitchRoadVel * 0.55)) * h;
-      this.pitch = clamp(this.pitch + this.pitchVel * h, -0.28, 0.28);
-      this.rollVel +=
-        (kRoll * (targetRoll - this.roll) - cRoll * (this.rollVel - rollRoadVel * 0.55)) * h;
-      this.roll = clamp(this.roll + this.rollVel * h, -0.32, 0.32);
-      this.heaveVel +=
-        (kSus * (targetHeave - this.heave) + heaveKick - cHeave * (this.heaveVel - avgRoadVel * 0.45)) *
-        h;
-      this.heave = clamp(this.heave + this.heaveVel * h, avgGroundY - 0.18, avgGroundY + 0.72);
+      // Sprung body obeys gravity: it cannot chase falling ground
+      // faster than g, and with zero tire contact it is ballistic
+      // (heave free-fall, pitch/roll keep their angular velocity).
+      // Before, the spring glued the body to the average ground
+      // height with unbounded travel, so wheels never unloaded.
+      if (contactCount === 0) {
+        this.heaveVel -= GRAVITY * h;
+        this.heave = clamp(this.heave + this.heaveVel * h, avgGroundY - 0.18, avgGroundY + 4);
+        const angDamp = Math.exp(-0.35 * h);
+        this.pitchVel *= angDamp;
+        this.rollVel *= angDamp;
+        this.pitch = clamp(this.pitch + this.pitchVel * h, -0.5, 0.5);
+        this.roll = clamp(this.roll + this.rollVel * h, -0.55, 0.55);
+      } else {
+        const roadAuthority = 0.3 + 0.7 * contactFrac;
+        this.pitchVel +=
+          (kSus * roadAuthority * (targetPitch - this.pitch) -
+            cPitch * (this.pitchVel - pitchRoadVel * 0.55)) *
+          h;
+        this.pitch = clamp(this.pitch + this.pitchVel * h, -0.34, 0.34);
+        this.rollVel +=
+          (kRoll * roadAuthority * (targetRoll - this.roll) -
+            cRoll * (this.rollVel - rollRoadVel * 0.55)) *
+          h;
+        this.roll = clamp(this.roll + this.rollVel * h, -0.38, 0.38);
+        const heaveAccel = clamp(
+          kSus * (targetHeave - this.heave) +
+            heaveKick -
+            cHeave * (this.heaveVel - avgRoadVel * 0.45),
+          -GRAVITY,
+          80
+        );
+        this.heaveVel += heaveAccel * h;
+        this.heave = clamp(this.heave + this.heaveVel * h, avgGroundY - 0.18, avgGroundY + 1.6);
+      }
 
-      this.wheelCompression[0] = gFL - (this.heave - rideHeightM - this.pitch * Lf + this.roll * fTrackHalf);
-      this.wheelCompression[1] = gFR - (this.heave - rideHeightM - this.pitch * Lf - this.roll * fTrackHalf);
-      this.wheelCompression[2] = gRL - (this.heave - rideHeightM + this.pitch * Lr + this.roll * rTrackHalf);
-      this.wheelCompression[3] = gRR - (this.heave - rideHeightM + this.pitch * Lr - this.roll * rTrackHalf);
+      // Bump-stop + underbody projection: the sprung body may not sit
+      // lower than the heightfield allows. Per corner, the arch delta
+      // (heave - pitch*(lz-com) + roll*lx) must stay >= effGround -
+      // maxBumpTravel, so the visual wheel is never held under an
+      // element by the arch cap; per underbody station, clearance
+      // over the heightfield must stay >= 1 cm, so nose/belly cannot
+      // traverse ribs/whoops/twist. Iterative PBD-style projection
+      // over (heave, pitch, roll) with inertia-weighted distribution,
+      // velocity fed back so the body tracks a rising element instead
+      // of re-penetrating every substep. No crash handoff: belly
+      // contact is a scrape (drag + thump), not an impact.
+      {
+        const maxBump = s.maxBumpTravelM ?? 0.08;
+        const groundClearanceM = s.groundClearanceM ?? 0.12;
+        // Constraint: heave + a*pitch + b*roll >= rhs.
+        const constraints: Array<{ a: number; b: number; rhs: number; belly: boolean }> = [];
+        for (let c = 0; c < 4; c++) {
+          const def = cornerDefs[c];
+          constraints.push({
+            a: -(def.lz - com.z),
+            b: def.lx,
+            rhs: effG[c] - maxBump,
+            belly: false,
+          });
+        }
+        if (options?.bellyCollision) {
+          for (const station of UNDERBODY_STATIONS) {
+            for (const lx of UNDERBODY_LATERAL_M) {
+              const rotX = yawRateThree * h * (-fx * lx + nlx * station.z);
+              const rotZ = yawRateThree * h * (-fz * lx + nlz * station.z);
+              const wx = predX + nlx * lx + fx * station.z + rotX;
+              const wz = predZ + nlz * lx + fz * station.z + rotZ;
+              const ground = sampleGroundY(wx, wz);
+              constraints.push({
+                a: -(station.z - com.z),
+                b: lx,
+                rhs:
+                  ground +
+                  0.01 -
+                  underbodyClearanceM(station.clearanceM, lx, groundClearanceM),
+                belly: true,
+              });
+            }
+          }
+        }
+        let dHeave = 0;
+        let dPitch = 0;
+        let dRoll = 0;
+        let bellyPen = 0;
+        for (let pass = 0; pass < 3; pass++) {
+          let anyViolation = false;
+          for (const con of constraints) {
+            const pen = con.rhs - (this.heave + con.a * this.pitch + con.b * this.roll);
+            if (pen <= 0) continue;
+            anyViolation = true;
+            if (con.belly && pass === 0 && pen > bellyPen) bellyPen = pen;
+            // Inverse-inertia weights: pitch lever ~wheelbase/2,
+            // roll lever ~track/2.
+            const denom = 1 + (con.a * con.a) / 2.2 + (con.b * con.b) / 0.9;
+            const dh = pen / denom;
+            const dp = (pen * (con.a / 2.2)) / denom;
+            const dr = (pen * (con.b / 0.9)) / denom;
+            this.heave += dh;
+            this.pitch = clamp(this.pitch + dp, -0.34, 0.34);
+            this.roll = clamp(this.roll + dr, -0.38, 0.38);
+            dHeave += dh;
+            dPitch += dp;
+            dRoll += dr;
+          }
+          if (!anyViolation) break;
+        }
+        if (dHeave !== 0 || dPitch !== 0 || dRoll !== 0) {
+          const velFeed = 0.22 / Math.max(1e-4, h);
+          this.heaveVel = clamp(this.heaveVel + dHeave * velFeed, -4.5, 4.5);
+          this.pitchVel = clamp(this.pitchVel + dPitch * velFeed, -3.0, 3.0);
+          this.rollVel = clamp(this.rollVel + dRoll * velFeed, -3.0, 3.0);
+        }
+        if (bellyPen > 0.003) {
+          const thump = clamp(0.25 + bellyPen * 4, 0.25, 0.85);
+          if (thump > this.pendingSuspensionThump) this.pendingSuspensionThump = thump;
+          // Longitudinal scrape drag (no crash handoff).
+          const dragScale = Math.exp(-Math.min(0.35, bellyPen * 2.5) * h);
+          this.vx *= dragScale;
+          this.vz *= dragScale;
+        }
+      }
+
+      this.wheelCompression[0] = effG[0] - (this.heave - rideHeightM - this.pitch * Lf + this.roll * fTrackHalf);
+      this.wheelCompression[1] = effG[1] - (this.heave - rideHeightM - this.pitch * Lf - this.roll * fTrackHalf);
+      this.wheelCompression[2] = effG[2] - (this.heave - rideHeightM + this.pitch * Lr + this.roll * rTrackHalf);
+      this.wheelCompression[3] = effG[3] - (this.heave - rideHeightM + this.pitch * Lr - this.roll * rTrackHalf);
 
       // Compute tire slip / wheelspin telemetry for audio, smoke & skidmarks
       // Only report visible slip/spin when tires actually break past peak (spinning, locked, or real slide)
@@ -2372,6 +3221,8 @@ export class VehicleFundamentalsSim {
       latG: this.latG,
       wheelCompression: [...this.wheelCompression] as [number, number, number, number],
       wheelGroundY: [...this.wheelGroundY] as [number, number, number, number],
+      wheelGrounded: [...this.wheelGrounded] as [boolean, boolean, boolean, boolean],
+      wheelLoadN: [...this.wheelLoadN] as [number, number, number, number],
       pendingSuspensionThump: this.pendingSuspensionThump,
       didUpshift: this.drive.didUpshift,
       didDownshift: this.drive.didDownshift,

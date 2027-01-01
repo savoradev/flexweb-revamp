@@ -24,6 +24,7 @@ export class JBeamGpuSkinningState {
     uPoseRight: { value: THREE.Vector3 };
     uPoseUp: { value: THREE.Vector3 };
     uPoseFwd: { value: THREE.Vector3 };
+    uPoseOrigin: { value: THREE.Vector3 };
     uHingeAngles: { value: THREE.Vector4 };
     uFireSoot: { value: THREE.Vector2 };
     uCarScale: { value: THREE.Vector3 };
@@ -36,6 +37,16 @@ export class JBeamGpuSkinningState {
     uRainAmount: { value: number };
     uRainTime: { value: number };
     uRainSpeedMs: { value: number };
+    uSnowAmount: { value: number };
+    uSnowDirt: { value: number };
+    uWiperAngle: { value: number };
+    uWiperPrevAngle: { value: number };
+    uWiperClear: { value: number };
+    uWiperBounds: { value: THREE.Vector4 };
+    uWiperZRange: { value: THREE.Vector2 };
+    uWiperPivotXs: { value: THREE.Vector2 };
+    uWiperTipRadii: { value: THREE.Vector2 };
+    uWiperSlopeScale: { value: number };
   };
 
   private readonly patchedMaterials = new WeakSet<THREE.Material>();
@@ -77,6 +88,7 @@ export class JBeamGpuSkinningState {
       uPoseRight: { value: new THREE.Vector3(1, 0, 0) },
       uPoseUp: { value: new THREE.Vector3(0, 1, 0) },
       uPoseFwd: { value: new THREE.Vector3(0, 0, 1) },
+      uPoseOrigin: { value: new THREE.Vector3(0, 0.65, 0) },
       uHingeAngles: { value: new THREE.Vector4(0, 0, 0, 0) },
       uFireSoot: { value: new THREE.Vector2(0, 0) },
       uCarScale: { value: new THREE.Vector3(1, 1, 1) },
@@ -89,6 +101,18 @@ export class JBeamGpuSkinningState {
       uRainAmount: { value: 0 },
       uRainTime: { value: 0 },
       uRainSpeedMs: { value: 0 },
+      uSnowAmount: { value: 0 },
+      uSnowDirt: { value: 0 },
+      uWiperAngle: { value: 0 },
+      uWiperPrevAngle: { value: 0 },
+      uWiperClear: { value: 0 },
+      // minX, maxX, cowlY, topY of the windshield (car-local metres).
+      uWiperBounds: { value: new THREE.Vector4(-0.67, 0.67, 0.94, 1.42) },
+      uWiperZRange: { value: new THREE.Vector2(0.37, 0.83) },
+      // Tandem pivots [driver, passenger] + blade tip radii (metres).
+      uWiperPivotXs: { value: new THREE.Vector2(0.26, -0.16) },
+      uWiperTipRadii: { value: new THREE.Vector2(0.66, 0.5) },
+      uWiperSlopeScale: { value: 1.13 },
     };
 
     // Dedicated GPU-deformed shadow depth material so real-time car shadows match crumpled bodywork!
@@ -102,6 +126,48 @@ export class JBeamGpuSkinningState {
     this.uniforms.uRainAmount.value = amount;
     this.uniforms.uRainTime.value = timeSec;
     this.uniforms.uRainSpeedMs.value = speedMs;
+  }
+
+  /**
+   * Snow cover on the bodywork (0..1 accumulation) + slush dirt spray
+   * low on the car (0..1, builds while driving in snow). Evaluated in
+   * the fragment shader from rest position/normal: top faces whiten
+   * patchily first, wheel arches pack, sills/rear get brown-grey spray.
+   */
+  public setSnowState(amount: number, dirt: number): void {
+    this.uniforms.uSnowAmount.value = Math.max(0, Math.min(1, amount));
+    this.uniforms.uSnowDirt.value = Math.max(0, Math.min(1, dirt));
+  }
+
+  /**
+   * Wiper clearing state for the windshield shader sector mask.
+   * angle01/prevAngle01: blade sweep 0 parked..1 top (prev ~one
+   * refill window ago, gives sweep direction); clearAmount: CPU-
+   * smoothed 0..1 (rises while sweeping, decays ~1.5 s after park so
+   * drops/snow refill gradually instead of popping back).
+   */
+  public setWiperState(
+    angle01: number,
+    prevAngle01: number,
+    clearAmount: number,
+    bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number } | null,
+    pivotXs: readonly [number, number],
+    tipRadii: readonly [number, number]
+  ): void {
+    this.uniforms.uWiperAngle.value = Math.max(0, Math.min(1, angle01));
+    this.uniforms.uWiperPrevAngle.value = Math.max(0, Math.min(1, prevAngle01));
+    this.uniforms.uWiperClear.value = Math.max(0, Math.min(1, clearAmount));
+    if (bounds) {
+      // Sector origin = wiper pivot height: glass bottom edge minus
+      // the rig's 35 mm down-slope pivot drop (vertical component).
+      this.uniforms.uWiperBounds.value.set(bounds.minX, bounds.maxX, bounds.minY - 0.006, bounds.maxY);
+      this.uniforms.uWiperZRange.value.set(bounds.minZ - 0.05, bounds.maxZ + 0.05);
+      const dy = Math.max(0.1, bounds.maxY - bounds.minY);
+      const dz = Math.max(0.02, bounds.maxZ - bounds.minZ);
+      this.uniforms.uWiperSlopeScale.value = Math.hypot(dy, dz) / dy;
+    }
+    this.uniforms.uWiperPivotXs.value.set(pivotXs[0], pivotXs[1]);
+    this.uniforms.uWiperTipRadii.value.set(tipRadii[0], tipRadii[1]);
   }
 
   public setNodeRestPositions(restPositions: Float32Array): void {
@@ -245,6 +311,7 @@ export class JBeamGpuSkinningState {
     this.uniforms.uPoseRight.value.set(pose.rx, pose.ry, pose.rz);
     this.uniforms.uPoseUp.value.set(pose.ux, pose.uy, pose.uz);
     this.uniforms.uPoseFwd.value.set(pose.fx, pose.fy, pose.fz);
+    this.uniforms.uPoseOrigin.value.set(pose.x, pose.y, pose.z);
     this.uniforms.uHingeAngles.value.set(hoodAngle, doorLAngle, doorRAngle, trunkAngle);
     this.uniforms.uFireSoot.value.set(fireIntensity, sootBase);
   }
@@ -259,6 +326,7 @@ export class JBeamGpuSkinningState {
     this.uniforms.uPoseRight.value.set(1, 0, 0);
     this.uniforms.uPoseUp.value.set(0, 1, 0);
     this.uniforms.uPoseFwd.value.set(0, 0, 1);
+    this.uniforms.uPoseOrigin.value.set(0, 0.65, 0);
     this.uniforms.uHingeAngles.value.set(0, 0, 0, 0);
     this.uniforms.uFireSoot.value.set(0, 0);
     this.uniforms.uPanelDetached.value.fill(0);
@@ -295,6 +363,7 @@ uniform float uJBeamActive;
 uniform vec3 uPoseRight;
 uniform vec3 uPoseUp;
 uniform vec3 uPoseFwd;
+uniform vec3 uPoseOrigin;
 uniform vec4 uHingeAngles;
 uniform vec2 uFireSoot;
 uniform vec3 uCarScale;
@@ -304,6 +373,7 @@ uniform float uChassisSplitActive;
 uniform float uChassisSplitZ;
 uniform vec3 uRearSplitOffset;
 uniform mat3 uRearSplitRot;
+uniform float uSnowAmount;
 
 attribute vec3 aRestCarPos;
 attribute vec4 aNodeIdx0;
@@ -320,6 +390,23 @@ varying float vJBeamCreaseWave;
 varying float vJBeamImpactAngle;
 varying float vJBeamBend;
 
+// Snow layer thickness (m) on top panels: a dusting is paint-flat,
+// the deep phase piles up to ~4.5 cm on hood/trunk and ~3 cm on the
+// roof/glass so the silhouette itself grows (Hugo 2026-12-27: snow
+// must be able to build higher on the bodywork). Zones mirror the
+// fragment snow mask (hood/trunk positional, roof facing-gated so
+// the headliner never rises).
+float jbeamSnowThickness(vec3 restPos, float restNormY) {
+  if (uSnowAmount <= 0.01) return 0.0;
+  float zoneHood = smoothstep(0.95, 1.25, restPos.z) * smoothstep(0.70, 0.84, restPos.y);
+  float zoneTrunk = smoothstep(1.35, 1.65, -restPos.z) * smoothstep(0.80, 0.92, restPos.y);
+  float zoneRoof = smoothstep(1.22, 1.32, restPos.y) *
+    smoothstep(0.06, 0.36, restNormY) * 0.7;
+  float zone = max(zoneHood, max(zoneRoof, zoneTrunk));
+  float depth = smoothstep(0.35, 1.0, uSnowAmount);
+  return zone * (0.008 * uSnowAmount + 0.037 * depth);
+}
+
 vec4 jbeamFetchRow0(float idx) {
   return texelFetch(uJBeamTex, ivec2(int(idx + 0.5), 0), 0);
 }
@@ -328,6 +415,15 @@ vec4 jbeamFetchRow1(float idx) {
 }
 vec4 jbeamFetchRow2(float idx) {
   return texelFetch(uJBeamTex, ivec2(int(idx + 0.5), 2), 0);
+}
+
+// Sheet-metal guard: a cage corner whose displacement deviates wildly from
+// its cell mean is a torn/ejected node; following it stretched triangles
+// into multi-metre wings. Clamp the deviation so the panel folds or tears
+// visually instead of stretching. Normal crush gradients stay well under.
+vec3 jbeamClampDispDev(vec3 dev) {
+  float len = length(dev);
+  return len > 1.25 ? dev * (1.25 / len) : dev;
 }
 
 // Smooth C1 Hermite bell & its exact derivative with respect to z (zero polygon faceting!)
@@ -387,6 +483,16 @@ JBeamDeformResult jbeamEvaluateDeform() {
   vec4 d5 = jbeamFetchRow0(aNodeIdx1.y);
   vec4 d6 = jbeamFetchRow0(aNodeIdx1.z);
   vec4 d7 = jbeamFetchRow0(aNodeIdx1.w);
+
+  vec3 dMean = 0.125 * (d0.xyz + d1.xyz + d2.xyz + d3.xyz + d4.xyz + d5.xyz + d6.xyz + d7.xyz);
+  d0.xyz = dMean + jbeamClampDispDev(d0.xyz - dMean);
+  d1.xyz = dMean + jbeamClampDispDev(d1.xyz - dMean);
+  d2.xyz = dMean + jbeamClampDispDev(d2.xyz - dMean);
+  d3.xyz = dMean + jbeamClampDispDev(d3.xyz - dMean);
+  d4.xyz = dMean + jbeamClampDispDev(d4.xyz - dMean);
+  d5.xyz = dMean + jbeamClampDispDev(d5.xyz - dMean);
+  d6.xyz = dMean + jbeamClampDispDev(d6.xyz - dMean);
+  d7.xyz = dMean + jbeamClampDispDev(d7.xyz - dMean);
 
   vec4 da = jbeamFetchRow0(aJBeamMeta.y);
   vec4 db = jbeamFetchRow0(aJBeamMeta.z);
@@ -498,15 +604,59 @@ JBeamDeformResult jbeamEvaluateDeform() {
   float dAsymDx = (cos(warpU * 1.95 + warpV * 0.95 + 0.64) * 1.95 - 0.28 * sin(warpU * 3.1 - warpV * 1.9) * 3.1) * ca;
   res.creaseWave = clamp(0.5 - 0.5 * ridgeVal, 0.0, 1.0);
 
-  // Hinged panel rotations (physical JBeam drives the hood V-fold; latch pop adds only a subtle unlatched gap once structural bend develops)
+  // Hinged panel rotations. Hood (Hugo 2026-12-26): rigid blend about the
+  // rear hinge line. The old additive form (fully-crushed cage disp +
+  // up*sin*lever - fwd*(1-cos)*lever, missing the ry rotation terms and
+  // double-counting crush) collapsed the raised chord from 1.60 m to
+  // ~0.68 m at 100 km/h — a flat crumpled sheet. Now the panel rotates as
+  // a rigid stamped hood keeping its crown, with 25% of the crush crumple
+  // retained inside the rotated frame. Mirror: hoodPanel.ts. Closed hood
+  // (theta = 0) is untouched.
+  float hoodOpenBlend = 0.0;
+  vec3 hoodNormal = uPoseUp;
+  vec3 hoodTangent = uPoseFwd;
   if (pCode == 1 && uHingeAngles.x > 0.005) {
-    float hLever = max(0.0, rz - 0.72);
-    float latchGate = smoothstep(0.18, 0.65, bend);
-    float sH = sin(uHingeAngles.x * 0.12) * latchGate;
-    float cH = (1.0 - cos(uHingeAngles.x * 0.12)) * latchGate;
-    disp += uPoseUp * (sH * hLever) - uPoseFwd * (cH * hLever);
-    if (rz > 0.72) {
-      colZ += (uPoseUp * sH - uPoseFwd * cH) * uCarScale.z;
+    float theta = uHingeAngles.x;
+    float sH = sin(theta);
+    float cH = cos(theta);
+    hoodOpenBlend = smoothstep(0.05, 0.35, theta) * 0.92;
+    hoodNormal = uPoseUp * cH - uPoseFwd * sH;
+    hoodTangent = uPoseUp * sH + uPoseFwd * cH;
+    if (hoodOpenBlend > 0.0) {
+      vec3 restP = aRestCarPos;
+      vec3 rigidPos = uPoseOrigin
+        + uPoseRight * restP.x
+        + uPoseUp * (restP.y - 0.65)
+        + uPoseFwd * restP.z;
+      vec3 crushW = restP + disp - rigidPos;
+      vec3 crushL = vec3(
+        dot(crushW, uPoseRight),
+        dot(crushW, uPoseUp),
+        dot(crushW, uPoseFwd)
+      );
+      // Hinge line in actual rest coords (canonical z 0.72 / y 0.94).
+      float hingeY = 0.94 / max(0.2, uCarScale.y);
+      float hingeZ = 2.397 - (2.397 - 0.72) / max(0.2, uCarScale.z);
+      vec3 local = vec3(
+        restP.x + 0.25 * crushL.x,
+        restP.y - hingeY + 0.25 * crushL.y,
+        restP.z - hingeZ + 0.25 * crushL.z
+      );
+      vec3 rot = vec3(
+        local.x,
+        local.y * cH + local.z * sH,
+        -local.y * sH + local.z * cH
+      );
+      vec3 targetPos = uPoseOrigin
+        + uPoseRight * rot.x
+        + uPoseUp * (hingeY + rot.y - 0.65)
+        + uPoseFwd * (hingeZ + rot.z);
+      disp = mix(disp, targetPos - restP, hoodOpenBlend);
+      // Normal columns rotate with the panel instead of the old colZ hack,
+      // so the crown shading lifts with the hood.
+      colX = mix(colX, uPoseRight, hoodOpenBlend);
+      colY = mix(colY, hoodNormal, hoodOpenBlend);
+      colZ = mix(colZ, hoodTangent, hoodOpenBlend);
     }
   } else if ((pCode == 8 || pCode == 10) && uHingeAngles.y > 0.005) {
     float hLever = max(0.0, 0.74 - rz);
@@ -548,24 +698,33 @@ JBeamDeformResult jbeamEvaluateDeform() {
       vec2 frontBell = jbeamBell(rz, 2.02 + shiftZ * 0.42, 2.45);
       vec2 midBell = jbeamBell(rz, 1.48 + shiftZ, 2.55);
       vec2 secondaryBell = jbeamBell(rz, 1.04 + shiftZ * 0.58, 3.05);
-      float kFront = -(0.022 + bend * 0.028) * hoodBendGate;
-      float kMid = (0.024 + bend * 0.036) * hoodBendGate;
-      float kSec = -(0.011 + bend * 0.015) * hoodBendGate;
-      float rAmp = (0.0038 * noseEdgeMask * combined) + (0.0105 * hoodBendGate);
+      // Hugo 2026-12-26: crease amplitudes roughly doubled (mid crest was
+      // capped near 6cm, invisible next to the nodal fold) + lateral edge
+      // curl so the hood sides lift instead of sagging below the centre.
+      float kFront = -(0.04 + bend * 0.055) * hoodBendGate;
+      float kMid = (0.06 + bend * 0.09) * hoodBendGate;
+      float kSec = -(0.02 + bend * 0.03) * hoodBendGate;
+      float rAmp = (0.006 * noseEdgeMask * combined) + (0.02 * hoodBendGate);
       float skinClearance = 0.016 * clearGate;
+      float edgeCurl =
+        smoothstep(0.42, 0.72, abs(rx)) * (1.0 - smoothstep(0.8, 0.98, abs(rx))) *
+        (0.04 + bend * 0.07) * hoodBendGate * (midBell.x + 0.5 * secondaryBell.x);
       float hoodUp =
         skinClearance +
         frontBell.x * kFront +
         midBell.x * kMid +
         secondaryBell.x * kSec +
+        edgeCurl +
         ridgeVal * rAmp +
-        asymWave * 0.0068 * hoodBendGate;
+        asymWave * 0.012 * hoodBendGate;
       float dHoodDz =
         (frontBell.y * kFront + midBell.y * kMid + secondaryBell.y * kSec + dRidgeDz * rAmp) * uCarScale.z;
-      float dHoodDx = (dRidgeDx * rAmp + dAsymDx * 0.0068 * hoodBendGate) * uCarScale.x;
-      disp += uPoseUp * hoodUp - uPoseFwd * (frontBell.x * (0.012 * noseEdgeMask * combined + 0.032 * hoodBendGate));
-      colZ += uPoseUp * dHoodDz;
-      colX += uPoseUp * dHoodDx;
+      float dHoodDx = (dRidgeDx * rAmp + dAsymDx * 0.012 * hoodBendGate) * uCarScale.x;
+      // Creases displace along the (possibly raised) hood normal, not
+      // world up, so the crown/creases stay on the lifted panel.
+      disp += hoodNormal * hoodUp - hoodTangent * (frontBell.x * (0.012 * noseEdgeMask * combined + 0.032 * hoodBendGate));
+      colZ += hoodNormal * dHoodDz;
+      colX += hoodNormal * dHoodDx;
     } else if (pCode == 2 || pCode == 3) {
       // Front fender: continuous diagonal crown buckling + strict outward wheelhouse clearance so deformed arch never slices tire!
       vec2 archBell = jbeamBell(rz, 1.44 + clamp(latDmgGrad * 0.12, -0.14, 0.14), 1.98);
@@ -629,8 +788,8 @@ JBeamDeformResult jbeamEvaluateDeform() {
       // Roof skin: smooth asymmetric oil-canning & windshield-header buckling on 150-200 km/h frontal/pole & rollovers
       vec2 roofBell = jbeamBell(rz, 0.14 + clamp(shearXZ * 0.20, -0.20, 0.20), 1.82);
       vec2 headerBell = jbeamBell(rz, 0.62, 2.85);
-      float kRoof = -(bend * 0.068 + d2s * 0.048) + asymWave * 0.012 * d2s;
-      float kHeader = (bend * 0.026 + d2s * 0.018);
+      float kRoof = -(bend * 0.090 + d2s * 0.065) + asymWave * 0.012 * d2s;
+      float kHeader = -(bend * 0.030 + d2s * 0.020);
       float rAmp = 0.0078 * d2s;
       disp += uPoseUp * (roofBell.x * kRoof + headerBell.x * kHeader + ridgeVal * rAmp);
       colZ += uPoseUp * (roofBell.y * kRoof + headerBell.y * kHeader + dRidgeDz * rAmp) * uCarScale.z;
@@ -652,12 +811,15 @@ JBeamDeformResult jbeamEvaluateDeform() {
   }
 
   // Regularize deformation gradient against extreme pancake collapse so smooth normals NEVER invert or go black!
+  // Open hood: columns already rotated rigidly, so relax the thresholds
+  // that used to flatten its crown shading back toward the pose basis.
+  float detThresh = mix(0.28, 0.05, hoodOpenBlend);
   float detF = dot(colX, cross(colY, colZ));
-  if (detF < 0.28) {
-    float reg = clamp((0.28 - detF) / 0.28, 0.0, 0.65);
+  if (detF < detThresh) {
+    float reg = clamp((detThresh - detF) / detThresh, 0.0, 0.65);
     colX = mix(colX, uPoseRight, reg);
-    colY = mix(colY, uPoseUp, reg);
-    colZ = mix(colZ, uPoseFwd, reg);
+    colY = mix(colY, hoodNormal, reg);
+    colZ = mix(colZ, hoodTangent, reg);
   }
 
   // Exact cofactor matrix of F = [colX, colY, colZ] transforms smooth vertex normals smoothly!
@@ -666,7 +828,7 @@ JBeamDeformResult jbeamEvaluateDeform() {
   vec3 cofZ = cross(colX, colY);
   // Cap anisotropic normal amplification so coarse deformed triangles keep velvety-smooth shading
   float maxCof = max(0.001, max(length(cofX), max(length(cofY), length(cofZ))));
-  float minCof = maxCof * 0.30;
+  float minCof = maxCof * mix(0.30, 0.12, hoodOpenBlend);
   if (length(cofX) < minCof && length(cofX) > 1e-4) cofX = normalize(cofX) * minCof;
   if (length(cofY) < minCof && length(cofY) > 1e-4) cofY = normalize(cofY) * minCof;
   if (length(cofZ) < minCof && length(cofZ) > 1e-4) cofZ = normalize(cofZ) * minCof;
@@ -696,10 +858,10 @@ export function patchMaterialForJBeamGpuSkinning(
 ): void {
   const prevCompile = mat.onBeforeCompile;
   const cacheSuffix = isDepthOnly
-    ? 'jbeam-gpu-depth-v9'
+    ? 'jbeam-gpu-depth-v14'
     : isCarPaint
-      ? 'jbeam-gpu-paint-v9'
-      : 'jbeam-gpu-std-v9';
+      ? 'jbeam-gpu-paint-v14'
+      : 'jbeam-gpu-std-v14';
 
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) {
@@ -711,6 +873,7 @@ export function patchMaterialForJBeamGpuSkinning(
     shader.uniforms.uPoseRight = state.uniforms.uPoseRight;
     shader.uniforms.uPoseUp = state.uniforms.uPoseUp;
     shader.uniforms.uPoseFwd = state.uniforms.uPoseFwd;
+    shader.uniforms.uPoseOrigin = state.uniforms.uPoseOrigin;
     shader.uniforms.uHingeAngles = state.uniforms.uHingeAngles;
     shader.uniforms.uFireSoot = state.uniforms.uFireSoot;
     shader.uniforms.uCarScale = state.uniforms.uCarScale;
@@ -723,6 +886,16 @@ export function patchMaterialForJBeamGpuSkinning(
     shader.uniforms.uRainAmount = state.uniforms.uRainAmount;
     shader.uniforms.uRainTime = state.uniforms.uRainTime;
     shader.uniforms.uRainSpeedMs = state.uniforms.uRainSpeedMs;
+    shader.uniforms.uSnowAmount = state.uniforms.uSnowAmount;
+    shader.uniforms.uSnowDirt = state.uniforms.uSnowDirt;
+    shader.uniforms.uWiperAngle = state.uniforms.uWiperAngle;
+    shader.uniforms.uWiperPrevAngle = state.uniforms.uWiperPrevAngle;
+    shader.uniforms.uWiperClear = state.uniforms.uWiperClear;
+    shader.uniforms.uWiperBounds = state.uniforms.uWiperBounds;
+    shader.uniforms.uWiperZRange = state.uniforms.uWiperZRange;
+    shader.uniforms.uWiperPivotXs = state.uniforms.uWiperPivotXs;
+    shader.uniforms.uWiperTipRadii = state.uniforms.uWiperTipRadii;
+    shader.uniforms.uWiperSlopeScale = state.uniforms.uWiperSlopeScale;
 
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
@@ -800,6 +973,7 @@ export function patchMaterialForJBeamGpuSkinning(
           if (jbRes.applied) {
             transformed += jbRes.posDelta;
           }
+          transformed.y += jbeamSnowThickness(aRestCarPos, vJBeamRestNorm.y);
           if (uChassisSplitActive > 0.5 && aRestCarPos.z < uChassisSplitZ) {
             vec3 splitPivot = vec3(0.0, 0.55, uChassisSplitZ);
             transformed = uRearSplitRot * (transformed - splitPivot) + splitPivot + uRearSplitOffset;
@@ -841,6 +1015,16 @@ export function patchMaterialForJBeamGpuSkinning(
       uniform float uRainAmount;
       uniform float uRainTime;
       uniform float uRainSpeedMs;
+      uniform float uSnowAmount;
+      uniform float uSnowDirt;
+      uniform float uWiperAngle;
+      uniform float uWiperPrevAngle;
+      uniform float uWiperClear;
+      uniform vec4 uWiperBounds;
+      uniform vec2 uWiperZRange;
+      uniform vec2 uWiperPivotXs;
+      uniform vec2 uWiperTipRadii;
+      uniform float uWiperSlopeScale;
       varying float vJBeamDmg;
       varying float vJBeamSoot;
       varying vec3 vJBeamRestPos;
@@ -907,11 +1091,18 @@ export function patchMaterialForJBeamGpuSkinning(
         vec2 id = floor(p);
         vec2 gv = fract(p) - 0.5;
         float n = jbeamSootHash(id);
-        // Sparse organic presence (~50% of cells carry a running droplet)
-        if (n < 0.48) return vec4(0.0);
+        // Presence ~58% of cells carry a running droplet (was ~52%:
+        // windshield beads read too sparse from the cockpit at night)
+        if (n < 0.42) return vec4(0.0);
         float tDrop = t * (0.52 + n * 0.55) + n * 6.2831;
         float w = uv.y * 7.5;
-        float x = (n - 0.5) * 0.62 + (0.34 - abs(n - 0.5)) * sin(3.0 * w) * pow(sin(w), 6.0) * 0.35;
+        // sin^6 via multiplication, never pow(sin, 6.0): pow() of a
+        // negative base is undefined in GLSL and returns NaN on many
+        // GPUs; a few NaN car pixels then poison the bloom composite
+        // into a fully black world (GUI still visible) in rain.
+        float sinW = sin(w);
+        float sinW2 = sinW * sinW;
+        float x = (n - 0.5) * 0.62 + (0.34 - abs(n - 0.5)) * sin(3.0 * w) * (sinW2 * sinW2 * sinW2) * 0.35;
         float y = -sin(tDrop + sin(tDrop + sin(tDrop) * 0.5)) * 0.40;
         y -= (gv.x - x) * (gv.x - x) * 1.25;
         vec2 dropPos = (gv - vec2(x, y)) / vec2(0.82, 1.0);
@@ -960,7 +1151,7 @@ export function patchMaterialForJBeamGpuSkinning(
         vec2 bOff = vec2(bRnd - 0.5, bRnd2 - 0.5) * 0.52;
         vec2 bVec = bGv - bOff;
         float bRad = 0.085 + bRnd2 * 0.085;
-        float bPresence = step(0.62, bRnd); // only ~38% of cells -> clean, uncluttered wet bodywork!
+        float bPresence = step(0.55, bRnd); // ~45% of cells: beads visible on glass, still uncluttered
         float bMask = smoothstep(bRad, bRad * 0.25, length(bVec)) * bPresence;
         float bCrest = pow(clamp(-bVec.y / max(0.04, bRad) * 0.95 + 0.08, 0.0, 1.0), 2.6) * bMask;
 
@@ -968,7 +1159,128 @@ export function patchMaterialForJBeamGpuSkinning(
         float totalMask = clamp(max(L1.z, bMask * 0.85), 0.0, 1.0);
         float totalCrest = clamp(max(L1.w, bCrest * 0.82), 0.0, 1.0);
         return vec4(totalGrad, totalMask, totalCrest);
+      }
+      // Snow cover + slush dirt (returns vec2(snowMask, dirtMask)).
+      // Top faces (hood/roof/trunk/glass/mirrors) whiten patchily as
+      // amount grows; snow packs into the wheel arches; brown-grey
+      // spray fans out low behind each wheel and over the rear face.
+      // Exterior gate + roof facing gate keep the cabin (seats/dash/
+      // headliner/visors) snow-free. No pow() of a possibly-negative
+      // base anywhere (NaN guard, see rain).
+      vec2 jbeamEvalSnowDirt(vec3 restPos, vec3 restNorm, float amount, float dirt) {
+        float exterior = clamp(
+          max(max(abs(restPos.x) - 0.58, restPos.y - 1.04), abs(restPos.z) - 1.95) * 6.0,
+          0.0, 1.0);
+        // Hood/trunk centres sit inside that gate (x~0, y<1.04) yet are
+        // exterior; seats/dash stay excluded by the |z| threshold.
+        exterior = max(exterior,
+          smoothstep(1.0, 1.35, abs(restPos.z)) * smoothstep(0.78, 0.90, restPos.y));
+        float n1 = jbeamSootNoise(restPos.xz * 5.0);
+        float n2 = jbeamSootNoise(restPos.xz * 17.0 + vec2(3.1, 7.7));
+        float patchN = n1 * 0.65 + n2 * 0.35;
+        float topFace = smoothstep(0.46, 0.82, restNorm.y);
+        float heightGate = smoothstep(0.52, 0.92, restPos.y);
+        float cover = smoothstep(0.90 - amount * 1.02, 1.10 - amount * 1.02, patchN);
+        // Early dusting (see ground shaders): thin whitening within
+        // the first seconds of the 35 s build; the patch mask alone
+        // was ~invisible for the first ~10 s.
+        cover = max(cover, smoothstep(0.01, 0.20, amount) * 0.22 * (0.5 + 0.5 * n2));
+        // Positional hood/trunk zones in car space carry the cover
+        // where skin normals mislead: restNorm is baked car-space
+        // (loadGltfCar bake), but hood/trunk top skin normals are
+        // largely flipped (hood ~65-76% restNorm.y < -0.3 on
+        // G82/F82/X7), so no facing gate there.
+        float zoneHood = smoothstep(0.95, 1.25, restPos.z) * smoothstep(0.70, 0.84, restPos.y);
+        float zoneTrunk = smoothstep(1.35, 1.65, -restPos.z) * smoothstep(0.80, 0.92, restPos.y);
+        // Roof band MUST be facing-gated: the headliner and sun-visor
+        // undersides share the roof skin's y band (G82/F82 interior
+        // up to y~1.39-1.41 vs roof skin 1.30-1.44, visors 1.27-1.32;
+        // X7 headliner ~1.7-1.8 vs roof 1.73-1.83), so position alone
+        // turned the cockpit ceiling into a white slab. They face
+        // DOWN (interior cabin-top mean restNorm.y ~-0.4), while roof
+        // skin faces up on all three models (mean +0.77..+0.99), as
+        // do windshield/backlight (+0.84..+0.96, kept snowy). The
+        // gate only sheds snow from near-vertical roof edges.
+        float roofFacing = smoothstep(0.06, 0.36, restNorm.y);
+        float zoneRoof = smoothstep(1.22, 1.32, restPos.y) * roofFacing;
+        float zoneTop = max(zoneHood, max(zoneRoof, zoneTrunk));
+        float snow = max(topFace * heightGate, zoneTop) * cover;
+        // Packed snow ring inside the wheel arches.
+        vec2 dF = vec2(restPos.z - 1.53, restPos.y - 0.34);
+        vec2 dR = vec2(restPos.z + 1.33, restPos.y - 0.34);
+        float arch = max(smoothstep(0.45, 0.36, length(dF)), smoothstep(0.45, 0.36, length(dR)));
+        arch *= smoothstep(0.55, 0.80, abs(restPos.x)) * smoothstep(0.78, 0.45, restPos.y);
+        snow = max(snow, arch * amount * 0.42 * (0.55 + 0.45 * n2));
+        // Slush spray: fans behind front/rear wheels, rear face, sills.
+        float lowGate = smoothstep(0.66, 0.16, restPos.y);
+        float sideGate = smoothstep(0.45, 0.78, abs(restPos.x));
+        float dzF = (restPos.z - 0.82) / 0.62;
+        float dzR = (restPos.z + 1.98) / 0.62;
+        float fan = max(exp(-dzF * dzF), exp(-dzR * dzR));
+        float rearFace = smoothstep(1.90, 2.35, -restPos.z) * smoothstep(0.98, 0.42, restPos.y);
+        float streak = 0.45 + 0.55 * jbeamSootNoise(vec2(restPos.z * 20.0, restPos.y * 6.0));
+        float dirtMask = dirt * lowGate * streak *
+          (sideGate * fan + rearFace * 0.85 + sideGate * 0.32);
+        return vec2(clamp(snow, 0.0, 1.0) * exterior, clamp(dirtMask, 0.0, 1.0) * exterior);
+      }
+      // Wiper clearing sector on the windshield (stateless): polar
+      // angle around each cowl pivot in glass-slope coordinates; the
+      // sector between park and the current blade is cleared, strongest
+      // just behind the blade, refilling with angular distance. Only
+      // evaluated inside the windshield restPos box. No pow() of a
+      // possibly-negative base (NaN guard, see rain).
+      float jbeamWiperSector(vec3 restPos, float pivotX, float tipR, float fromRad, float curRad) {
+        float sy = (restPos.y - uWiperBounds.z) * uWiperSlopeScale;
+        float dx = restPos.x - pivotX;
+        float r = length(vec2(dx, sy));
+        float innerR = max(0.02, tipR - 0.58);
+        float radial = smoothstep(innerR, innerR + 0.09, r) * smoothstep(tipR + 0.02, tipR - 0.07, r);
+        if (radial <= 0.001) return 0.0;
+        // Angle from vertical, positive toward the passenger side:
+        // same convention as the tandem rig (park ~+87deg, top ~-27deg).
+        float psi = atan(-dx, max(sy, 0.001));
+        float lo = min(fromRad, curRad);
+        float hi = max(fromRad, curRad);
+        float sector = smoothstep(lo - 0.05, lo + 0.03, psi) * smoothstep(hi + 0.05, hi - 0.03, psi);
+        float behind = abs(psi - curRad);
+        float refill = 0.55 + 0.45 * exp(-behind * 1.8);
+        return sector * radial * refill;
+      }
+      float jbeamWiperClear(vec3 restPos) {
+        if (uWiperClear <= 0.003) return 0.0;
+        if (restPos.x < uWiperBounds.x || restPos.x > uWiperBounds.y ||
+            restPos.y < uWiperBounds.z - 0.04 || restPos.y > uWiperBounds.w + 0.03 ||
+            restPos.z < uWiperZRange.x || restPos.z > uWiperZRange.y) return 0.0;
+        // Per-blade park/top from WIPER_BLADES (wiperSystem.ts):
+        // driver 85.5 -> -29 deg, passenger 89 -> -25.5 deg, tandem.
+        float parkD = 1.4923; float topD = -0.5061;
+        float parkP = 1.5533; float topP = -0.4451;
+        float curD = mix(parkD, topD, uWiperAngle);
+        float prevD = mix(parkD, topD, uWiperPrevAngle);
+        float curP = mix(parkP, topP, uWiperAngle);
+        float prevP = mix(parkP, topP, uWiperPrevAngle);
+        // Just-swept sector (prev -> current) is fully clear; the rest
+        // of the swept arc refills behind the blade.
+        float swept = max(
+          jbeamWiperSector(restPos, uWiperPivotXs.x, uWiperTipRadii.x, prevD, curD),
+          jbeamWiperSector(restPos, uWiperPivotXs.y, uWiperTipRadii.y, prevP, curP));
+        float arc = max(
+          jbeamWiperSector(restPos, uWiperPivotXs.x, uWiperTipRadii.x, parkD, curD),
+          jbeamWiperSector(restPos, uWiperPivotXs.y, uWiperTipRadii.y, parkP, curP));
+        return clamp(max(swept, arc * 0.82), 0.0, 1.0) * uWiperClear;
+      }
+      // Snow ridge piled at the park line along the cowl.
+      float jbeamWiperParkRidge(vec3 restPos) {
+        if (uWiperClear <= 0.003) return 0.0;
+        float band = smoothstep(0.055, 0.0, abs(restPos.y - (uWiperBounds.z + 0.035)));
+        float span = smoothstep(uWiperBounds.x, uWiperBounds.x + 0.18, restPos.x) *
+                     smoothstep(uWiperBounds.y, uWiperBounds.y - 0.18, restPos.x);
+        float zGate = smoothstep(uWiperZRange.x, uWiperZRange.x + 0.1, restPos.z) *
+                      smoothstep(uWiperZRange.y, uWiperZRange.y - 0.1, restPos.z);
+        return band * span * zGate * uWiperClear;
       }`
+
+
       )
       .replace(
         '#include <clipping_planes_fragment>',
@@ -978,6 +1290,63 @@ export function patchMaterialForJBeamGpuSkinning(
           if (abs(vJBeamRestPos.z - (uChassisSplitZ + tearN)) < 0.085) discard;
         }`
       );
+
+    // Snow cover + slush dirt on every lit car material (paint, glass,
+    // trim, carbon roof...). Masks are declared at color_fragment and
+    // reused by the roughness stage later in main(). Amount 0 = the
+    // exact previous shader result (branch skipped, masks stay 0).
+    if (shader.fragmentShader.includes('#include <color_fragment>')) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float jbSnowMask = 0.0;
+        float jbDirtMask = 0.0;
+        float jbWiperClearMask = jbeamWiperClear(vJBeamRestPos);
+        if (uSnowAmount > 0.01 || uSnowDirt > 0.01) {
+          vec2 jbSD = jbeamEvalSnowDirt(vJBeamRestPos, vJBeamRestNorm, uSnowAmount, uSnowDirt);
+          jbSnowMask = jbSD.x * (1.0 - jbWiperClearMask * 0.94);
+          jbSnowMask = max(jbSnowMask, jbeamWiperParkRidge(vJBeamRestPos) * uSnowAmount * 0.85);
+          jbDirtMask = jbSD.y;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.02, 1.04, 1.07), jbSnowMask * 0.99);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.125, 0.10, 0.075), jbDirtMask * 0.78);
+          diffuseColor.a = max(diffuseColor.a, jbSnowMask * 0.94);
+        }
+        // Cleared sector is clearer glass from the cockpit (only the
+        // windshield box can produce a non-zero mask).
+        if (jbWiperClearMask > 0.01) {
+          // Stronger clear-sector contrast so the wiped arc reads
+          // against the beaded glass from the cockpit (rain/night).
+          diffuseColor.a *= 1.0 - jbWiperClearMask * 0.55;
+        }`
+      );
+    }
+    // Snow/dirt are dielectric: kill paint metalness under the mask,
+    // otherwise the metallic flake tints the snow layer green.
+    if (
+      shader.fragmentShader.includes('#include <color_fragment>') &&
+      shader.fragmentShader.includes('#include <metalnessmap_fragment>')
+    ) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = mix(metalnessFactor, 0.0, max(jbSnowMask, jbDirtMask));`
+      );
+    }
+    if (
+      shader.fragmentShader.includes('#include <color_fragment>') &&
+      shader.fragmentShader.includes('#include <roughnessmap_fragment>')
+    ) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        if (jbSnowMask > 0.01) {
+          roughnessFactor = mix(roughnessFactor, 0.88, jbSnowMask);
+        }
+        if (jbDirtMask > 0.01) {
+          roughnessFactor = mix(roughnessFactor, 0.95, jbDirtMask);
+        }`
+      );
+    }
 
     if (hasNormalMaps) {
       shader.fragmentShader = shader.fragmentShader
@@ -1000,9 +1369,10 @@ export function patchMaterialForJBeamGpuSkinning(
           }
           if (uRainAmount > 0.01 && vJBeamRestPos.y > 0.14) {
             vec4 jbRain = jbeamEvalCarRain(vJBeamRestPos, vJBeamRestNorm, uRainTime, uRainSpeedMs);
-            jbRainGrad = jbRain.xy * uRainAmount;
-            jbRainMask = jbRain.z * uRainAmount;
-            jbRainCrest = jbRain.w * uRainAmount;
+            float jbRainKeep = 1.0 - jbWiperClearMask * 0.96;
+            jbRainGrad = jbRain.xy * uRainAmount * jbRainKeep;
+            jbRainMask = jbRain.z * uRainAmount * jbRainKeep;
+            jbRainCrest = jbRain.w * uRainAmount * jbRainKeep;
             normal = normalize(normal + vec3(jbRainGrad.x, jbRainGrad.y, 0.0) * 0.36);
           }`
         )
@@ -1116,8 +1486,24 @@ export function patchMaterialForJBeamGpuSkinning(
             float dropShadow = clamp(jbRainMask * (1.0 - jbRainCrest * 0.85), 0.0, 1.0);
             outgoingLight *= (1.0 - dropShadow * 0.20);
             float pinpoint = jbRainCrest * jbRainCrest;
-            float localLit = clamp(jbGlassLuma * 0.65 + 0.05, 0.05, 0.30);
-            outgoingLight += vec3(0.84, 0.91, 0.98) * pinpoint * localLit * (0.30 + jbGlassRim * 0.55);
+            // Higher floor: at night jbGlassLuma ~0 and the old 0.05
+            // floor made beads vanish against the dark road. Headlight/
+            // dash spill always catches a bead crest a little.
+            float localLit = clamp(jbGlassLuma * 0.65 + 0.16, 0.16, 0.38);
+            outgoingLight += vec3(0.84, 0.91, 0.98) * pinpoint * localLit * (0.42 + jbGlassRim * 0.55);
+            // Faint meniscus lift over the whole bead (not just crest)
+            // so droplets read as drops, not only sparkles, at night.
+            outgoingLight += vec3(0.55, 0.62, 0.70) * jbRainMask * 0.045;
+            // Cockpit readability: windshield alpha is ~0.16 head-on,
+            // so the bead shading above blended to ~3% and droplets
+            // were invisible from inside. On transparent glass only,
+            // a bead locally raises alpha (refractive meniscus) so it
+            // reads against the road; wiper-cleared sector already
+            // scaled jbRainMask down. Opaque trim is untouched.
+            if (diffuseColor.a < 0.72) {
+              diffuseColor.a = max(diffuseColor.a,
+                clamp(jbRainMask * 0.85 + jbRainCrest * 0.20, 0.0, 0.86));
+            }
           }
         }
         #include <opaque_fragment>`

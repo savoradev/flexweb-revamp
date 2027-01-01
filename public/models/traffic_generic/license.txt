@@ -1,0 +1,13 @@
+Generic traffic cars supplied by Hugo (2026-12-31), optimised by tools/prepare_traffic_generic.py.
+No licence file was supplied with the GLBs; the only provenance is the metadata embedded in each source file, reproduced below. Verify the rights for this use before any public release.
+
+title: Generic Car
+author: assetfactory (https://sketchfab.com/assetfactory)
+license: SKETCHFAB Standard (https://sketchfab.com/licenses)
+source: https://sketchfab.com/3d-models/generic-car-7e477194e48343b7b7aa0179b1e23387
+
+title: Generic Sedan Car
+author: assetfactory (https://sketchfab.com/assetfactory)
+license: SKETCHFAB Standard (https://sketchfab.com/licenses)
+source: https://sketchfab.com/3d-models/generic-sedan-car-d43114aa25b144f0a11c564d74aaac1b
+

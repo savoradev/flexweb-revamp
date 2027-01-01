@@ -1,38 +1,93 @@
 import React, { useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
+  ArrowDownToLine,
+  ArrowLeftRight,
+  ArrowUp,
+  Binoculars,
+  Box,
+  Boxes,
+  BrickWall,
   Camera,
   Car,
+  CarFront,
   ChevronDown,
   ChevronUp,
+  ChevronsUp,
+  CircleDot,
+  CircleGauge,
+  CloudFog,
+  CloudRain,
+  Columns3,
+  CornerUpRight,
+  Disc3,
+  DoorClosed,
   DoorOpen,
+  Drum,
+  Eraser,
   Eye,
   EyeOff,
+  Fence,
   Flame,
+  Funnel,
   Gamepad2,
   Gauge,
+  Gem,
   Grid,
+  GripVertical,
+  HandGrab,
+  History,
+  Keyboard,
+  Layers,
   Lightbulb,
+  LightbulbOff,
+  LoaderCircle,
+  LucideIcon,
   Maximize2,
+  Milestone,
   Minimize2,
+  Monitor,
+  Moon,
+  Mountain,
+  Package,
   Palette,
+  PanelRight,
+  PanelTopOpen,
+  PanelBottomOpen,
   Plane,
   Plus,
+  Puzzle,
+  RefreshCw,
+  Rocket,
   RotateCcw,
   RotateCw,
-  Route,
+  Scan,
+  Send,
   Settings,
-  CloudRain,
-  Moon,
   ShieldAlert,
   Sliders,
+  Snowflake,
   Sparkles,
+  SquareParking,
   Sun,
+  SunDim,
+  Sunset,
+  Timer,
   TrafficCone,
-  Trees,
+  TreePine,
+  TrendingDown,
+  TrendingUp,
+  Triangle,
+  Truck,
+  Video,
   Volume2,
   VolumeX,
+  Waves,
+  Wind,
+  Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   BMW_DIMS,
@@ -57,22 +112,65 @@ import {
   ShowroomState,
   StudioId,
   WeatherId,
+  ZONE_ENTRIES,
+  ZoneId,
   getPaintFinish,
   getStudioTheme,
 } from '../scene/carConfig';
 import { CrashTelemetry, DrivingControls } from '../scene/softBodyPhysics';
 import { SpawnedVehicleInfo } from '../scene/BMWSceneController';
+import { THROWABLE_KINDS, THROWABLE_SPECS, ThrowableKind } from '../scene/throwables';
 import { MotorsportCluster } from './MotorsportCluster';
 import { DrivingControlsOverlay } from './DrivingControlsOverlay';
-import { LagoMinimap } from './LagoMinimap';
 
 type DockTab = 'crash' | 'exterior' | 'camera' | 'actions';
 
+// Icon-first GUI (Hugo, 2026-12-28): labels live in title/aria-label, only
+// numbers, units and ultra-short catalog codes stay visible.
+const CAR_SHORT: Record<string, string> = {
+  'bmw-m4-gltf': 'GT',
+  'bmw-m4-f82': 'CS',
+  'bmw-x7-m60i': 'SUV',
+  'apex-luxury-sedan': 'Sedan',
+  'apex-muscle-demon': 'Demon',
+  'apex-hyper-gt': 'Hyper',
+  'apex-classic-sedan': 'Classic',
+  'apex-classic-hatch': 'Hatch',
+  'apex-offroad-pickup': 'Pickup',
+};
+const IMPACT_ICONS: Record<string, LucideIcon> = {
+  full: BrickWall, offset40: BrickWall, small25: BrickWall, pole: Milestone,
+  'side-mdb': PanelRight, 'side-impact-low': PanelRight, 'side-pole': ArrowLeftRight, 'c2c-headon': CarFront,
+  'c2c-tbone': CornerUpRight, ramp: TrendingUp, 'stunt-jump': Rocket,
+  'half-ramp': Triangle, 'mega-ramp': Mountain, 'double-wedge': ChevronsUp,
+  pillars: Columns3, blocks: Boxes, wedge: Triangle, bollard: GripVertical,
+  'split-wall': Funnel, 'narrow-gate': DoorClosed, 'step-drop': TrendingDown,
+  bumps: Waves, 'deformable-offset': Layers, 'offset40-low': Layers, 'offset40-low-wall': BrickWall, 'truck-underride': Truck,
+  guardrail: Fence, corner45: CornerUpRight, 'parked-car': SquareParking,
+  'foam-wall': Box, barrels: Drum,
+};
+const IMPACT_BADGE: Record<string, string> = {
+  full: '100%', offset40: '40%', small25: '25%',
+  'deformable-offset': '40%', 'offset40-low': '40%↓', 'offset40-low-wall': '40%W', 'side-impact-low': '60↓', corner45: '45°', 'half-ramp': '½',
+};
+const CAMERA_ICONS: Record<string, LucideIcon> = {
+  grid100: Grid, chase: Video, cockpit: CircleGauge, hood: PanelTopOpen,
+  'wall-side': BrickWall, 'wall-34': Scan, hero: Sparkles, front: CarFront,
+  side: Car, rear: Car, wheel: Disc3, overview: Binoculars,
+};
+const CAMERA_SHORT: Record<string, string> = {
+  grid100: '100m', chase: 'Chase', cockpit: 'Cockpit', hood: 'Hood',
+  'wall-side': 'Wall', 'wall-34': 'Wall ¾', hero: 'Hero', front: 'Front',
+  side: 'Side', rear: 'Rear', wheel: 'Wheel', overview: 'Track',
+};
+const THROW_ICONS: Record<ThrowableKind, LucideIcon> = {
+  wheel: Disc3, rock: Gem, barrel: Drum, crate: Package, cone: TrafficCone,
+};
+
 interface ShowroomHUDProps {
   state: ShowroomState;
-  activeMap: 'grid' | 'lago' | 'highway';
+  activeMap: 'grid' | 'forest' | 'forest-mist';
   weather: WeatherId;
-  trafficEnabled: boolean;
   dockOpen: boolean;
   guiHidden: boolean;
   isFullscreen: boolean;
@@ -85,6 +183,16 @@ interface ShowroomHUDProps {
   autoSlowMo: boolean;
   audioMuted: boolean;
   showJBeam: boolean;
+  grabberOn: boolean;
+  onToggleGrabber: () => void;
+  throwKind: ThrowableKind;
+  onSelectThrowKind: (kind: ThrowableKind) => void;
+  throwPower: number;
+  onChangeThrowPower: (power01: number) => void;
+  throwCharge: number | null;
+  onThrowObject: () => void;
+  onDropObject: () => void;
+  onClearThrowables: () => void;
   telemetry: CrashTelemetry;
   vehicles: SpawnedVehicleInfo[];
   activeDrivingControls: DrivingControls;
@@ -103,6 +211,8 @@ interface ShowroomHUDProps {
   onChangeStudio: (studio: StudioId) => void;
   onSelectCamera: (camera: CameraPresetId) => void;
   onToggleDoors: () => void;
+  onToggleHood: () => void;
+  onToggleTrunk: () => void;
   onChangeLightMode: (mode: LightMode) => void;
   onToggleHazards: () => void;
   onToggleWheelSpin: () => void;
@@ -111,21 +221,22 @@ interface ShowroomHUDProps {
   onChangeImpactType: (type: ImpactType) => void;
   onLaunchCrash: () => void;
   onStartFreeDrive: () => void;
+  onTeleportToZone: (zone: ZoneId) => void;
   onResetCrash: () => void;
+  replayActive: boolean;
+  onToggleReplay: () => void;
   onChangeSlowMo: (scale: number) => void;
   onToggleAutoSlowMo: () => void;
   onToggleAudioMuted: () => void;
   onToggleJBeam: () => void;
-  onSwitchMap: (map: 'grid' | 'lago' | 'highway' | 'airport') => void;
+  onSwitchMap: (map: 'grid' | 'forest' | 'forest-mist') => void;
   onChangeWeather: (weather: WeatherId) => void;
-  onToggleTraffic: () => void;
 }
 
 export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   state,
   activeMap,
   weather,
-  trafficEnabled,
   dockOpen,
   guiHidden,
   isFullscreen,
@@ -138,6 +249,16 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   autoSlowMo,
   audioMuted,
   showJBeam,
+  grabberOn,
+  onToggleGrabber,
+  throwKind,
+  onSelectThrowKind,
+  throwPower,
+  onChangeThrowPower,
+  throwCharge,
+  onThrowObject,
+  onDropObject,
+  onClearThrowables,
   telemetry,
   vehicles,
   activeDrivingControls,
@@ -156,6 +277,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onChangeStudio,
   onSelectCamera,
   onToggleDoors,
+  onToggleHood,
+  onToggleTrunk,
   onChangeLightMode,
   onToggleHazards,
   onToggleWheelSpin,
@@ -164,14 +287,16 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onChangeImpactType,
   onLaunchCrash,
   onStartFreeDrive,
+  onTeleportToZone,
   onResetCrash,
+  replayActive,
+  onToggleReplay,
   onChangeSlowMo,
   onToggleAutoSlowMo,
   onToggleAudioMuted,
   onToggleJBeam,
   onSwitchMap,
   onChangeWeather,
-  onToggleTraffic,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>('crash');
   const [spawnMenuOpen, setSpawnMenuOpen] = useState(false);
@@ -199,6 +324,12 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   const pillBtnIdle = isLight
     ? 'bg-white text-[#1e293b] border-[#cbd5e1] hover:border-[#64748b]'
     : 'bg-[#181e2a] text-[#e2e8f0] border-white/12 hover:border-white/30';
+  // 40px tactile icon buttons (44px in the dock), active = filled accent
+  const iconBtn =
+    'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-500';
+  const iconPill = `${iconBtn} border`;
+  const dockIconBtn =
+    'inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-500';
 
   const isRunning = telemetry.phase !== 'idle';
   const hazardsFlashing =
@@ -223,10 +354,9 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             aria-label="Show GUI"
             title="Show GUI (U)"
             data-testid="gui-show-btn"
-            className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer ${pillBtnIdle}`}
+            className={`${iconPill} ${pillBtnIdle}`}
           >
-            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>GUI</span>
+            <Eye className="h-5 w-5" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -235,14 +365,14 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
             title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
             data-testid="fullscreen-btn"
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+            className={`${iconPill} ${
               isFullscreen ? pillBtnActive : pillBtnIdle
             }`}
           >
             {isFullscreen ? (
-              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <Minimize2 className="h-5 w-5" aria-hidden="true" />
             ) : (
-              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <Maximize2 className="h-5 w-5" aria-hidden="true" />
             )}
           </button>
         </div>
@@ -252,17 +382,23 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6">
-      {activeMap === 'lago' && (
-        <LagoMinimap
-          worldX={telemetry.worldX}
-          worldZ={telemetry.worldZ}
-          worldYaw={telemetry.worldYaw}
-        />
+      {replayActive && (
+        <div className="pointer-events-none absolute left-1/2 top-5 z-20 -translate-x-1/2">
+          <span
+            className="inline-flex items-center gap-2 rounded-full bg-[#7c3aed]/95 px-3 py-2 text-white shadow-lg"
+            title="Replay (P)"
+            aria-label="Replay"
+            role="status"
+          >
+            <History className="h-4 w-4" aria-hidden="true" />
+            <span className="h-2 w-2 animate-pulse rounded-full bg-white" aria-hidden="true" />
+          </span>
+        </div>
       )}
       {/* Top Row: Clean Top-Right Vehicle Selector, Multi-Car Spawner & Control Switcher */}
       <header className="pointer-events-none flex flex-col items-end gap-2">
         <div className="pointer-events-none flex flex-wrap items-start justify-end gap-2">
-          {/* Map Switcher (Grid Map | Lago di Sera | Highway | Airport) */}
+          {/* Map Switcher (Grid | Forest Highway | Forest Mist) */}
           <div
             className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
             role="group"
@@ -271,78 +407,45 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             <button
               type="button"
               data-testid="map-grid-btn"
+              aria-label="Grid Map"
               aria-pressed={activeMap === 'grid'}
               onClick={() => onSwitchMap('grid')}
-              title="Switch to Grid Map Proving Ground"
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              title="Switch to Grid Map (crash & suspension proving ground)"
+              className={`${iconBtn} ${
                 activeMap === 'grid' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
               }`}
             >
-              <Grid className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Grid Map</span>
+              <Grid className="h-5 w-5" aria-hidden="true" />
             </button>
             <button
               type="button"
-              data-testid="map-lago-btn"
-              aria-pressed={activeMap === 'lago'}
-              onClick={() => onSwitchMap('lago')}
-              title="Switch to Lago di Sera Alpine Forest & Lakefront Circuit"
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeMap === 'lago' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              data-testid="map-forest-btn"
+              aria-label="Forest Highway"
+              aria-pressed={activeMap === 'forest'}
+              onClick={() => onSwitchMap('forest')}
+              title="Switch to Forest Highway (golden hour forest loop)"
+              className={`${iconBtn} ${
+                activeMap === 'forest' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
               }`}
             >
-              <Trees className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Lago di Sera</span>
+              <TreePine className="h-5 w-5" aria-hidden="true" />
             </button>
             <button
               type="button"
-              data-testid="map-highway-btn"
-              aria-pressed={activeMap === 'highway'}
-              onClick={() => onSwitchMap('highway')}
-              title="Switch to Endless Highway with Smart Traffic"
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeMap === 'highway' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              data-testid="map-forest-mist-btn"
+              aria-label="Forest Mist"
+              aria-pressed={activeMap === 'forest-mist'}
+              onClick={() => onSwitchMap('forest-mist')}
+              title="Switch to Forest Mist (after rain, reverse direction)"
+              className={`${iconBtn} ${
+                activeMap === 'forest-mist' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
               }`}
             >
-              <Route className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Highway</span>
-            </button>
-            <button
-              type="button"
-              data-testid="map-airport-btn"
-              aria-pressed="false"
-              onClick={() => onSwitchMap('airport')}
-              title="Switch to Airport Map & Airbus A320 Flight Simulator"
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${inactiveTabBtn}`}
-            >
-              <Plane className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Airport</span>
+              <CloudFog className="h-5 w-5" aria-hidden="true" />
             </button>
           </div>
 
-          {(activeMap === 'lago' || activeMap === 'highway') && (
-            <div
-              className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
-              role="group"
-              aria-label="Traffic AI controls"
-            >
-              <button
-                type="button"
-                data-testid="traffic-toggle-btn"
-                aria-pressed={trafficEnabled}
-                onClick={onToggleTraffic}
-                title="Toggle Smart AI Traffic"
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  trafficEnabled ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
-                }`}
-              >
-                <TrafficCone className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Traffic</span>
-              </button>
-            </div>
-          )}
-
-          {/* Time & Weather Quick Bar (Day | Night | Rain) */}
+          {/* Time & Weather Quick Bar (Day | Night | Rain | Snow) */}
           <div
             className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
             role="group"
@@ -351,19 +454,20 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             <button
               type="button"
               data-testid="weather-day-btn"
+              aria-label="Day"
               aria-pressed={state.studio === 'daylight'}
               onClick={() => onChangeStudio('daylight')}
               title="Daylight"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`${iconBtn} ${
                 state.studio === 'daylight' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
               }`}
             >
-              <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Day</span>
+              <Sun className="h-5 w-5" aria-hidden="true" />
             </button>
             <button
               type="button"
               data-testid="weather-night-btn"
+              aria-label="Night"
               aria-pressed={state.studio === 'midnight'}
               onClick={() => {
                 onChangeStudio('midnight');
@@ -372,25 +476,37 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                 }
               }}
               title="Night with City Lights & Headlights"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`${iconBtn} ${
                 state.studio === 'midnight' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
               }`}
             >
-              <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Night</span>
+              <Moon className="h-5 w-5" aria-hidden="true" />
             </button>
             <button
               type="button"
               data-testid="weather-rain-btn"
+              aria-label="Rain"
               aria-pressed={weather === 'rain'}
               onClick={() => onChangeWeather(weather === 'rain' ? 'clear' : 'rain')}
               title="Toggle HD Rain & Flowing Car Raindrops"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`${iconBtn} ${
                 weather === 'rain' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
               }`}
             >
-              <CloudRain className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Rain</span>
+              <CloudRain className="h-5 w-5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="weather-snow-btn"
+              aria-label="Snow"
+              aria-pressed={weather === 'snow'}
+              onClick={() => onChangeWeather(weather === 'snow' ? 'clear' : 'snow')}
+              title="Toggle Snow: falling snow, snow-covered car & wheels, slippery grip"
+              className={`${iconBtn} ${
+                weather === 'snow' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
+              }`}
+            >
+              <Snowflake className="h-5 w-5" aria-hidden="true" />
             </button>
           </div>
 
@@ -399,11 +515,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             role="group"
             aria-label="Vehicle selector and spawner"
           >
-            <span
-              className={`inline-flex items-center gap-1.5 pl-1 text-xs font-medium whitespace-nowrap ${mutedText}`}
-            >
-              <Car className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Vehicle</span>
+            <span className={`inline-flex pl-0.5 ${mutedText}`} title="Vehicle" aria-hidden="true">
+              <Car className="h-5 w-5" />
             </span>
             <div className={`inline-flex items-center gap-1 rounded-lg p-0.5 ${subtleBg}`}>
               {CAR_MODELS.map((model) => {
@@ -414,13 +527,14 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                     type="button"
                     onClick={() => onChangeCarModel(model.id)}
                     aria-pressed={active}
-                    title={model.subtitle}
+                    aria-label={model.name}
+                    title={`${model.name} — ${model.subtitle}`}
                     data-testid={`car-model-${model.id}`}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`inline-flex h-10 min-w-10 items-center justify-center rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active ? activeTabBtn : inactiveTabBtn
                     }`}
                   >
-                    {model.shortLabel}
+                    {CAR_SHORT[model.id] ?? model.shortLabel}
                   </button>
                 );
               })}
@@ -435,12 +549,12 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                 aria-expanded={spawnMenuOpen}
                 data-testid="spawn-vehicle-toggle"
                 title={vehicles.length >= 4 ? 'Maximum 4 vehicles spawned' : 'Spawn another vehicle into the world'}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                aria-label="Spawn vehicle"
+                className={`${iconPill} disabled:opacity-45 disabled:cursor-not-allowed ${
                   spawnMenuOpen ? pillBtnActive : pillBtnIdle
                 }`}
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Spawn</span>
+                <Plus className="h-5 w-5" aria-hidden="true" />
               </button>
 
               {spawnMenuOpen && (
@@ -448,8 +562,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                   data-testid="spawn-vehicle-menu"
                   className={`absolute right-0 top-full mt-2 z-30 flex min-w-[188px] flex-col gap-1 rounded-xl border p-2 shadow-xl ${dockBg}`}
                 >
-                  <div className={`flex items-center justify-between px-1.5 pb-1 text-[11px] font-medium ${mutedText}`}>
-                    <span>Spawn New Vehicle</span>
+                  <div className={`flex items-center justify-between px-1.5 pb-1 text-[11px] font-medium ${mutedText}`} title="Spawn vehicle">
+                    <Car className="h-4 w-4" aria-hidden="true" />
                     <span className="font-mono">{vehicles.length}/4</span>
                   </div>
                   {CAR_MODELS.map((model) => (
@@ -461,11 +575,11 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                         setSpawnMenuOpen(false);
                         onSpawnVehicle(model.id);
                       }}
-                      className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-colors cursor-pointer ${pillBtnIdle}`}
+                      className={`flex h-10 items-center justify-between rounded-lg border px-2.5 text-left text-xs font-medium transition-colors cursor-pointer ${pillBtnIdle}`}
                     >
                       <span>+ {model.shortLabel}</span>
                       <span className={`text-[10px] ${mutedText}`}>
-                        {model.id === 'bmw-x7-m60i' ? 'V8' : 'I6'}
+                        {model.engineLabel}
                       </span>
                     </button>
                   ))}
@@ -480,13 +594,13 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               title={audioMuted ? 'Unmute sound (M)' : 'Mute sound (M)'}
               aria-label={audioMuted ? 'Unmute sound' : 'Mute sound'}
               data-testid="audio-mute-btn"
-              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              className={`${iconPill} ${
                 audioMuted
                   ? 'border-rose-500/40 bg-rose-500/15 text-rose-500'
                   : pillBtnIdle
               }`}
             >
-              {audioMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+              {audioMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
             </button>
 
             {/* Graphics & Resolution Settings Popover */}
@@ -501,11 +615,11 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                 title="Paramètres graphiques & résolution"
                 aria-label="Settings"
                 data-testid="settings-toggle-btn"
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                className={`${iconPill} ${
                   settingsMenuOpen ? pillBtnActive : pillBtnIdle
                 }`}
               >
-                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+                <Settings className="h-5 w-5" aria-hidden="true" />
               </button>
 
               {settingsMenuOpen && (
@@ -514,21 +628,21 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                   className={`absolute right-0 top-full mt-2 z-30 flex w-[268px] flex-col gap-3 rounded-xl border p-3 shadow-xl ${dockBg}`}
                 >
                   <div className="flex items-center justify-between border-b border-current/10 pb-2">
-                    <span className="text-xs font-semibold tracking-tight">Settings</span>
+                    <Settings className="h-4 w-4" aria-hidden="true" />
                     <button
                       type="button"
                       onClick={() => setSettingsMenuOpen(false)}
                       aria-label="Close settings"
-                      className={`inline-flex h-5 w-5 items-center justify-center rounded-md cursor-pointer ${inactiveTabBtn}`}
+                      className={`inline-flex h-8 w-8 items-center justify-center rounded-md cursor-pointer ${inactiveTabBtn}`}
                     >
-                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      <X className="h-4 w-4" aria-hidden="true" />
                     </button>
                   </div>
 
                   {/* Graphics Quality: Auto / Low / Medium / High / Ultra */}
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between">
-                      <span className={`text-[11px] font-medium ${mutedText}`}>Graphics</span>
+                      <Sparkles className={`h-4 w-4 ${mutedText}`} aria-hidden="true" />
                       <span className="font-mono text-[11px] font-semibold uppercase">
                         {graphicsQuality}
                       </span>
@@ -542,28 +656,30 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                             type="button"
                             data-testid={`graphics-${preset.id}`}
                             aria-pressed={active}
+                            aria-label={`Graphics ${preset.label}`}
+                            title={preset.label}
                             onClick={() => onChangeGraphicsQuality(preset.id)}
-                            className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                            className={`inline-flex h-10 items-center justify-center rounded-md px-1 text-[11px] font-semibold transition-colors cursor-pointer ${
                               active ? activeTabBtn : inactiveTabBtn
                             }`}
                           >
-                            {preset.label}
+                            {preset.id === 'medium' ? 'Med' : preset.label}
                           </button>
                         );
                       })}
                     </div>
                   </div>
 
-                  {/* Resolution Scale: Auto / 50% / 75% / 100% / 125% / 150% */}
+                  {/* Resolution Scale: Auto / 50% / 75% / 100% / 125% / 150% / 200% */}
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between">
-                      <span className={`text-[11px] font-medium ${mutedText}`}>Resolution</span>
+                      <Monitor className={`h-4 w-4 ${mutedText}`} aria-hidden="true" />
                       <span className="font-mono text-[11px] font-semibold uppercase">
                         {RESOLUTION_SCALE_PRESETS.find((r) => r.id === resolutionScale)?.label ??
                           resolutionScale}
                       </span>
                     </div>
-                    <div className={`grid grid-cols-3 gap-1 rounded-lg p-0.5 ${subtleBg}`}>
+                    <div className={`grid grid-cols-4 gap-1 rounded-lg p-0.5 ${subtleBg}`}>
                       {RESOLUTION_SCALE_PRESETS.map((preset) => {
                         const active = resolutionScale === preset.id;
                         return (
@@ -572,8 +688,10 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                             type="button"
                             data-testid={`resolution-${preset.id}`}
                             aria-pressed={active}
+                            aria-label={`Resolution ${preset.label}`}
+                            title={preset.label}
                             onClick={() => onChangeResolutionScale(preset.id)}
-                            className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                            className={`inline-flex h-10 items-center justify-center rounded-md px-1 text-[11px] font-semibold transition-colors cursor-pointer ${
                               active ? activeTabBtn : inactiveTabBtn
                             }`}
                           >
@@ -594,9 +712,9 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               title="Hide GUI (U)"
               aria-label="Hide GUI"
               data-testid="gui-hide-btn"
-              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${pillBtnIdle}`}
+              className={`${iconPill} ${pillBtnIdle}`}
             >
-              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+              <EyeOff className="h-5 w-5" aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -605,19 +723,19 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
               aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
               data-testid="fullscreen-btn"
-              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              className={`${iconPill} ${
                 isFullscreen ? pillBtnActive : pillBtnIdle
               }`}
             >
               {isFullscreen ? (
-                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <Minimize2 className="h-5 w-5" aria-hidden="true" />
               ) : (
-                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <Maximize2 className="h-5 w-5" aria-hidden="true" />
               )}
             </button>
             {modelLoading && (
-              <span className={`pr-1 text-[11px] font-mono whitespace-nowrap ${mutedText}`}>
-                Loading 3D…
+              <span className={`pr-1 ${mutedText}`} title="Loading 3D…" role="status" aria-label="Loading 3D">
+                <LoaderCircle className="h-5 w-5 animate-spin" aria-hidden="true" />
               </span>
             )}
           </div>
@@ -631,7 +749,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             role="group"
             aria-label="Switch controlled vehicle"
           >
-            <span className={`text-[11px] font-medium pr-0.5 ${mutedText}`}>Control (Tab)</span>
+            <span className={`pr-0.5 ${mutedText}`} title="Control (Tab)" aria-hidden="true"><Gamepad2 className="h-5 w-5" /></span>
             {vehicles.map((v) => (
               <div
                 key={v.id}
@@ -644,7 +762,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                   data-testid={`select-vehicle-${v.id}`}
                   aria-pressed={v.isActive}
                   onClick={() => onSelectVehicle(v.id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 whitespace-nowrap cursor-pointer"
+                  className="inline-flex h-10 items-center gap-1.5 px-2.5 whitespace-nowrap cursor-pointer"
                 >
                   <span
                     className="h-2.5 w-2.5 rounded-full border border-black/25 shrink-0"
@@ -658,7 +776,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                   data-testid={`remove-vehicle-${v.id}`}
                   aria-label={`Remove ${v.label}`}
                   onClick={() => onRemoveVehicle(v.id)}
-                  className="mr-1 inline-flex h-5 w-5 items-center justify-center rounded-md opacity-65 hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-500 cursor-pointer"
+                  className="mr-1 inline-flex h-8 w-8 items-center justify-center rounded-md opacity-65 hover:opacity-100 hover:bg-rose-500/20 hover:text-rose-500 cursor-pointer"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
                 </button>
@@ -691,18 +809,13 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
           onClick={onToggleDock}
           aria-expanded={dockOpen}
           aria-label={dockOpen ? 'Hide controls' : 'Show controls'}
-          className={`pointer-events-auto mb-2 inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium shadow-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 whitespace-nowrap shrink-0 cursor-pointer ${dockBg}`}
+          title={dockOpen ? 'Hide controls' : 'Controls'}
+          className={`pointer-events-auto mb-2 inline-flex h-10 w-14 items-center justify-center rounded-lg border shadow-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 shrink-0 cursor-pointer ${dockBg}`}
         >
           {dockOpen ? (
-            <>
-              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Hide</span>
-            </>
+            <ChevronDown className="h-5 w-5" aria-hidden="true" />
           ) : (
-            <>
-              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Controls</span>
-            </>
+            <ChevronUp className="h-5 w-5" aria-hidden="true" />
           )}
         </button>
 
@@ -710,7 +823,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
         {dockOpen && (
           <section
             aria-label="Crash Test & Vehicle Controls"
-            className={`pointer-events-auto w-full rounded-2xl border p-3.5 sm:p-4 shadow-xl transition-colors duration-200 ${dockBg}`}
+            className={`pointer-events-auto w-full max-h-[48vh] overflow-y-auto overscroll-contain rounded-2xl border p-3.5 pr-[158px] sm:p-4 sm:pr-[158px] lg:pr-4 shadow-xl transition-colors duration-200 ${dockBg}`}
           >
             {/* Dock Header Row: Tabs + Live Compact Telemetry Summary */}
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-current/10 pb-2.5">
@@ -723,155 +836,138 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'crash'}
+                  aria-label="Crash Test"
+                  title="Crash Test"
                   onClick={() => setActiveTab('crash')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg transition-colors shrink-0 cursor-pointer ${
                     activeTab === 'crash' ? activeTabBtn : inactiveTabBtn
                   }`}
                 >
-                  <Flame className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Crash Test</span>
+                  <Flame className="h-5 w-5" aria-hidden="true" />
                 </button>
 
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'camera'}
+                  aria-label="Cameras"
+                  title="Cameras"
                   onClick={() => setActiveTab('camera')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg transition-colors shrink-0 cursor-pointer ${
                     activeTab === 'camera' ? activeTabBtn : inactiveTabBtn
                   }`}
                 >
-                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Cameras</span>
+                  <Camera className="h-5 w-5" aria-hidden="true" />
                 </button>
 
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'exterior'}
+                  aria-label="Exterior"
+                  title="Exterior"
                   onClick={() => setActiveTab('exterior')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg transition-colors shrink-0 cursor-pointer ${
                     activeTab === 'exterior' ? activeTabBtn : inactiveTabBtn
                   }`}
                 >
-                  <Palette className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Exterior</span>
+                  <Palette className="h-5 w-5" aria-hidden="true" />
                 </button>
 
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeTab === 'actions'}
+                  aria-label="Actions"
+                  title="Actions"
                   onClick={() => setActiveTab('actions')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex h-11 w-11 items-center justify-center rounded-lg transition-colors shrink-0 cursor-pointer ${
                     activeTab === 'actions' ? activeTabBtn : inactiveTabBtn
                   }`}
                 >
-                  <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Actions</span>
+                  <Sliders className="h-5 w-5" aria-hidden="true" />
                 </button>
               </div>
 
-              {/* Compact Monospace Telemetry Strip */}
+              {/* Compact telemetry: icon + value (labels in title) */}
               <div
-                className={`flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-xs tabular-nums ${mutedText}`}
+                className={`flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums ${mutedText}`}
                 data-testid="crash-telemetry"
               >
-                <span>
+                <span className="inline-flex items-center gap-1" title="Speed">
+                  <Gauge className="h-4 w-4" aria-hidden="true" />
                   <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                     {Math.round(telemetry.speedKmh)}
-                  </strong>{' '}
+                  </strong>
                   km/h
                 </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  {telemetry.sideCrushCm > telemetry.frontalCrushCm && telemetry.sideCrushCm > 4
-                    ? 'Side '
-                    : 'Crush '}
+                <span className="inline-flex items-center gap-1" title={telemetry.sideCrushCm > telemetry.frontalCrushCm && telemetry.sideCrushCm > 4 ? 'Side crush' : 'Crush'}>
+                  <CarFront className="h-4 w-4" aria-hidden="true" />
                   <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                     {Math.round(Math.max(telemetry.frontalCrushCm, telemetry.sideCrushCm))} cm
                   </strong>
                 </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Hood{' '}
+                <span className="inline-flex items-center gap-1" title="Hood lift">
+                  <ArrowUp className="h-4 w-4" aria-hidden="true" />
                   <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                     +{Math.round(telemetry.hoodPeakLiftCm)} cm
                   </strong>
                 </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Yaw{' '}
+                <span className="inline-flex items-center gap-1" title="Yaw">
+                  <RotateCw className="h-4 w-4" aria-hidden="true" />
                   <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                     {Math.abs(telemetry.yawDeg).toFixed(0)}°
                   </strong>
                 </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Peak{' '}
+                <span className="inline-flex items-center gap-1" title="Peak G">
+                  <Zap className="h-4 w-4" aria-hidden="true" />
                   <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                     {telemetry.peakG.toFixed(0)} G
                   </strong>
                 </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Stress{' '}
+                <span className="inline-flex items-center gap-1" title="Beam stress">
+                  <Activity className="h-4 w-4" aria-hidden="true" />
                   <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                     {Math.round(telemetry.maxBeamStressMPa)} MPa
                   </strong>
                 </span>
                 {telemetry.maxRollDeg >= 12 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      Roll{' '}
-                      <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
-                        {Math.round(telemetry.maxRollDeg)}°
-                        {telemetry.rollFlips >= 1 ? ` (${telemetry.rollFlips}x)` : ''}
-                      </strong>
-                    </span>
-                  </>
+                  <span className="inline-flex items-center gap-1" title="Roll">
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
+                      {Math.round(telemetry.maxRollDeg)}°
+                      {telemetry.rollFlips >= 1 ? ` (${telemetry.rollFlips}x)` : ''}
+                    </strong>
+                  </span>
                 )}
                 {telemetry.brokenSuspensions > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      Susp{' '}
-                      <strong className={isLight ? 'text-[#d97706]' : 'text-[#fbbf24]'}>
-                        {telemetry.brokenSuspensions}/4
-                      </strong>
-                    </span>
-                  </>
+                  <span className="inline-flex items-center gap-1" title="Broken suspensions">
+                    <Wrench className="h-4 w-4" aria-hidden="true" />
+                    <strong className={isLight ? 'text-[#d97706]' : 'text-[#fbbf24]'}>
+                      {telemetry.brokenSuspensions}/4
+                    </strong>
+                  </span>
                 )}
                 {telemetry.shatteredWindows > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      Glass{' '}
-                      <strong className={isLight ? 'text-[#0284c7]' : 'text-[#38bdf8]'}>
-                        {telemetry.shatteredWindows}/4
-                      </strong>
-                    </span>
-                  </>
+                  <span className="inline-flex items-center gap-1" title="Shattered windows">
+                    <Scan className="h-4 w-4" aria-hidden="true" />
+                    <strong className={isLight ? 'text-[#0284c7]' : 'text-[#38bdf8]'}>
+                      {telemetry.shatteredWindows}/4
+                    </strong>
+                  </span>
                 )}
                 {telemetry.detachedParts > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      Parts{' '}
-                      <strong className={isLight ? 'text-[#dc2626]' : 'text-[#f87171]'}>
-                        {telemetry.detachedParts}
-                      </strong>
-                    </span>
-                  </>
+                  <span className="inline-flex items-center gap-1" title="Detached parts">
+                    <Puzzle className="h-4 w-4" aria-hidden="true" />
+                    <strong className={isLight ? 'text-[#dc2626]' : 'text-[#f87171]'}>
+                      {telemetry.detachedParts}
+                    </strong>
+                  </span>
                 )}
                 {telemetry.fireActive && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className={isLight ? 'text-[#dc2626] font-semibold' : 'text-[#fb923c] font-semibold'}>
-                      Engine Fire
-                    </span>
-                  </>
+                  <span className={isLight ? 'text-[#dc2626]' : 'text-[#fb923c]'} title="Engine fire" role="status" aria-label="Engine fire">
+                    <Flame className="h-4 w-4 animate-pulse" aria-hidden="true" />
+                  </span>
                 )}
               </div>
             </div>
@@ -882,9 +978,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                 {/* Row 1: Speed Selection (10–300 km/h Presets + Fine Slider) + Launch & Reset CTAs */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1">
-                    <span className={`inline-flex items-center gap-1 text-xs font-medium mr-1 ${mutedText}`}>
-                      <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Speed</span>
+                    <span className={`inline-flex mr-0.5 ${mutedText}`} title="Crash speed" aria-hidden="true">
+                      <Gauge className="h-5 w-5" />
                     </span>
                     {CRASH_SPEED_PRESETS.map((preset) => {
                       const active = crashSpeedKmh === preset.kmh;
@@ -896,7 +991,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                           aria-pressed={active}
                           title={`${preset.label} (${preset.tag})`}
                           data-testid={`speed-${preset.kmh}`}
-                          className={`rounded-lg border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          aria-label={`${preset.kmh} km/h`}
+                          className={`inline-flex h-10 min-w-10 items-center justify-center rounded-lg border px-1.5 text-xs font-semibold tabular-nums transition-colors shrink-0 cursor-pointer ${
                             active ? pillBtnActive : pillBtnIdle
                           }`}
                         >
@@ -927,24 +1023,50 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                       onClick={onStartFreeDrive}
                       data-testid="free-drive-btn"
                       aria-pressed={telemetry.phase === 'driving'}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      aria-label="Free Drive"
+                      title="Free Drive"
+                      className={`${dockIconBtn} shadow-sm ${
                         telemetry.phase === 'driving'
                           ? 'bg-[#059669] hover:bg-[#047857] text-white border-[#059669]'
                           : 'bg-[#0284c7] hover:bg-[#0369a1] text-white border-[#0284c7]'
                       }`}
                     >
-                      <Gamepad2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Free Drive</span>
+                      <Gamepad2 className="h-5 w-5" aria-hidden="true" />
                     </button>
+
+                    {activeMap === 'grid' &&
+                      (['suspension', 'crash'] as const).map((zone) => (
+                        <button
+                          key={zone}
+                          type="button"
+                          onClick={() => onTeleportToZone(zone)}
+                          data-testid={`zone-${zone}-btn`}
+                          title={`${ZONE_ENTRIES[zone].label} — ${ZONE_ENTRIES[zone].tag}`}
+                          aria-label={ZONE_ENTRIES[zone].label}
+                          className={`${dockIconBtn} shadow-sm text-white ${
+                            zone === 'suspension'
+                              ? 'bg-[#ca8a04] hover:bg-[#a16207] border-[#ca8a04]'
+                              : 'bg-[#ea580c] hover:bg-[#c2410c] border-[#ea580c]'
+                          }`}
+                        >
+                          {zone === 'suspension' ? (
+                            <Waves className="h-5 w-5" aria-hidden="true" />
+                          ) : (
+                            <TrafficCone className="h-5 w-5" aria-hidden="true" />
+                          )}
+                        </button>
+                      ))}
 
                     <button
                       type="button"
                       onClick={onLaunchCrash}
                       data-testid="launch-crash-btn"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#dc2626] hover:bg-[#b91c1c] px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      aria-label={`Launch Crash (${crashSpeedKmh} km/h)`}
+                      title={`Launch Crash (${crashSpeedKmh} km/h)`}
+                      className="inline-flex h-11 items-center gap-1.5 rounded-lg bg-[#dc2626] hover:bg-[#b91c1c] px-3.5 text-sm font-bold tabular-nums text-white shadow-sm transition-colors shrink-0 cursor-pointer"
                     >
-                      <Flame className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Launch Crash ({crashSpeedKmh} km/h)</span>
+                      <Flame className="h-5 w-5" aria-hidden="true" />
+                      <span>{crashSpeedKmh}</span>
                     </button>
 
                     <button
@@ -952,10 +1074,27 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                       onClick={onResetCrash}
                       disabled={!isRunning}
                       data-testid="reset-crash-btn"
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${pillBtnIdle}`}
+                      aria-label="Reset"
+                      title="Reset (R)"
+                      className={`${dockIconBtn} disabled:opacity-45 disabled:cursor-not-allowed ${pillBtnIdle}`}
                     >
-                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Reset</span>
+                      <RotateCcw className="h-5 w-5" aria-hidden="true" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onToggleReplay}
+                      aria-pressed={replayActive}
+                      data-testid="replay-btn"
+                      title="Replay the last seconds (P) — press again or Esc to return live"
+                      aria-label={replayActive ? 'Exit Replay' : 'Replay'}
+                      className={`${dockIconBtn} ${
+                        replayActive
+                          ? 'bg-[#7c3aed] hover:bg-[#6d28d9] text-white border-[#7c3aed]'
+                          : pillBtnIdle
+                      }`}
+                    >
+                      <History className="h-5 w-5" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -963,9 +1102,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                 {/* Row 2: Impact Scenarios & Obstacles */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className={`inline-flex items-center gap-1 text-xs font-medium mr-0.5 ${mutedText}`}>
-                      <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Obstacles</span>
+                    <span className={`inline-flex mr-0.5 ${mutedText}`} title="Obstacles" aria-hidden="true">
+                      <ShieldAlert className="h-5 w-5" />
                     </span>
                     {IMPACT_TYPE_PRESETS.filter((p) => p.category === 'barrier').map((preset) => {
                       const active = impactType === preset.id;
@@ -975,13 +1113,17 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                           type="button"
                           onClick={() => onChangeImpactType(preset.id)}
                           aria-pressed={active}
-                          title={preset.tag}
+                          aria-label={preset.label}
+                          title={`${preset.label} — ${preset.tag}`}
                           data-testid={`impact-${preset.id}`}
-                          className={`rounded-lg border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`relative inline-flex h-11 w-11 shrink-0 flex-col items-center justify-center gap-0 rounded-lg border transition-colors cursor-pointer ${
                             active ? pillBtnActive : pillBtnIdle
                           }`}
                         >
-                          {preset.label}
+                          {(() => { const I = IMPACT_ICONS[preset.id] ?? BrickWall; return <I className="h-5 w-5" aria-hidden="true" />; })()}
+                          {IMPACT_BADGE[preset.id] && (
+                            <span className="text-[8px] font-bold leading-none tabular-nums">{IMPACT_BADGE[preset.id]}</span>
+                          )}
                         </button>
                       );
                     })}
@@ -999,13 +1141,17 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                           type="button"
                           onClick={() => onChangeImpactType(preset.id)}
                           aria-pressed={active}
-                          title={preset.tag}
+                          aria-label={preset.label}
+                          title={`${preset.label} — ${preset.tag}`}
                           data-testid={`impact-${preset.id}`}
-                          className={`rounded-lg border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`relative inline-flex h-11 w-11 shrink-0 flex-col items-center justify-center gap-0 rounded-lg border transition-colors cursor-pointer ${
                             active ? pillBtnActive : pillBtnIdle
                           }`}
                         >
-                          {preset.label}
+                          {(() => { const I = IMPACT_ICONS[preset.id] ?? BrickWall; return <I className="h-5 w-5" aria-hidden="true" />; })()}
+                          {IMPACT_BADGE[preset.id] && (
+                            <span className="text-[8px] font-bold leading-none tabular-nums">{IMPACT_BADGE[preset.id]}</span>
+                          )}
                         </button>
                       );
                     })}
@@ -1021,13 +1167,17 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                           type="button"
                           onClick={() => onChangeImpactType(preset.id)}
                           aria-pressed={active}
-                          title={preset.tag}
+                          aria-label={preset.label}
+                          title={`${preset.label} — ${preset.tag}`}
                           data-testid={`impact-${preset.id}`}
-                          className={`rounded-lg border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`relative inline-flex h-11 w-11 shrink-0 flex-col items-center justify-center gap-0 rounded-lg border transition-colors cursor-pointer ${
                             active ? pillBtnActive : pillBtnIdle
                           }`}
                         >
-                          {preset.label}
+                          {(() => { const I = IMPACT_ICONS[preset.id] ?? BrickWall; return <I className="h-5 w-5" aria-hidden="true" />; })()}
+                          {IMPACT_BADGE[preset.id] && (
+                            <span className="text-[8px] font-bold leading-none tabular-nums">{IMPACT_BADGE[preset.id]}</span>
+                          )}
                         </button>
                       );
                     })}
@@ -1038,7 +1188,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex items-center gap-1.5">
-                      <span className={`text-xs font-medium ${mutedText}`}>Slow-Mo</span>
+                      <span className={mutedText} title="Slow-Mo (Shift+T)" aria-hidden="true"><Timer className="h-5 w-5" /></span>
                       <div className={`inline-flex items-center gap-1 rounded-lg p-0.5 ${subtleBg}`}>
                         {SLOW_MO_PRESETS.map((sm) => (
                           <button
@@ -1046,7 +1196,9 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                             type="button"
                             onClick={() => onChangeSlowMo(sm.value)}
                             aria-pressed={slowMo === sm.value}
-                            className={`rounded-md px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            aria-label={`Slow-Mo ${sm.label}`}
+                            title={`Slow-Mo ${sm.label}`}
+                            className={`inline-flex h-10 min-w-11 items-center justify-center rounded-md px-1.5 text-xs font-semibold tabular-nums transition-colors shrink-0 cursor-pointer ${
                               slowMo === sm.value ? activeTabBtn : inactiveTabBtn
                             }`}
                           >
@@ -1062,14 +1214,14 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                       aria-pressed={autoSlowMo}
                       data-testid="auto-slowmo-btn"
                       title="Automatically trigger cinematic slow motion (0.14x) at impact"
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      aria-label="Impact Slow-Mo"
+                      className={`${iconPill} ${
                         autoSlowMo
                           ? 'bg-[#7c3aed] text-white border-[#7c3aed]'
                           : pillBtnIdle
                       }`}
                     >
-                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Impact Slow-Mo</span>
+                      <Sparkles className="h-5 w-5" aria-hidden="true" />
                     </button>
 
                     <button
@@ -1077,35 +1229,53 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                       onClick={onToggleJBeam}
                       aria-pressed={showJBeam}
                       data-testid="jbeam-toggle-btn"
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      aria-label="Physics Mesh"
+                      title="Physics Mesh (nodes/beams)"
+                      className={`${iconPill} ${
                         showJBeam
                           ? 'bg-[#0284c7] text-white border-[#0284c7]'
                           : pillBtnIdle
                       }`}
                     >
-                      <Grid className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Physics Mesh</span>
+                      <Grid className="h-5 w-5" aria-hidden="true" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onToggleGrabber}
+                      aria-pressed={grabberOn}
+                      data-testid="grabber-toggle-btn"
+                      title="Node Grabber (G): hover a node, click-drag to pull it; drag elsewhere to orbit; Esc exits"
+                      aria-label="Node Grabber"
+                      className={`${iconPill} ${
+                        grabberOn
+                          ? 'bg-[#ea580c] text-white border-[#ea580c]'
+                          : pillBtnIdle
+                      }`}
+                    >
+                      <HandGrab className="h-5 w-5" aria-hidden="true" />
                     </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     {telemetry.airbagFront > 0.05 && (
-                      <span className={`font-mono text-xs whitespace-nowrap ${mutedText}`}>
-                        SRS{' '}
-                        <strong className={isLight ? 'text-[#0f172a]' : 'text-white'}>
-                          {telemetry.airbagSide > 0.05 ? 'Front + Curtain' : 'Front'}
-                        </strong>
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono text-[10px] font-bold whitespace-nowrap ${mutedText}`}
+                        title={telemetry.airbagSide > 0.05 ? 'Airbags: Front + Curtain' : 'Airbags: Front'}
+                      >
+                        <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+                        {telemetry.airbagSide > 0.05 ? 'F+C' : 'F'}
                       </span>
                     )}
 
                     <div className="flex items-center gap-1">
-                      <span className={`text-xs font-medium mr-0.5 ${mutedText}`}>View</span>
+                      <span className={`mr-0.5 ${mutedText}`} title="View (C)" aria-hidden="true"><Camera className="h-5 w-5" /></span>
                       {(
                         [
-                          { id: 'chase', label: 'Chase' },
-                          { id: 'cockpit', label: 'Cockpit' },
-                          { id: 'wall-side', label: 'Wall Side' },
-                          { id: 'wall-34', label: 'Wall 3/4' },
+                          { id: 'chase', label: 'Chase', Icon: Video },
+                          { id: 'cockpit', label: 'Cockpit', Icon: CircleGauge },
+                          { id: 'wall-side', label: 'Wall Side', Icon: BrickWall },
+                          { id: 'wall-34', label: 'Wall 3/4', Icon: Scan },
                         ] as const
                       ).map((cam) => (
                         <button
@@ -1113,21 +1283,139 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                           type="button"
                           onClick={() => onSelectCamera(cam.id)}
                           aria-pressed={state.camera === cam.id}
-                          className={`rounded-lg border px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          aria-label={cam.label}
+                          title={cam.label}
+                          className={`${iconPill} ${
                             state.camera === cam.id ? pillBtnActive : pillBtnIdle
                           }`}
                         >
-                          {cam.label}
+                          <cam.Icon className="h-5 w-5" aria-hidden="true" />
                         </button>
                       ))}
                     </div>
                   </div>
                 </div>
 
-                {/* Compact 1-line Keyboard Controls Hint */}
-                <p className={`border-t border-current/8 pt-1.5 text-[11px] leading-tight ${mutedText}`}>
-                  WASD / Arrows: Drive · Space: Handbrake · Tab: Switch Car · C: Camera · T: Slow-Mo · M: Mute · L: Lights · F: Hazards · O: Doors · R: Reset
-                </p>
+                {/* Row 4: Throwable PBR props */}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <span className={mutedText} title="Objets à lancer (1-5)" aria-hidden="true"><Package className="h-5 w-5" /></span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {THROWABLE_KINDS.map((kind, idx) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() => onSelectThrowKind(kind)}
+                        aria-pressed={throwKind === kind}
+                        aria-label={THROWABLE_SPECS[kind].label}
+                        data-testid={`throw-kind-${kind}`}
+                        title={`${THROWABLE_SPECS[kind].label} (touche ${idx + 1}) — ${THROWABLE_SPECS[kind].massKg} kg`}
+                        className={`${dockIconBtn} ${
+                          throwKind === kind ? pillBtnActive : pillBtnIdle
+                        }`}
+                      >
+                        {(() => { const I = THROW_ICONS[kind]; return <I className="h-5 w-5" aria-hidden="true" />; })()}
+                      </button>
+                    ))}
+                  </div>
+                  <label className={`flex items-center gap-1.5 text-xs font-medium ${mutedText}`} title="Force de lancer">
+                    <Wind className="h-5 w-5" aria-hidden="true" />
+                    <input
+                      type="range"
+                      min={5}
+                      max={100}
+                      value={Math.round(throwPower * 100)}
+                      onChange={(e) => onChangeThrowPower(Number(e.target.value) / 100)}
+                      data-testid="throw-power-slider"
+                      className="w-24 accent-orange-600"
+                      aria-label="Force de lancer"
+                    />
+                    <span className="font-mono">{Math.round(throwPower * 100)}%</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={onThrowObject}
+                    data-testid="throw-object-btn"
+                    title="Lancer l'objet dans la direction de la caméra (ou maintenir V pour charger, relâcher pour lancer)"
+                    aria-label="Lancer"
+                    className="inline-flex h-11 w-11 items-center justify-center rounded-lg bg-[#ea580c] hover:bg-[#c2410c] text-white shadow-sm transition-colors shrink-0 cursor-pointer"
+                  >
+                    <Send className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onDropObject}
+                    data-testid="drop-object-btn"
+                    title="Poser l'objet devant la voiture"
+                    aria-label="Poser"
+                    className={`${dockIconBtn} ${pillBtnIdle}`}
+                  >
+                    <ArrowDownToLine className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClearThrowables}
+                    data-testid="clear-throwables-btn"
+                    title="Effacer tous les objets (X)"
+                    aria-label="Effacer"
+                    className={`${dockIconBtn} ${pillBtnIdle}`}
+                  >
+                    <Eraser className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                  {throwCharge !== null && (
+                    <div
+                      className="h-2 w-28 overflow-hidden rounded-full bg-black/25"
+                      role="progressbar"
+                      aria-valuenow={Math.round(throwCharge * 100)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label="Charge du lancer"
+                      data-testid="throw-charge-bar"
+                    >
+                      <div
+                        className="h-full bg-[#ea580c] transition-[width] duration-75"
+                        style={{ width: `${Math.round(throwCharge * 100)}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Controls help: written keys + actions, readable text
+                    (Hugo 2026-12-28: icons are for the main GUI only,
+                    NOT the controls panel — no icon-only help here). */}
+                <div
+                  className={`border-t border-current/8 pt-2 text-xs leading-relaxed ${mutedText}`}
+                  data-testid="controls-help"
+                >
+                  <div className="mb-1 flex items-center gap-1.5 font-semibold">
+                    <Keyboard className="h-4 w-4" aria-hidden="true" />
+                    <span>Contrôles</span>
+                  </div>
+                  <ul className="grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-2 lg:grid-cols-3">
+                    <li><strong>ZQSD / WASD / flèches</strong> : conduire</li>
+                    <li><strong>Espace</strong> : frein à main</li>
+                    <li><strong>Tab</strong> : changer de voiture</li>
+                    <li><strong>C</strong> : caméra</li>
+                    <li><strong>T</strong> : coffre</li>
+                    <li><strong>Shift+T</strong> : ralenti</li>
+                    <li><strong>L</strong> : phares</li>
+                    <li><strong>F</strong> : warnings</li>
+                    <li><strong>O</strong> : portes</li>
+                    <li><strong>N</strong> : capot</li>
+                    <li><strong>Y</strong> : essuie-glaces</li>
+                    <li><strong>R</strong> : réparer / reset</li>
+                    <li><strong>P</strong> : replay</li>
+                    <li><strong>G</strong> : node grabber (glisser un nœud, Échap pour sortir)</li>
+                    <li><strong>1 à 5</strong> : choisir un objet</li>
+                    <li><strong>V (maintenir)</strong> : charger puis lancer l’objet</li>
+                    <li><strong>X</strong> : effacer les objets</li>
+                    <li><strong>B</strong> : ceinture du crash dummy</li>
+                    <li><strong>J</strong> : maillage physique</li>
+                    <li><strong>M</strong> : son on/off</li>
+                    <li><strong>H</strong> : ouvrir/fermer ce panneau</li>
+                    <li><strong>U</strong> : masquer/afficher le GUI</li>
+                    <li><strong>Échap</strong> : sortir du replay / grabber</li>
+                  </ul>
+                </div>
               </div>
             )}
 
@@ -1142,11 +1430,14 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                       type="button"
                       onClick={() => onSelectCamera(preset.id)}
                       aria-pressed={active}
-                      className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      aria-label={preset.label}
+                      title={preset.label}
+                      className={`inline-flex h-11 min-w-11 shrink-0 flex-col items-center justify-center gap-0 rounded-lg border px-1.5 transition-colors cursor-pointer ${
                         active ? pillBtnActive : pillBtnIdle
                       }`}
                     >
-                      {preset.label}
+                      {(() => { const I = CAMERA_ICONS[preset.id] ?? Camera; return <I className="h-5 w-5" aria-hidden="true" />; })()}
+                      <span className="text-[8px] font-bold leading-none">{CAMERA_SHORT[preset.id] ?? preset.label}</span>
                     </button>
                   );
                 })}
@@ -1157,8 +1448,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
             {activeTab === 'exterior' && (
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex flex-col gap-1.5">
-                  <span className={`text-xs font-medium ${mutedText}`}>
-                    Paint ·{' '}
+                  <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${mutedText}`} title="Paint">
+                    <Palette className="h-4 w-4" aria-hidden="true" />
                     <span className={isLight ? 'text-[#0f172a]' : 'text-white'}>
                       {paintInfo.name}
                     </span>
@@ -1174,7 +1465,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                           aria-label={`Paint ${finish.name}`}
                           aria-pressed={active}
                           title={finish.name}
-                          className={`relative h-8 w-8 rounded-full border-2 transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 cursor-pointer ${
+                          className={`relative h-10 w-10 rounded-full border-2 transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 cursor-pointer ${
                             active
                               ? isLight
                                 ? 'scale-110 border-[#0f172a] ring-2 ring-[#0f172a]/25'
@@ -1191,7 +1482,7 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className={`text-xs font-medium ${mutedText}`}>Calipers</span>
+                  <span className={mutedText} title="Calipers" aria-hidden="true"><Disc3 className="h-4 w-4" /></span>
                   <div className="flex items-center gap-2">
                     {CALIPER_FINISHES.map((cal) => {
                       const active = state.caliper === cal.id;
@@ -1201,17 +1492,17 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                           type="button"
                           onClick={() => onChangeCaliper(cal.id)}
                           aria-label={`Brake calipers ${cal.name}`}
+                          title={cal.name}
                           aria-pressed={active}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`${iconPill} ${
                             active ? pillBtnActive : pillBtnIdle
                           }`}
                         >
                           <span
-                            className="h-2.5 w-2.5 rounded-full border border-black/20"
+                            className="h-5 w-5 rounded-full border border-black/20"
                             style={{ backgroundColor: cal.hex }}
                             aria-hidden="true"
                           />
-                          <span>{cal.name}</span>
                         </button>
                       );
                     })}
@@ -1219,24 +1510,27 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className={`text-xs font-medium ${mutedText}`}>Time of Day</span>
+                  <span className={mutedText} title="Time of Day" aria-hidden="true"><Sun className="h-4 w-4" /></span>
                   <div className="flex items-center gap-1.5">
                     {STUDIO_THEMES.map((s) => {
                       const active = state.studio === s.id;
                       const shortLabel =
                         s.id === 'daylight' ? 'Day' : s.id === 'dark' ? 'Dusk' : 'Night';
+                      const StudioIcon = s.id === 'daylight' ? Sun : s.id === 'dark' ? Sunset : Moon;
                       return (
                         <button
                           key={s.id}
                           type="button"
                           onClick={() => onChangeStudio(s.id)}
                           aria-pressed={active}
+                          aria-label={shortLabel}
+                          title={shortLabel}
                           data-testid={`studio-${s.id}`}
-                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`${iconPill} ${
                             active ? pillBtnActive : pillBtnIdle
                           }`}
                         >
-                          {shortLabel}
+                          <StudioIcon className="h-5 w-5" aria-hidden="true" />
                         </button>
                       );
                     })}
@@ -1252,22 +1546,51 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                   type="button"
                   onClick={onToggleDoors}
                   aria-pressed={state.doorsOpen}
-                  className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  aria-label={state.doorsOpen ? 'Close Doors' : 'Open Doors'}
+                  title={state.doorsOpen ? 'Close Doors (O)' : 'Open Doors (O)'}
+                  className={`${dockIconBtn} ${
                     state.doorsOpen ? pillBtnActive : pillBtnIdle
                   }`}
                 >
-                  <DoorOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{state.doorsOpen ? 'Close Doors' : 'Open Doors'}</span>
+                  {state.doorsOpen ? <DoorOpen className="h-5 w-5" aria-hidden="true" /> : <DoorClosed className="h-5 w-5" aria-hidden="true" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleHood}
+                  aria-pressed={state.hoodOpen}
+                  aria-label={state.hoodOpen ? 'Close Hood' : 'Open Hood'}
+                  title={state.hoodOpen ? 'Close Hood' : 'Open Hood'}
+                  data-testid="toggle-hood-btn"
+                  className={`${dockIconBtn} ${
+                    state.hoodOpen ? pillBtnActive : pillBtnIdle
+                  }`}
+                >
+                  <PanelTopOpen className="h-5 w-5" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleTrunk}
+                  aria-pressed={state.trunkOpen}
+                  aria-label={state.trunkOpen ? 'Close Trunk' : 'Open Trunk'}
+                  title={state.trunkOpen ? 'Close Trunk (T)' : 'Open Trunk (T)'}
+                  data-testid="toggle-trunk-btn"
+                  className={`${dockIconBtn} ${
+                    state.trunkOpen ? pillBtnActive : pillBtnIdle
+                  }`}
+                >
+                  <PanelBottomOpen className="h-5 w-5" aria-hidden="true" />
                 </button>
 
                 <div className="flex items-center gap-1.5">
-                  <Lightbulb className={`h-3.5 w-3.5 shrink-0 ${mutedText}`} aria-hidden="true" />
+                  <span className={mutedText} title="Lights (L)" aria-hidden="true"><Lightbulb className="h-5 w-5" /></span>
                   <div className={`inline-flex items-center gap-1 rounded-lg p-1 ${subtleBg}`}>
                     {(
                       [
-                        { id: 'off', label: 'Off' },
-                        { id: 'drl', label: 'DRL' },
-                        { id: 'full', label: 'Headlights' },
+                        { id: 'off', label: 'Lights Off', Icon: LightbulbOff },
+                        { id: 'drl', label: 'DRL', Icon: SunDim },
+                        { id: 'full', label: 'Headlights', Icon: Lightbulb },
                       ] as const
                     ).map((m) => (
                       <button
@@ -1275,12 +1598,14 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                         type="button"
                         onClick={() => onChangeLightMode(m.id)}
                         aria-pressed={state.lightMode === m.id}
+                        aria-label={m.label}
+                        title={m.label}
                         data-testid={`light-mode-${m.id}`}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`${iconBtn} ${
                           state.lightMode === m.id ? activeTabBtn : inactiveTabBtn
                         }`}
                       >
-                        {m.label}
+                        <m.Icon className="h-5 w-5" aria-hidden="true" />
                       </button>
                     ))}
                   </div>
@@ -1291,34 +1616,38 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                   onClick={onToggleHazards}
                   aria-pressed={state.hazardsOn}
                   data-testid="hazards-toggle-btn"
-                  className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  aria-label="Hazards"
+                  title="Hazards (F)"
+                  className={`${dockIconBtn} ${
                     state.hazardsOn
                       ? 'bg-[#ea580c] text-white border-[#ea580c]'
                       : pillBtnIdle
                   }`}
                 >
-                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Hazards</span>
+                  <AlertTriangle className="h-5 w-5" aria-hidden="true" />
                 </button>
 
                 <button
                   type="button"
                   onClick={onToggleWheelSpin}
                   aria-pressed={state.wheelSpin}
-                  className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  aria-label={state.wheelSpin ? 'Stop Wheels' : 'Spin Wheels'}
+                  title={state.wheelSpin ? 'Stop Wheels' : 'Spin Wheels'}
+                  className={`${dockIconBtn} ${
                     state.wheelSpin ? pillBtnActive : pillBtnIdle
                   }`}
                 >
-                  <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{state.wheelSpin ? 'Stop Wheels' : 'Spin Wheels'}</span>
+                  <Disc3 className="h-5 w-5" aria-hidden="true" />
                 </button>
 
                 <div className="flex min-w-[175px] flex-1 items-center gap-2.5 sm:max-w-[230px]">
                   <label
                     htmlFor="steer-slider"
-                    className={`text-xs font-medium whitespace-nowrap ${mutedText}`}
+                    className={`shrink-0 ${mutedText}`}
+                    title="Steering"
                   >
-                    Steering
+                    <CircleDot className="h-5 w-5" aria-hidden="true" />
+                    <span className="sr-only">Steering</span>
                   </label>
                   <input
                     id="steer-slider"

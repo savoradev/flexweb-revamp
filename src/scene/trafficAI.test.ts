@@ -1,424 +1,211 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { SmartTrafficManager, type ExternalObstacle } from './trafficAI';
 import {
-  SmartTrafficManager,
-  TRAFFIC_VEHICLE_SPECS,
-  ExternalObstacle,
-} from './trafficAI';
-import {
-  HIGHWAY_SPEC,
-  computeRecycledChunkZ,
-  testHighwayBarrierContact,
-} from './highwayLayout';
-import { SoftBodyCarPhysics } from './softBodyPhysics';
-import type { CarModelId } from './carConfig';
-import {
-  computeChaseCameraRig,
-  computeHighSpeedRoadShake,
-  computeOnboardSpeedFov,
-  computeRealTimeFrameDt,
-} from './speedSense';
+  FOREST_SPEC,
+  FOREST_TRACK,
+  forestRoadToWorld,
+  forestSpawnFor,
+  queryForestRoad,
+} from './forestLayout';
 
-const FAR_PLAYER: ExternalObstacle = {
-  x: -7.25,
-  z: -2000,
-  vx: 0,
-  vz: 0,
-  length: 4.8,
-  width: 1.9,
-};
+const L = FOREST_TRACK.totalLength;
 
-test('SmartTrafficManager populates all 3 user vehicle models (GT Coupe, CS Coupe, V8 SUV)', () => {
-  const mgr = new SmartTrafficManager('highway', 12, 42);
-  const models = new Set(mgr.agents.map((a) => a.modelId));
-  assert.equal(mgr.agents.length, 12);
-  assert.ok(models.has('bmw-m4-gltf'), 'Traffic must include GT Coupe');
-  assert.ok(models.has('bmw-m4-f82'), 'Traffic must include CS Coupe');
-  assert.ok(models.has('bmw-x7-m60i'), 'Traffic must include V8 SUV');
-  assert.equal(TRAFFIC_VEHICLE_SPECS.length, 3);
+function playerAt(s: number, lat: number, speedAlongS = 0): ExternalObstacle {
+  const p = forestRoadToWorld(s, lat);
+  return {
+    x: p.x,
+    z: p.z,
+    vx: p.sample.tx * speedAlongS,
+    vz: p.sample.tz * speedAlongS,
+    length: 4.8,
+    width: 1.9,
+  };
+}
+
+test('Forest traffic: balanced fleet, correct lanes/directions, staged at spawn', () => {
+  for (const mode of ['forest', 'forest-mist'] as const) {
+    const mgr = new SmartTrafficManager(mode, 14, 42);
+    assert.equal(mgr.agents.length, 14);
+    const fwd = mgr.agents.filter((a) => a.dir === 1);
+    const oncoming = mgr.agents.filter((a) => a.dir === -1);
+    assert.equal(fwd.length, 7, `${mode} forward count`);
+    assert.equal(oncoming.length, 7, `${mode} oncoming count`);
+    for (const a of fwd) {
+      assert.equal(a.corridorIndex, 0);
+      assert.ok(Math.abs(a.splineLateral - FOREST_SPEC.forwardLaneLateral) < 0.01);
+    }
+    for (const a of oncoming) {
+      assert.equal(a.corridorIndex, 1);
+      assert.ok(Math.abs(a.splineLateral - FOREST_SPEC.oncomingLaneLateral) < 0.01);
+    }
+    // First two cars staged in view of the spawn, on the correct side
+    // for the variant (Highway: ahead +s; Mist: ahead -s).
+    const spawn = forestSpawnFor(mode === 'forest-mist' ? 'mist' : 'golden');
+    const playerDir = mode === 'forest-mist' ? -1 : 1;
+    const ds = (aS: number) =>
+      playerDir === 1 ? ((aS - spawn.s + L) % L) : ((spawn.s - aS + L) % L);
+    assert.ok(Math.abs(ds(mgr.agents[0].splineS) - 56) < 1, `${mode} oncoming staged`);
+    assert.equal(mgr.agents[0].dir, -playerDir);
+    assert.ok(Math.abs(ds(mgr.agents[1].splineS) - 108) < 1, `${mode} same-dir staged`);
+    assert.equal(mgr.agents[1].dir, playerDir);
+    // No car spawns on top of the player.
+    for (const a of mgr.agents) {
+      assert.ok(Math.hypot(a.x - spawn.x, a.z - spawn.z) > 30, `${mode} spawn clear`);
+    }
+    // Credible cruise speeds (dry ~57-84 km/h, mist slower).
+    for (const a of mgr.agents) {
+      const kmh = a.desiredSpeed * 3.6;
+      assert.ok(kmh > 45 && kmh < 88, `${mode} cruise ${kmh}`);
+    }
+  }
+  const dry = new SmartTrafficManager('forest', 14, 42);
+  const wet = new SmartTrafficManager('forest-mist', 14, 42);
+  const avg = (m: SmartTrafficManager) =>
+    m.agents.reduce((t, a) => t + a.desiredSpeed, 0) / m.agents.length;
+  assert.ok(avg(wet) < avg(dry) * 0.9, 'mist traffic cruises slower (wet)');
 });
 
-test('Ultra-smart traffic smoothly brakes with brake lights when approaching a slow/stopped obstacle (zero rear-end)', () => {
-  const mgr = new SmartTrafficManager('highway', 0, 101);
-  // Single-lane scenario: block all 4 northbound lanes at z=120 so car MUST brake to a stop cleanly
-  const chaser = mgr.spawnAgent({
-    corridorIndex: 0,
-    laneIndex: 1,
-    z: 20,
-    speed: 32,
-    desiredSpeed: 32,
-  });
-  for (let lane = 0; lane < HIGHWAY_SPEC.northboundLaneXs.length; lane++) {
-    mgr.spawnAgent({
-      corridorIndex: 0,
-      laneIndex: lane,
-      z: 120,
-      speed: 0,
-      desiredSpeed: 0,
-      crashed: true,
-    });
+test('Forest traffic simulation: stays on road, right side, no overlaps (3 min)', () => {
+  const mgr = new SmartTrafficManager('forest', 14, 7);
+  // Player parked off-road far from the loop centre of action: use a
+  // spot on the forward lane but let traffic queue behind is tested
+  // separately; here park the player inside the loop (off road).
+  const player: ExternalObstacle = {
+    x: 0, z: 0, vx: 0, vz: 0, length: 4.8, width: 1.9,
+  };
+  const dt = 1 / 30;
+  let maxLatDev = 0;
+  let minSameDirGap = Infinity;
+  let moved = 0;
+  const startS = mgr.agents.map((a) => a.splineS);
+  for (let t = 0; t < 180; t += dt) {
+    mgr.step(dt, player);
+    for (const a of mgr.agents) {
+      const q = queryForestRoad(a.x, a.z);
+      maxLatDev = Math.max(maxLatDev, Math.abs(q.lateral - a.splineLateral));
+      assert.ok(
+        Math.abs(a.splineLateral) < FOREST_SPEC.roadHalfWidth - 1.2,
+        `agent ${a.id} off road lat ${a.splineLateral}`
+      );
+      // Never crosses the centre line into the wrong lane.
+      if (a.dir === 1) assert.ok(a.splineLateral < -1.6, `fwd agent wrong side ${a.splineLateral}`);
+      else assert.ok(a.splineLateral > 1.6, `oncoming agent wrong side ${a.splineLateral}`);
+      assert.ok(Number.isFinite(a.x + a.y + a.z + a.speed));
+      assert.ok(a.speed >= 0 && a.speed < 30, `speed ${a.speed}`);
+    }
+    for (let i = 0; i < mgr.agents.length; i++) {
+      for (let j = i + 1; j < mgr.agents.length; j++) {
+        const a = mgr.agents[i];
+        const b = mgr.agents[j];
+        if (a.dir !== b.dir) continue;
+        const ds = Math.abs(((a.splineS - b.splineS + L * 1.5) % L) - L * 0.5);
+        minSameDirGap = Math.min(minSameDirGap, ds - (a.length + b.length) / 2);
+      }
+    }
   }
+  mgr.agents.forEach((a, i) => {
+    const ds = Math.abs(((a.splineS - startS[i] + L * 1.5) % L) - L * 0.5);
+    if (ds > 100) moved++;
+  });
+  assert.ok(moved >= 12, `traffic circulates (${moved}/14 moved >100 m)`);
+  assert.ok(maxLatDev < 0.6, `world pose tracks spline (max dev ${maxLatDev})`);
+  assert.ok(minSameDirGap > 1.5, `no same-direction overlap (min gap ${minSameDirGap})`);
+});
 
-  let sawBraking = false;
+test('Traffic brakes and queues behind a stopped player in its lane', () => {
+  const mgr = new SmartTrafficManager('forest', 0, 99);
+  const spawnS = FOREST_SPEC.spawn.s;
+  // Player stopped in the forward lane; one AI car 90 m behind it.
+  const player = playerAt(spawnS + 200, FOREST_SPEC.forwardLaneLateral, 0);
+  const car = mgr.spawnAgent({ corridorIndex: 0, s: spawnS + 110, speed: 17 });
+  const dt = 1 / 60;
   let minGap = Infinity;
+  let sawBraking = false;
+  for (let t = 0; t < 25; t += dt) {
+    mgr.step(dt, player);
+    const ds = ((spawnS + 200 - car.splineS) % L + L) % L;
+    minGap = Math.min(minGap, ds - (car.length + player.length) / 2);
+    if (car.braking) sawBraking = true;
+  }
+  assert.ok(sawBraking, 'brake lights while queueing');
+  assert.ok(car.speed < 0.6, `queued to a stop behind player (${car.speed} m/s)`);
+  assert.ok(minGap > 0.8, `never rear-ends the player (min gap ${minGap})`);
+  const finalDs = ((spawnS + 200 - car.splineS) % L + L) % L;
+  assert.ok(finalDs > 6 && finalDs < 30, `stopped a sane distance behind (${finalDs} m)`);
+});
+
+test('Oncoming traffic brakes for a wrong-way player head-on in its lane', () => {
+  const mgr = new SmartTrafficManager('forest', 0, 55);
+  const spawnS = FOREST_SPEC.spawn.s;
+  // Player stopped in the ONCOMING lane; AI car travelling -s toward it.
+  const player = playerAt(spawnS + 300, FOREST_SPEC.oncomingLaneLateral, 0);
+  const car = mgr.spawnAgent({ corridorIndex: 1, s: spawnS + 400, speed: 18 });
   const dt = 1 / 60;
-  for (let step = 0; step < 60 * 10; step++) {
-    mgr.step(dt, { ...FAR_PLAYER, z: chaser.z - 250 });
-    if (chaser.braking && chaser.brakeIntensity > 0.35) sawBraking = true;
-    const gap = 120 - chaser.z - chaser.length;
-    if (gap < minGap) minGap = gap;
+  let minGap = Infinity;
+  for (let t = 0; t < 25; t += dt) {
+    mgr.step(dt, player);
+    const ds = ((car.splineS - (spawnS + 300)) % L + L) % L;
+    minGap = Math.min(minGap, ds - (car.length + player.length) / 2);
   }
-
-  assert.ok(sawBraking, 'Chaser must illuminate brake lights while decelerating');
-  assert.ok(minGap > 1.2, `Chaser must never rear-end stopped car (minGap=${minGap.toFixed(2)}m)`);
-  assert.ok(chaser.speed < 0.8, `Chaser must settle to a stop behind full blockage (speed=${chaser.speed.toFixed(2)})`);
+  assert.ok(car.speed < 0.8, `oncoming car stops head-on (${car.speed} m/s)`);
+  assert.ok(minGap > 0.8, `no head-on ram (min gap ${minGap})`);
 });
 
-test('Ultra-smart traffic detects single blocked lane, signals first, and performs gradual non-abrupt S-curve overtake', () => {
-  const mgr = new SmartTrafficManager('highway', 0, 202);
-  // Lane 1 blocked by a stopped vehicle at z = 115; Lanes 0, 2, 3 are wide open!
-  const car = mgr.spawnAgent({
-    corridorIndex: 0,
-    laneIndex: 1,
-    z: 25,
-    speed: 32,
-    desiredSpeed: 33,
-  });
-  mgr.spawnAgent({
-    corridorIndex: 0,
-    laneIndex: 1,
-    z: 115,
-    speed: 0,
-    desiredSpeed: 0,
-    crashed: true,
-  });
-
-  let sawSignalingBeforeMove = false;
-  let maxLateralSpeed = 0;
-  let maxYawDeltaRad = 0;
-  let changeStartTime = -1;
-  let changeEndTime = -1;
-  const startLaneX = HIGHWAY_SPEC.northboundLaneXs[1];
-
+test('Crashed traffic becomes a blocked-lane obstacle; follower queues, wreck recycles out of sight', () => {
+  const mgr = new SmartTrafficManager('forest', 0, 123);
+  const spawnS = FOREST_SPEC.spawn.s;
+  const wreck = mgr.spawnAgent({ corridorIndex: 0, s: spawnS + 300, speed: 0, crashed: true });
+  const follower = mgr.spawnAgent({ corridorIndex: 0, s: spawnS + 235, speed: 16 });
+  // Player far away on the other side of the loop.
+  const player = playerAt(spawnS + 1400, FOREST_SPEC.forwardLaneLateral, 0);
   const dt = 1 / 60;
-  for (let step = 0; step < 60 * 8; step++) {
-    const t = step * dt;
-    const prevX = car.x;
-    const prevPhase = car.laneChangePhase;
-    mgr.step(dt, { ...FAR_PLAYER, z: car.z - 150 });
-
-    if (car.laneChangePhase === 'signaling' && Math.abs(car.x - startLaneX) < 0.05) {
-      if (car.signalLeft || car.signalRight) sawSignalingBeforeMove = true;
-    }
-    if (changeStartTime < 0 && prevPhase !== 'changing' && car.laneChangePhase === 'changing') {
-      changeStartTime = t;
-    }
-    if (changeStartTime >= 0 && changeEndTime < 0 && prevPhase === 'changing' && car.laneChangePhase === 'none') {
-      changeEndTime = t;
-    }
-
-    const latSpd = Math.abs((car.x - prevX) / dt);
-    if (latSpd > maxLateralSpeed) maxLateralSpeed = latSpd;
-    const yawDelta = Math.abs(car.yaw);
-    if (yawDelta > maxYawDeltaRad) maxYawDeltaRad = yawDelta;
+  let minGap = Infinity;
+  for (let t = 0; t < 10; t += dt) {
+    mgr.step(dt, player);
+    const ds = ((wreck.splineS - follower.splineS) % L + L) % L;
+    minGap = Math.min(minGap, ds - (follower.length + wreck.length) / 2);
   }
+  assert.ok(follower.speed < 0.8, `follower queues behind wreck (${follower.speed})`);
+  assert.ok(minGap > 0.8, `no pile-up into wreck (min gap ${minGap})`);
+  assert.ok(wreck.hazardsOn, 'wreck hazards on');
 
-  assert.ok(sawSignalingBeforeMove, 'AI must blink turn indicator BEFORE steering laterally');
-  assert.notEqual(car.laneIndex, 1, 'AI must change out of the single blocked lane');
-  assert.ok(car.z > 135, `AI must smoothly overtake past the stopped obstacle (z=${car.z.toFixed(1)})`);
-  assert.ok(changeStartTime > 0 && changeEndTime > changeStartTime, 'Lane change must complete cleanly');
-  const changeDur = changeEndTime - changeStartTime;
-  assert.ok(changeDur >= 2.1, `Lane change must be gradual, not abrupt (duration=${changeDur.toFixed(2)}s)`);
-  assert.ok(maxLateralSpeed < 3.4, `Lateral speed must stay smooth & realistic (max=${maxLateralSpeed.toFixed(2)} m/s)`);
-  assert.ok(maxYawDeltaRad < 0.25, `Steering heading must stay natural (<14°, got ${(maxYawDeltaRad * 57.3).toFixed(1)}°)`);
+  // Once the player is far past and time passes, the wreck recycles
+  // to a fresh car far along the loop (out of sight, not crashed).
+  const wreckId = wreck.id;
+  for (let t = 0; t < 16; t += dt) mgr.step(dt, player);
+  const recycled = mgr.agents.find((a) => a.id === wreckId)!;
+  assert.equal(recycled.crashed, false, 'wreck recycled into a fresh car');
+  const distToPlayer = Math.hypot(recycled.x - player.x, recycled.z - player.z);
+  assert.ok(distToPlayer > 200, `recycled out of sight (${distToPlayer} m)`);
 });
 
-test('Ultra-smart traffic refuses to cut off a fast approaching car in adjacent lane', () => {
-  const mgr = new SmartTrafficManager('highway', 0, 303);
-  // Car in lane 0 (fast lane) blocked ahead at z=95, only adjacent lane is lane 1
-  const car = mgr.spawnAgent({
-    corridorIndex: 0,
-    laneIndex: 0,
-    z: 30,
-    speed: 26,
-    desiredSpeed: 34,
-  });
-  mgr.spawnAgent({
-    corridorIndex: 0,
-    laneIndex: 0,
-    z: 95,
-    speed: 0,
-    desiredSpeed: 0,
-    crashed: true,
-  });
-
-  // Fast approaching player right behind in lane 1 at 55 m/s (~200 km/h) closing fast!
+test('Player collision with traffic is reported on the loop', () => {
+  const mgr = new SmartTrafficManager('forest', 0, 31);
+  const spawnS = FOREST_SPEC.spawn.s;
+  const car = mgr.spawnAgent({ corridorIndex: 0, s: spawnS + 60, speed: 10 });
+  // Player rear-ends it: same lane, closing fast from behind.
+  let hit = null as ReturnType<SmartTrafficManager['step']>;
   const dt = 1 / 60;
-  let playerZ = 8;
-  let cutOffPlayer = false;
-  for (let step = 0; step < 50; step++) {
-    playerZ += 55 * dt;
-    mgr.step(dt, {
-      x: HIGHWAY_SPEC.northboundLaneXs[1],
-      z: playerZ,
-      vx: 0,
-      vz: 55,
-      length: 4.8,
-      width: 1.9,
-    });
-    // While player is approaching closely alongside/behind, car must NOT swerve into lane 1
-    if (Math.abs(playerZ - car.z) < 18 && Math.abs(car.x - HIGHWAY_SPEC.northboundLaneXs[1]) < 1.6) {
-      cutOffPlayer = true;
-    }
+  let playerS = spawnS + 40;
+  for (let t = 0; t < 6 && !hit; t += dt) {
+    playerS += 22 * dt;
+    hit = mgr.step(dt, playerAt(playerS, FOREST_SPEC.forwardLaneLateral, 22));
   }
-
-  assert.equal(cutOffPlayer, false, 'AI must NOT abruptly cut in front of fast approaching traffic in adjacent lane');
+  assert.ok(hit, 'collision reported');
+  assert.equal(hit!.agent.id, car.id);
+  assert.ok(hit!.relSpeedMs > 3, `closing speed ${hit!.relSpeedMs}`);
 });
 
-test('Endless highway chunks recycle seamlessly past 25,000 meters with zero gaps and guardrail colliders hold', () => {
-  const totalSpan = HIGHWAY_SPEC.chunkLength * HIGHWAY_SPEC.chunkCount;
-  for (const playerZ of [0, 185, 1420, 12800, 25640]) {
-    const zs = Array.from({ length: HIGHWAY_SPEC.chunkCount }, (_, i) =>
-      computeRecycledChunkZ(i, playerZ)
-    ).sort((a, b) => a - b);
-
-    // Every adjacent chunk must be exactly chunkLength apart with zero seams
-    for (let i = 1; i < zs.length; i++) {
-      assert.equal(zs[i] - zs[i - 1], HIGHWAY_SPEC.chunkLength);
-    }
-    assert.ok(zs[0] <= playerZ - HIGHWAY_SPEC.chunkLength, 'Must cover well behind player');
-    assert.ok(
-      zs[zs.length - 1] + HIGHWAY_SPEC.chunkLength >= playerZ + totalSpan * 0.55,
-      'Must cover far ahead of player'
-    );
-  }
-
-  // Guardrail & Jersey median contacts
-  const hitRight = testHighwayBarrierContact(-20.2, 0.5, -18.5);
-  assert.ok(hitRight && hitRight.normalX === 1 && !hitRight.isMedian);
-
-  const hitMedianFromRight = testHighwayBarrierContact(-0.8, 0.5, -2.5);
-  assert.ok(hitMedianFromRight && hitMedianFromRight.normalX === -1 && hitMedianFromRight.isMedian);
-
-  const hitMedianFromLeft = testHighwayBarrierContact(0.7, 0.5, 2.8);
-  assert.ok(hitMedianFromLeft && hitMedianFromLeft.normalX === 1 && hitMedianFromLeft.isMedian);
-
-  const clearRoad = testHighwayBarrierContact(HIGHWAY_SPEC.spawnX, 0.5, HIGHWAY_SPEC.spawnX);
-  assert.equal(clearRoad, null);
-});
-
-test('Traffic cars record progressive local-space 3D impact deformation, lamp breakage, and reset cleanly on recycle', () => {
-  const mgr = new SmartTrafficManager('highway', 0, 77);
-  const victim = mgr.spawnAgent({ corridorIndex: 0, laneIndex: 1, z: 160, speed: 25 });
-  assert.equal(victim.impacts.length, 0);
-  assert.equal(victim.brokenTaillightL, false);
-
-  // Rear-left corner impact from player moving faster in +Z
-  mgr.applyCollisionImpact(
-    victim,
-    0.8,
-    12.0,
-    -1.2,
-    victim.x + 0.65,
-    victim.z - victim.length * 0.48,
-    -0.15,
-    -0.98,
-    24.0
-  );
-
-  assert.equal(victim.crashed, true);
-  assert.equal(victim.hazardsOn, true);
-  assert.equal(victim.impacts.length, 1);
-  assert.ok(victim.impacts[0].localZ < -1.0, 'Impact zone must map to rear of traffic car');
-  assert.ok(victim.impacts[0].progress < 0.5, 'Deformation must start progressively, not snap to 1.0');
-  assert.ok(victim.impacts[0].severity > 0.7, 'Hard rear impact must record strong severity');
-  assert.equal(victim.brokenTaillightL, true, 'Rear-left impact must break rear-left taillight');
-
-  // Step 0.25s -> progressive deformation completes smoothly to 1.0
-  for (let i = 0; i < 15; i++) {
-    mgr.step(1 / 60, { x: -12, z: 120, vx: 0, vz: 0, length: 4.8, width: 1.9 });
-  }
-  assert.equal(victim.impacts[0].progress, 1, 'Progressive deformation must smoothly reach 1.0');
-});
-
-test('Highway traffic collision past z=102.4m preserves full player car body position with zero NaN and visible crumpling', () => {
-  const sim = new SoftBodyCarPhysics();
-  sim.setHighwayMapMode(true);
-  sim.reset();
-  // Drive player far past old Grid Map wallFrontZ (102.397 m)
-  sim.spawnAt(HIGHWAY_SPEC.spawnX, 260, 0);
-  sim.setDrivingControls({ throttle: 1, brake: 0, handbrake: false, steer: 0 });
-  for (let i = 0; i < 60; i++) {
-    sim.step(1 / 60);
-  }
-  const zBeforeHit = sim.cabinCenterZ;
-  assert.ok(zBeforeHit > 260, `Expected player past 260m, got ${zBeforeHit}`);
-
-  // Simulate hitting a traffic car straight ahead
-  sim.triggerTrafficCollision(0, -1, 26, sim.cabinCenterX, zBeforeHit + 2.3);
-  for (let i = 0; i < 30; i++) {
-    sim.step(1 / 60);
-  }
-
-  // Every single body node must remain finite and stay near zBeforeHit (NEVER clamped back to 102.4 m!)
-  let maxDamage = 0;
-  for (const n of sim.nodes) {
-    assert.ok(Number.isFinite(n.x) && Number.isFinite(n.y) && Number.isFinite(n.z), 'All nodes must remain finite');
-    assert.ok(n.z > 240, `Node Z must stay near collision site (>240m), got ${n.z}`);
-    if (n.damage > maxDamage) maxDamage = n.damage;
-  }
-  assert.ok(maxDamage > 0.25, `Expected visible front structural damage, got ${maxDamage}`);
-});
-
-test('All 3 vehicles deliver realistic smooth launch RPM ramp and authentic 0-100 & 0-200 km/h curves', () => {
-  const results: Record<CarModelId, { t100: number; t200: number; firstFrameRpm: number }> = {
-    'bmw-m4-gltf': { t100: -1, t200: -1, firstFrameRpm: 0 },
-    'bmw-m4-f82': { t100: -1, t200: -1, firstFrameRpm: 0 },
-    'bmw-x7-m60i': { t100: -1, t200: -1, firstFrameRpm: 0 },
-  };
-
-  for (const model of ['bmw-m4-gltf', 'bmw-m4-f82', 'bmw-x7-m60i'] as CarModelId[]) {
-    const sim = new SoftBodyCarPhysics();
-    sim.setHighwayMapMode(true);
-    sim.setVehicleModel(model);
-    sim.reset();
-    sim.setDrivingControls({ throttle: 1, brake: 0, handbrake: false, steer: 0 });
-    const dt = 1 / 60;
-    for (let i = 0; i <= 1200; i++) {
-      sim.step(dt);
-      const t = i * dt;
-      const kmh = sim.carForwardSpeedMs * 3.6;
-      if (i === 0) results[model].firstFrameRpm = sim.driveRpm;
-      if (results[model].t100 < 0 && kmh >= 100) results[model].t100 = t;
-      if (results[model].t200 < 0 && kmh >= 200) results[model].t200 = t;
-    }
-  }
-
-  // Smooth clutch RPM spool (never snaps from 820 -> 2700+ RPM on frame 1!)
-  assert.ok(results['bmw-m4-gltf'].firstFrameRpm < 1400, 'Launch RPM must spool smoothly from idle');
-
-  // Authentic real-world 0-100 km/h & 0-200 km/h acceleration bands
-  assert.ok(results['bmw-m4-gltf'].t100 >= 3.1 && results['bmw-m4-gltf'].t100 <= 3.8, `GT Coupe 0-100=${results['bmw-m4-gltf'].t100}`);
-  assert.ok(results['bmw-m4-gltf'].t200 >= 9.5 && results['bmw-m4-gltf'].t200 <= 12.5, `GT Coupe 0-200=${results['bmw-m4-gltf'].t200}`);
-
-  assert.ok(results['bmw-m4-f82'].t100 >= 3.6 && results['bmw-m4-f82'].t100 <= 4.4, `CS Coupe 0-100=${results['bmw-m4-f82'].t100}`);
-  assert.ok(results['bmw-x7-m60i'].t100 >= 4.2 && results['bmw-x7-m60i'].t100 <= 5.0, `V8 SUV 0-100=${results['bmw-x7-m60i'].t100}`);
-  assert.ok(
-    results['bmw-x7-m60i'].t200 > results['bmw-m4-gltf'].t200 + 3.0,
-    'Heavy V8 SUV must be noticeably slower to 200 km/h than GT Coupe'
-  );
-});
-
-test('Real-time driving dt keeps 1:1 physical distance at 20, 30, and 60 FPS with zero silent slow-motion', () => {
-  const distances: number[] = [];
-  for (const fps of [20, 30, 60]) {
-    const sim = new SoftBodyCarPhysics();
-    sim.setHighwayMapMode(true);
-    sim.setVehicleModel('bmw-m4-gltf');
-    sim.reset();
-    sim.setDrivingControls({ throttle: 1, brake: 0, handbrake: false, steer: 0 });
-    const frameMs = 1000 / fps;
-    const totalFrames = fps * 5; // 5 real wall-clock seconds
-    for (let i = 0; i < totalFrames; i++) {
-      const dt = computeRealTimeFrameDt(frameMs, false);
-      sim.step(dt);
-    }
-    distances.push(sim.cabinCenterZ);
-  }
-  // 20 FPS and 60 FPS must travel virtually the exact same real distance in 5 real seconds (within 3%)
-  const ratio20vs60 = distances[0] / distances[2];
-  const ratio30vs60 = distances[1] / distances[2];
-  assert.ok(
-    ratio20vs60 > 0.96 && ratio20vs60 < 1.04,
-    `20 FPS must match 60 FPS real-world distance (20fps=${distances[0].toFixed(1)}m vs 60fps=${distances[2].toFixed(1)}m)`
-  );
-  assert.ok(
-    ratio30vs60 > 0.97 && ratio30vs60 < 1.03,
-    `30 FPS must match 60 FPS real-world distance (30fps=${distances[1].toFixed(1)}m vs 60fps=${distances[2].toFixed(1)}m)`
-  );
-});
-
-test('Dynamic racing chase/onboard FOV, road micro-rumble, and highway traffic speeds deliver authentic sense of speed', () => {
-  const idle = computeChaseCameraRig(0, 0, true);
-  const cruise100 = computeChaseCameraRig(100, 0.25, true);
-  const fast240 = computeChaseCameraRig(240, 0.45, true);
-
-  // Tight, wide racing chase camera opening dramatically with speed
-  assert.ok(idle.fov >= 54 && idle.fov <= 56);
-  assert.ok(cruise100.fov > idle.fov + 9, `100 km/h FOV must noticeably open (${cruise100.fov.toFixed(1)}°)`);
-  assert.ok(fast240.fov > cruise100.fov + 8 && fast240.fov <= 81, `240 km/h FOV must feel blazing (${fast240.fov.toFixed(1)}°)`);
-  assert.ok(fast240.camH < idle.camH, 'Chase camera should drop closer to tarmac at high speed');
-  assert.ok(
-    computeOnboardSpeedFov('cockpit', 220) > computeOnboardSpeedFov('cockpit', 0) + 10,
-    'Cockpit FOV must dynamically expand with speed'
-  );
-
-  // Road micro-shake is dead-still below 65 km/h and rises smoothly at highway speeds
-  const lowShake = computeHighSpeedRoadShake(40, 1.5, 1.0);
-  assert.equal(lowShake.x, 0);
-  assert.equal(lowShake.y, 0);
-  const hiShake = computeHighSpeedRoadShake(220, 1.5, 1.0);
-  assert.ok(Math.hypot(hiShake.x, hiShake.y) > 0.004, 'High-speed driving should have subtle chassis road rumble');
-
-  // Outer 3 highway lanes cruise below 100 km/h (27.78 m/s) so player driving 100 km/h visibly overtakes traffic
-  assert.ok(HIGHWAY_SPEC.northboundSpeedMs[1] * 3.6 < 100, 'Mid-fast lane must cruise below 100 km/h');
-  assert.ok(HIGHWAY_SPEC.northboundSpeedMs[2] * 3.6 < 86, 'Mid-slow lane must cruise around ~82 km/h');
-  assert.ok(HIGHWAY_SPEC.northboundSpeedMs[3] * 3.6 < 74, 'Outer slow lane must cruise around ~70 km/h');
-});
-
-test('Lago di Sera spline AI traffic navigates bidirectional Alpine curves, tracks elevation, and detects rotated collisions', async () => {
-  const { LAGO_SPEC, LAGO_TRACK, lagoRoadToWorld, queryLagoRoad } = await import('./lagoLayout');
-  const mgr = new SmartTrafficManager('lago', 10, 88);
-  assert.equal(mgr.agents.length, 10);
-
-  // Verify both directions exist (right-hand forward + oncoming alpine traffic)
-  const forwardCars = mgr.agents.filter((a) => a.dir === 1);
-  const oncomingCars = mgr.agents.filter((a) => a.dir === -1);
-  assert.ok(forwardCars.length >= 4 && oncomingCars.length >= 4, 'Lago must spawn bidirectional traffic');
-
-  // Step 4 seconds with player parked at spawn; verify cars follow the curved spline smoothly without flying off-road
-  const parkedPlayer: ExternalObstacle = {
-    x: LAGO_SPEC.spawnX,
-    z: LAGO_SPEC.spawnZ,
-    vx: 0,
-    vz: 0,
-    length: 4.8,
-    width: 1.9,
-  };
-  const initialS = mgr.agents.map((a) => a.splineS);
-  for (let i = 0; i < 240; i++) {
-    mgr.step(1 / 60, parkedPlayer);
-  }
-  let movedCount = 0;
-  for (let i = 0; i < mgr.agents.length; i++) {
-    const a = mgr.agents[i];
-    const q = queryLagoRoad(a.x, a.z);
-    assert.ok(
-      Math.abs(q.lateral) < LAGO_SPEC.roadHalfWidth - 0.3,
-      `Lago AI car #${i} must stay inside paved mountain road (lat=${q.lateral.toFixed(2)}m)`
-    );
-    assert.ok(
-      Math.abs(a.y - q.roadY) < 0.25,
-      `Lago AI car #${i} must track alpine elevation (y=${a.y.toFixed(2)}, roadY=${q.roadY.toFixed(2)})`
-    );
-    const ds = Math.abs(a.splineS - initialS[i]);
-    if (ds > 10 && ds < LAGO_TRACK.totalLength - 10) movedCount++;
-  }
-  assert.ok(movedCount >= 7, `Expected >=7 moving Lago AI cars, got ${movedCount}`);
-
-  // Verify rotated OBB collision detection works on a curved section of Lago di Sera
-  const target = mgr.agents[0];
-  const worldHit = lagoRoadToWorld(target.splineS, target.splineLateral);
-  const hit = mgr.step(1 / 60, {
-    x: worldHit.x,
-    z: worldHit.z,
-    vx: Math.sin(target.yaw) * -15,
-    vz: Math.cos(target.yaw) * -15,
-    length: 4.8,
-    width: 1.9,
+test('Reset restores the deterministic staged fleet', () => {
+  const mgr = new SmartTrafficManager('forest-mist', 14, 42);
+  const player = playerAt(FOREST_SPEC.spawn.s, FOREST_SPEC.oncomingLaneLateral, 0);
+  for (let t = 0; t < 30; t += 1 / 30) mgr.step(1 / 30, player);
+  mgr.reset();
+  const fresh = new SmartTrafficManager('forest-mist', 14, 42);
+  assert.equal(mgr.agents.length, 14);
+  mgr.agents.forEach((a, i) => {
+    assert.ok(Math.abs(a.splineS - fresh.agents[i].splineS) < 1e-9);
+    assert.equal(a.crashed, false);
   });
-  assert.ok(hit !== null, 'Rotated OBB collision must detect direct hit on curved Lago road');
 });
-
-
-

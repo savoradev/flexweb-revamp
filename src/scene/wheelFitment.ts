@@ -26,7 +26,12 @@ export interface ModelWheelFitmentSpec {
   kingpinLongShiftM: number;
   /** Dynamic negative camber gain (radians) at full steering lock to tuck upper shoulder in. */
   steerCamberGainRad: number;
-  /** Maximum upward wheel travel relative to rest arch clearance (meters) under bump/roll/pitch. */
+  /** Maximum upward wheel travel relative to rest arch clearance (meters) under bump/roll/pitch.
+   *  Raised 2026-12-26 (was 0.048-0.060): the arch cap held wheels inside
+   *  suspension-lane elements while the body rose. While driving, the
+   *  contact-patch ground floor (computeVisualWheelY) governs and the
+   *  bump-stop projection in vehicleFundamentals lifts the body; this
+   *  cap still bounds the visual tuck and mirrors the VF travel limit. */
   maxBumpTravelM: number;
   /** Dynamic negative camber gain (radians per meter of bump) during suspension compression. */
   bumpCamberPerM: number;
@@ -43,7 +48,7 @@ const WHEEL_FITMENT_BY_MODEL: Record<CarModelId, ModelWheelFitmentSpec> = {
     kingpinTuckRatio: 1.04,
     kingpinLongShiftM: 0.036,
     steerCamberGainRad: 0.075,
-    maxBumpTravelM: 0.052,
+    maxBumpTravelM: 0.140,
     bumpCamberPerM: 0.78,
     postCrashMaxUpM: 0.052,
   },
@@ -56,7 +61,7 @@ const WHEEL_FITMENT_BY_MODEL: Record<CarModelId, ModelWheelFitmentSpec> = {
     kingpinTuckRatio: 0.84,
     kingpinLongShiftM: 0.044,
     steerCamberGainRad: 0.075,
-    maxBumpTravelM: 0.048,
+    maxBumpTravelM: 0.130,
     bumpCamberPerM: 0.80,
     postCrashMaxUpM: 0.048,
   },
@@ -69,9 +74,96 @@ const WHEEL_FITMENT_BY_MODEL: Record<CarModelId, ModelWheelFitmentSpec> = {
     kingpinTuckRatio: 0.82,
     kingpinLongShiftM: 0.048,
     steerCamberGainRad: 0.072,
-    maxBumpTravelM: 0.060,
+    maxBumpTravelM: 0.170,
     bumpCamberPerM: 0.72,
     postCrashMaxUpM: 0.058,
+  },
+  'apex-luxury-sedan': {
+    maxVisualSteerDeg: 17,
+    frontStaticTuckM: 0.02,
+    // Negative = outboard: measured tire outer face sits ~20 mm inside
+    // the rear arch lip on this model, the old +12 mm tuck made the
+    // rear wheels look deeply recessed (playtest). -12 mm puts the
+    // outer face flush with the arch, top still tucked by camber.
+    rearStaticTuckM: -0.012,
+    frontHalfWidthM: 0.125,
+    kingpinTuckRatio: 0.9,
+    kingpinLongShiftM: 0.04,
+    steerCamberGainRad: 0.07,
+    maxBumpTravelM: 0.15,
+    bumpCamberPerM: 0.7,
+    postCrashMaxUpM: 0.05,
+  },
+  'apex-muscle-demon': {
+    // Widebody muscle: fat drag radials, generous arch clearance
+    maxVisualSteerDeg: 15,
+    frontStaticTuckM: 0.018,
+    rearStaticTuckM: 0.01,
+    frontHalfWidthM: 0.155,
+    kingpinTuckRatio: 0.8,
+    kingpinLongShiftM: 0.05,
+    steerCamberGainRad: 0.06,
+    maxBumpTravelM: 0.14,
+    bumpCamberPerM: 0.65,
+    postCrashMaxUpM: 0.055,
+  },
+  'apex-hyper-gt': {
+    maxVisualSteerDeg: 14,
+    frontStaticTuckM: 0.016,
+    rearStaticTuckM: 0.01,
+    frontHalfWidthM: 0.145,
+    kingpinTuckRatio: 0.78,
+    kingpinLongShiftM: 0.052,
+    steerCamberGainRad: 0.06,
+    maxBumpTravelM: 0.11,
+    bumpCamberPerM: 0.85,
+    postCrashMaxUpM: 0.045,
+  },
+  'apex-classic-sedan': {
+    // Classic sedan: 225/45R17 front / 245/40R17 rear (complete
+    // procedural tires around the source 17-inch rims, 2026-12-31)
+    maxVisualSteerDeg: 17,
+    frontStaticTuckM: 0.014,
+    rearStaticTuckM: 0.01,
+    frontHalfWidthM: 0.113,
+    kingpinTuckRatio: 0.9,
+    kingpinLongShiftM: 0.04,
+    steerCamberGainRad: 0.07,
+    maxBumpTravelM: 0.15,
+    bumpCamberPerM: 0.7,
+    postCrashMaxUpM: 0.05,
+  },
+  'apex-classic-hatch': {
+    // Classic Hatch: 195/50R15 on BBS mesh, generous arch gap
+    // (lip radius 0.365 vs tire 0.290 normalised), sidewall ~15 mm
+    // inside the GTI arch extension lip: minimal static tuck so the
+    // wheel stays flush, not recessed.
+    maxVisualSteerDeg: 18,
+    frontStaticTuckM: 0.004,
+    rearStaticTuckM: 0.004,
+    frontHalfWidthM: 0.098,
+    kingpinTuckRatio: 0.9,
+    kingpinLongShiftM: 0.04,
+    steerCamberGainRad: 0.07,
+    maxBumpTravelM: 0.13,
+    bumpCamberPerM: 0.7,
+    postCrashMaxUpM: 0.05,
+  },
+  'apex-offroad-pickup': {
+    // 37x12.5R17 all-terrain (radius 0.465 m normalised, half-width
+    // ~0.176 m measured): huge arch gap like the real truck, long
+    // off-road bump travel, modest visual lock so the tall tire
+    // shoulder clears the flare at full steer + compression.
+    maxVisualSteerDeg: 15,
+    frontStaticTuckM: 0.01,
+    rearStaticTuckM: 0.01,
+    frontHalfWidthM: 0.176,
+    kingpinTuckRatio: 0.85,
+    kingpinLongShiftM: 0.05,
+    steerCamberGainRad: 0.06,
+    maxBumpTravelM: 0.2,
+    bumpCamberPerM: 0.6,
+    postCrashMaxUpM: 0.06,
   },
 };
 
@@ -199,4 +291,35 @@ export function computeTireOuterProtrusionM(
   // Top-shoulder camber tuck: negative camber (-side) pulls top edge inward by radius * sin(|camber|)
   const camberInward = -pose.camberRad * side * radius * 0.45;
   return lateralOffsetSigned + halfWidth * cosS + radius * absSin - camberInward;
+}
+
+export interface VisualWheelYInput {
+  /** Hub height from physics (driving: tire radius + effective ground). */
+  hubY: number;
+  /** Highest hub height that keeps the tire inside the arch envelope. */
+  archCapY: number;
+  /** Effective ground height under the contact patch (heightfield). */
+  groundY: number;
+  radius: number;
+  /** Absolute floor for the hub (collapsed corner / inverted car). */
+  minY: number;
+  /** True while driving upright: the tire must never sink into the
+   *  ground element even when the arch cap would hold it under it. */
+  applyGroundFloor: boolean;
+}
+
+/**
+ * Visual hub height: arch-capped, but never below the contact-patch
+ * ground (minus 1 cm of tire squash). Before this floor existed, the
+ * arch cap held the wheel up to ~18 cm inside suspension-lane ribs
+ * while the body was still rising. The bump-stop projection in
+ * vehicleFundamentals lifts the body so the arch cap and the ground
+ * floor agree within a frame or two; this floor covers the transient.
+ */
+export function computeVisualWheelY(input: VisualWheelYInput): number {
+  const capped = Math.min(input.hubY, input.archCapY);
+  const groundFloorY = input.applyGroundFloor
+    ? input.groundY + input.radius - 0.01
+    : -Infinity;
+  return Math.max(input.minY, capped, groundFloorY);
 }

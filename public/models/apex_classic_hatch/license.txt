@@ -1,0 +1,11 @@
+Model Information:
+* title:	Volkswagen Golf MK2 1983-1992
+* source:	https://sketchfab.com/3d-models/volkswagen-golf-mk2-1983-1992-7d31564ca0314802961968e43cb2f42b
+* author:	Mercedesiarz_2025 (https://sketchfab.com/szymonpasterczyk)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "Volkswagen Golf MK2 1983-1992" (https://sketchfab.com/3d-models/volkswagen-golf-mk2-1983-1992-7d31564ca0314802961968e43cb2f42b) by Mercedesiarz_2025 (https://sketchfab.com/szymonpasterczyk) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

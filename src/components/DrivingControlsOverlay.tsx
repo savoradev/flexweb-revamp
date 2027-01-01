@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CircleParking, Octagon, Zap } from 'lucide-react';
 import { DrivingControls } from '../scene/softBodyPhysics';
 
 interface DrivingControlsOverlayProps {
@@ -94,6 +94,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
             type="button"
             data-testid="btn-steer-left"
             aria-label="Steer Left"
+            title="Steer Left"
             aria-pressed={steerLeftActive}
             {...bindHold(
               'left',
@@ -104,16 +105,14 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
               steerLeftActive ? steerActive : btnIdle
             }`}
           >
-            <ChevronLeft className="h-7 w-7 stroke-[2.5]" aria-hidden="true" />
-            <span className={`text-[9px] font-semibold uppercase tracking-wider leading-none ${steerLeftActive ? 'opacity-80' : mutedLabel}`}>
-              Left
-            </span>
+            <ChevronLeft className="h-9 w-9 stroke-[2.5]" aria-hidden="true" />
           </button>
 
           <button
             type="button"
             data-testid="btn-steer-right"
             aria-label="Steer Right"
+            title="Steer Right"
             aria-pressed={steerRightActive}
             {...bindHold(
               'right',
@@ -124,10 +123,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
               steerRightActive ? steerActive : btnIdle
             }`}
           >
-            <ChevronRight className="h-7 w-7 stroke-[2.5]" aria-hidden="true" />
-            <span className={`text-[9px] font-semibold uppercase tracking-wider leading-none ${steerRightActive ? 'opacity-80' : mutedLabel}`}>
-              Right
-            </span>
+            <ChevronRight className="h-9 w-9 stroke-[2.5]" aria-hidden="true" />
           </button>
         </div>
 
@@ -143,6 +139,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
             type="button"
             data-testid="btn-handbrake"
             aria-label="Handbrake"
+            title="Handbrake / Drift (Space)"
             aria-pressed={handbrakeLit}
             {...bindHold(
               'handbrake',
@@ -153,10 +150,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
               handbrakeLit ? handbrakeActive : btnIdle
             }`}
           >
-            <span className="font-mono text-sm font-bold leading-none">P</span>
-            <span className={`text-[8px] font-semibold uppercase tracking-wider leading-none ${handbrakeLit ? 'opacity-90' : mutedLabel}`}>
-              Drift
-            </span>
+            <CircleParking className="h-7 w-7" aria-hidden="true" />
           </button>
 
           {/* Brake / Reverse Pedal */}
@@ -164,6 +158,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
             type="button"
             data-testid="btn-brake"
             aria-label="Brake and Reverse Pedal"
+            title="Brake / Reverse"
             aria-pressed={brakeLit}
             {...bindHold(
               'brake',
@@ -179,9 +174,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
               <span className={`h-[3px] w-full rounded-full ${brakeLit ? 'bg-white/60' : gripLine}`} />
               <span className={`h-[3px] w-full rounded-full ${brakeLit ? 'bg-white/60' : gripLine}`} />
             </div>
-            <span className={`text-[9px] font-bold uppercase tracking-wider leading-none ${brakeLit ? 'text-white' : mutedLabel}`}>
-              Brake
-            </span>
+            <Octagon className={`h-5 w-5 ${brakeLit ? 'text-white' : mutedLabel}`} aria-hidden="true" />
           </button>
 
           {/* Gas / Accelerator Pedal */}
@@ -189,6 +182,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
             type="button"
             data-testid="btn-gas"
             aria-label="Gas Accelerator Pedal"
+            title="Gas"
             aria-pressed={gasLit}
             {...bindHold(
               'gas',
@@ -205,9 +199,7 @@ export const DrivingControlsOverlay: React.FC<DrivingControlsOverlayProps> = Rea
               <span className={`h-[3px] w-full rounded-full ${gasLit ? 'bg-white/60' : gripLine}`} />
               <span className={`h-[3px] w-full rounded-full ${gasLit ? 'bg-white/60' : gripLine}`} />
             </div>
-            <span className={`text-[9px] font-bold uppercase tracking-wider leading-none ${gasLit ? 'text-white' : mutedLabel}`}>
-              Gas
-            </span>
+            <Zap className={`h-5 w-5 ${gasLit ? 'text-white' : mutedLabel}`} aria-hidden="true" />
           </button>
         </div>
       </>

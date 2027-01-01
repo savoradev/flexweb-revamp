@@ -1,7 +1,16 @@
 import * as THREE from 'three';
-import { BMW_DIMS, GRID_MAP_SPEC } from './carConfig';
+import { BMW_DIMS, CRASH_EXTENSION_SPEC, GRID_MAP_SPEC, isCrashExtensionType } from './carConfig';
 import { JBeamGpuSkinningState } from './jbeamGpuSkinning';
-import { sampleLagoGroundHeight } from './lagoLayout';
+import { hoodOpenDisplacement, HoodPose } from './hoodPanel';
+import { forestGroundHeightAt } from './forestLayout';
+import {
+  driftSmokeIntensity,
+  frontSmokeIntensity,
+  skidAgeFade,
+  skidMarkAlpha,
+  tireSmokeProfile,
+  visualRollPitch,
+} from './driftRealism';
 import { PanelKind, RigidAnchorRecord } from './loadGltfCar';
 import {
   BreakGroupEvent,
@@ -13,6 +22,7 @@ import {
   RigidPose,
   ScrapeSparkEvent,
   SoftBodyCarPhysics,
+  sampleWorldGroundHeight,
 } from './softBodyPhysics';
 
 import {
@@ -25,6 +35,25 @@ import {
   sampleBoxHullPoints,
   sampleLocalHullPoints,
 } from './debrisGrounding';
+import {
+  REPLAY_ANCHOR_OFFSET,
+  REPLAY_ANCHOR_STRIDE,
+  REPLAY_DAMAGE_OFFSET,
+  REPLAY_DEBRIS_OFFSET,
+  REPLAY_DEBRIS_STRIDE,
+  REPLAY_DETACHED_OFFSET,
+  REPLAY_DETACHED_STRIDE,
+  REPLAY_MAX_ANCHORS,
+  REPLAY_MAX_DEBRIS,
+  REPLAY_MAX_DETACHED,
+} from './replayBuffer';
+
+/** Detached panel groups in replay visual-channel code order. */
+export const REPLAY_DETACHED_GROUPS: BreakGroupId[] = [
+  'bumper_F', 'bumper_R', 'grille_F', 'hood_hinge', 'fender_L', 'fender_R',
+  'door_L_hinge', 'door_R_hinge', 'door_RL_hinge', 'door_RR_hinge',
+  'trunk_hinge', 'headlight_L', 'headlight_R', 'mirror_L', 'mirror_R',
+];
 
 function fillCarHullObb(physics: SoftBodyCarPhysics, out: CarHullObb): void {
   const p = physics.livePose;
@@ -64,6 +93,7 @@ interface DetachedPartState {
   extY: number;
   extZ: number;
   hullPts: Float32Array;
+  ageSec: number;
 }
 
 const PANEL_BODY = 0;
@@ -138,6 +168,7 @@ interface DeformableMeshRecord {
   detachedLocalCarPos: Float32Array | null; // Crumpled vertices centered at detached centroid!
   detachedVersion: number;
   wasDetached: boolean;
+  replayAttached: boolean;
   parentOffsetX: number;
   parentOffsetY: number;
   parentOffsetZ: number;
@@ -219,6 +250,14 @@ function applyRigidPoseToGroup(group: THREE.Group, pose: RigidPose): void {
 export class CarMeshDeformer {
   private readonly records: DeformableMeshRecord[] = [];
   private readonly bodyAssembly: THREE.Group | null;
+  // drft_realism display-pose scratch (visual roll/pitch gain, no alloc).
+  private readonly displayPose: RigidPose = {
+    x: 0, y: 0, z: 0,
+    rx: 1, ry: 0, rz: 0,
+    ux: 0, uy: 1, uz: 0,
+    fx: 0, fy: 0, fz: 1,
+    yawRad: 0, damage: 0,
+  };
   private readonly gpuSkin: JBeamGpuSkinningState | null;
   private readonly nodeDisp: Float32Array;
   private readonly nodeDmg: Float32Array;
@@ -228,9 +267,23 @@ export class CarMeshDeformer {
   private readonly rotEuler = new THREE.Euler();
   private readonly rotMat = new THREE.Matrix4();
   private normalCursor = 0;
+  // CPU-skinning scratch, reused every frame (was allocated per update).
+  private readonly hoodPoseScratch: HoodPose = {
+    ox: 0, oy: 0, oz: 0, rx: 1, ry: 0, rz: 0,
+    ux: 0, uy: 1, uz: 0, fx: 0, fy: 0, fz: 1,
+  };
+  private readonly hoodScratch = new Float64Array(3);
   private impactFrameCounter = 0;
   private hasVertexDeformed = false;
   private settledFinalized = false;
+  // Replay visual override: recorded damage state replaces live fields
+  // (node damage/bend/abrasion, glass, hinges, chassis split, fire) and
+  // recorded detached-panel poses replace live detached states, so the
+  // approach replays intact instead of already deformed with parts on
+  // the ground. Null outside replay.
+  private replayVisual: Float32Array | null = null;
+  private replayNodeState: Float32Array | null = null;
+  private readonly replayDetachedPresent = new Set<BreakGroupId>();
   private totalSkinnedVertices = 0;
   private lastUpdateMs = 0;
   private totalUpdateMs = 0;
@@ -440,6 +493,7 @@ export class CarMeshDeformer {
         detachedLocalCarPos: null,
         detachedVersion: -1,
         wasDetached: false,
+        replayAttached: false,
         parentOffsetX,
         parentOffsetY,
         parentOffsetZ,
@@ -605,12 +659,12 @@ export class CarMeshDeformer {
       // Start detached part at its EXACT live crumpled world position & orientation (ZERO teleport pop!)
       // Keep detached front parts visibly in front of solid barrier wall face so they never vanish inside concrete
       const isOpenWorld =
-        physics.enableWorldObstacles || physics.lagoMapMode || physics.highwayMapMode;
+        physics.enableWorldObstacles || physics.forestMapMode;
       const spawnCz =
         !isOpenWorld && physics.impactType === 'full'
           ? Math.min(cz, GRID_MAP_SPEC.wallFrontZ - Math.min(0.32, maxAbsZ * 0.72))
           : cz;
-      const terrainAtSpawn = physics.lagoMapMode ? sampleLagoGroundHeight(cx, spawnCz) : 0;
+      const terrainAtSpawn = physics.forestMapMode ? forestGroundHeightAt(cx, spawnCz) : 0;
       this.rotMat.identity();
       const minSpawnCy = computeExactGroundCentroidY(terrainAtSpawn, hullPts, this.rotMat.elements, 0.008);
       const detState: DetachedPartState = {
@@ -632,6 +686,7 @@ export class CarMeshDeformer {
         extY: Math.min(0.45, maxAbsY),
         extZ: Math.min(0.45, maxAbsZ),
         hullPts,
+        ageSec: 0,
       };
       this.detachedStates.set(ev.group, detState);
 
@@ -648,10 +703,10 @@ export class CarMeshDeformer {
     const impactType = physics?.impactType ?? 'full';
     const isFreeDriveWorld =
       physics?.enableWorldObstacles === true ||
-      physics?.lagoMapMode === true ||
-      physics?.highwayMapMode === true;
-    const backstopOff =
-      impactType === 'ramp'
+      physics?.forestMapMode === true;
+    const backstopOff = isCrashExtensionType(impactType)
+      ? CRASH_EXTENSION_SPEC[impactType].backstopOffset
+      : impactType === 'ramp'
         ? OBSTACLE_SPEC.ramp.backstopOffset
         : impactType === 'pillars'
           ? OBSTACLE_SPEC.pillars.backstopOffset
@@ -663,7 +718,7 @@ export class CarMeshDeformer {
                 ? OBSTACLE_SPEC.bumps.backstopOffset
                 : impactType === 'pole' || impactType === 'side-pole'
                   ? 5.0
-                  : impactType === 'side-mdb' || impactType === 'c2c-headon' || impactType === 'c2c-tbone'
+                  : impactType === 'side-mdb' || impactType === 'side-impact-low' || impactType === 'c2c-headon' || impactType === 'c2c-tbone'
                     ? 12.0
                     : impactType === 'full'
                       ? 0
@@ -694,7 +749,23 @@ export class CarMeshDeformer {
     for (const [groupId, st] of this.detachedStates.entries()) {
       if (!st.active) continue;
 
-      st.vy -= 9.81 * clampedDt;
+      st.ageSec += clampedDt;
+      // Late settle damping: a panel still airborne seconds after the
+      // crash is usually trapped in a hull push-out / bounce loop against
+      // the wreck (seen hovering at 7 s after a 160). Extra gravity +
+      // velocity/angular damping after 2.5 s kills the loop so it lands
+      // and flattens; the first seconds of flight are untouched.
+      const lateSettle = st.ageSec > 2.5;
+      st.vy -= 9.81 * (lateSettle ? 1.6 : 1.0) * clampedDt;
+      if (lateSettle) {
+        const damp = Math.exp(-2.2 * clampedDt);
+        st.vx *= damp;
+        st.vz *= damp;
+        if (st.vy > 0) st.vy *= damp;
+        st.vrx *= damp;
+        st.vry *= damp;
+        st.vrz *= damp;
+      }
       st.vx *= airDrag;
       st.vz *= airDrag;
       st.cx += st.vx * clampedDt;
@@ -754,7 +825,7 @@ export class CarMeshDeformer {
 
       this.rotEuler.set(st.rx, st.ry, st.rz, 'YXZ');
       this.rotMat.makeRotationFromEuler(this.rotEuler);
-      const terrainY = physics?.lagoMapMode ? sampleLagoGroundHeight(st.cx, st.cz) : 0;
+      const terrainY = physics?.forestMapMode ? forestGroundHeightAt(st.cx, st.cz) : 0;
       let groundClearY = computeExactGroundCentroidY(terrainY, st.hullPts, this.rotMat.elements, 0.008);
 
       const { targetRx: targetFlatX, targetRz: targetFlatZ } = getDetachedPartRestAngles(
@@ -895,10 +966,18 @@ export class CarMeshDeformer {
     rec.posAttr.needsUpdate = true;
   }
 
-  public update(physics: SoftBodyCarPhysics, recomputeNormals = true): void {
+  /**
+   * @param force Replay playback / live-state restore: the node positions
+   * were rewritten externally (recorded frames, then the live snapshot),
+   * so neither the rigid-travel fast path nor the settled-finalized
+   * early-out may skip the upload — otherwise only the wheels (positioned
+   * separately per frame) replay while the body stays frozen as the wreck.
+   */
+  public update(physics: SoftBodyCarPhysics, recomputeNormals = true, force = false): void {
     // Fast O(1) rigid travel during idle, 100 m run-up, interactive Free-Drive, AND any pre-contact frames!
     if (
       this.bodyAssembly &&
+      !(force && physics.hasImpacted) &&
       ((physics.phase !== 'impact' && physics.phase !== 'settled') || !physics.hasImpacted)
     ) {
       if (this.hasVertexDeformed) {
@@ -908,12 +987,57 @@ export class CarMeshDeformer {
       this.gpuSkin?.setWallClampZ(1e6);
       this.gpuSkin?.setChassisSplit(false, -0.15, 0, 0, 0, 0, 0, 0);
       const pose = physics.livePose;
-      applyRigidPoseToGroup(this.bodyAssembly, pose);
+      // drft_realism: visual-only roll/pitch gain x1.3 on the sprung
+      // body while driving (wheels stay planted, VF/nodes untouched,
+      // gain fades to 1.0 at large angles so ramps/rollovers match).
+      let displayPose = pose;
+      if (physics.phase === 'driving' && !force) {
+        const yaw = Math.atan2(pose.fx, pose.fz);
+        const pitch = Math.asin(Math.max(-1, Math.min(1, -pose.fy)));
+        const roll = Math.atan2(pose.ry, pose.uy);
+        const vis = visualRollPitch(roll, pitch);
+        if (vis.gain > 1.001) {
+          const nfx = Math.sin(yaw);
+          const nfz = Math.cos(yaw);
+          const nlx = Math.cos(yaw);
+          const nlz = -Math.sin(yaw);
+          const cp = Math.cos(vis.pitch);
+          const sp = Math.sin(vis.pitch);
+          const cr = Math.cos(vis.roll);
+          const sr = Math.sin(vis.roll);
+          const bFx = nfx * cp;
+          const bFy = -sp;
+          const bFz = nfz * cp;
+          let bLx = nlx * cr;
+          let bLy = sr;
+          let bLz = nlz * cr;
+          const dotFL = bLx * bFx + bLy * bFy + bLz * bFz;
+          bLx -= dotFL * bFx;
+          bLy -= dotFL * bFy;
+          bLz -= dotFL * bFz;
+          const lLen = Math.hypot(bLx, bLy, bLz) || 1;
+          bLx /= lLen; bLy /= lLen; bLz /= lLen;
+          let bUx = bFy * bLz - bFz * bLy;
+          let bUy = bFz * bLx - bFx * bLz;
+          let bUz = bFx * bLy - bFy * bLx;
+          const uLen = Math.hypot(bUx, bUy, bUz) || 1;
+          bUx /= uLen; bUy /= uLen; bUz /= uLen;
+          const dp = this.displayPose;
+          dp.x = pose.x; dp.y = pose.y; dp.z = pose.z;
+          dp.rx = bLx; dp.ry = bLy; dp.rz = bLz;
+          dp.ux = bUx; dp.uy = bUy; dp.uz = bUz;
+          dp.fx = bFx; dp.fy = bFy; dp.fz = bFz;
+          dp.yawRad = pose.yawRad;
+          dp.damage = pose.damage;
+          displayPose = dp;
+        }
+      }
+      applyRigidPoseToGroup(this.bodyAssembly, displayPose);
       // Shift from cabin origin (0, 0.65, 0) back to car ground origin (0, 0, 0) in rotated basis
       this.bodyAssembly.position.set(
-        pose.x - 0.65 * pose.ux,
-        pose.y - 0.65 * pose.uy,
-        pose.z - 0.65 * pose.uz
+        displayPose.x - 0.65 * displayPose.ux,
+        displayPose.y - 0.65 * displayPose.uy,
+        displayPose.z - 0.65 * displayPose.uz
       );
       return;
     }
@@ -923,7 +1047,7 @@ export class CarMeshDeformer {
       this.bodyAssembly.quaternion.identity();
     }
 
-    if (physics.phase === 'settled' && this.settledFinalized) {
+    if (!force && physics.phase === 'settled' && this.settledFinalized) {
       return;
     }
 
@@ -932,18 +1056,28 @@ export class CarMeshDeformer {
     const isSettled = physics.phase === 'settled';
     const isImpactPhase = physics.phase === 'impact' || isSettled;
     this.impactFrameCounter++;
-    if (isSettled) {
-      this.settledFinalized = true;
-    } else {
-      this.settledFinalized = false;
-    }
+    // A forced upload (replay frame / restore) must not re-arm the
+    // settled early-out: the next replay frame rewrites the nodes again,
+    // and after restore one plain live update re-finalizes the wreck.
+    this.settledFinalized = isSettled && !force;
 
     physics.fillNodeStateBuffers(this.nodeDisp, this.nodeDmg, this.nodeBend, this.nodeAbrasion);
+    if (this.replayNodeState) {
+      const ns = this.replayNodeState;
+      const n = Math.min(this.nodeDmg.length, Math.floor(ns.length / 3));
+      for (let i = 0; i < n; i++) {
+        this.nodeDmg[i] = ns[i * 3];
+        this.nodeBend[i] = ns[i * 3 + 1];
+        this.nodeAbrasion[i] = ns[i * 3 + 2];
+      }
+    }
+    const rv = this.replayVisual;
+    const rd = rv ? REPLAY_DAMAGE_OFFSET : -1;
 
     // ULTRA-FAST GPU SKINNING PATH (~0.15 ms CPU/frame for 100% of car / 383k+ vertices!)
     if (this.gpuSkin) {
-      const fireIntensity = physics.engineFireIntensity;
-      const smokeIntensity = physics.engineSmokeIntensity;
+      const fireIntensity = rv ? rv[rd + 3] : physics.engineFireIntensity;
+      const smokeIntensity = rv ? rv[rd + 4] : physics.engineSmokeIntensity;
       const globalSootActive = fireIntensity > 0.05 || smokeIntensity > 0.45;
       const sootBase = globalSootActive
         ? fireIntensity * 0.95 + Math.max(0, smokeIntensity - 0.45) * 0.35
@@ -951,8 +1085,7 @@ export class CarMeshDeformer {
 
       // NEVER clamp body vertices to the Grid Map's concrete wallZ (102.397 m) on Highway, Lago di Sera, or open-world traffic impacts!
       const clampToFrontWall =
-        !physics.lagoMapMode &&
-        !physics.highwayMapMode &&
+        !physics.forestMapMode &&
         physics.impactType === 'full' &&
         (!physics.isFreeDriveActive ||
           (Math.abs(physics.cabinCenterX - physics.laneOffsetX) <= GRID_MAP_SPEC.wallWidth * 0.5 + 1.2 &&
@@ -961,46 +1094,63 @@ export class CarMeshDeformer {
         clampToFrontWall ? GRID_MAP_SPEC.wallFrontZ + 0.012 : 1e6
       );
       const cs = physics.chassisSplit;
-      this.gpuSkin.setChassisSplit(
-        cs.active,
-        cs.splitZRest,
-        cs.rearOffsetX,
-        cs.rearOffsetY,
-        cs.rearOffsetZ,
-        cs.rearPitch,
-        cs.rearYaw,
-        cs.rearRoll
-      );
+      if (rv) {
+        this.gpuSkin.setChassisSplit(
+          rv[rd + 15] > 0.5, rv[rd + 16], rv[rd + 17], rv[rd + 18], rv[rd + 19],
+          rv[rd + 20], rv[rd + 21], rv[rd + 22]
+        );
+      } else {
+        this.gpuSkin.setChassisSplit(
+          cs.active, cs.splitZRest, cs.rearOffsetX, cs.rearOffsetY, cs.rearOffsetZ,
+          cs.rearPitch, cs.rearYaw, cs.rearRoll
+        );
+      }
       this.gpuSkin.uploadNodeState(
         this.nodeDisp,
         this.nodeDmg,
         this.nodeBend,
         this.nodeAbrasion,
         physics.livePose,
-        physics.getHingedPanelAngle('hood'),
-        physics.getHingedPanelAngle('doorL'),
-        physics.getHingedPanelAngle('doorR'),
-        physics.getHingedPanelAngle('trunk'),
+        rv ? rv[rd + 11] : physics.getHingedPanelAngle('hood'),
+        rv ? rv[rd + 12] : physics.getHingedPanelAngle('doorL'),
+        rv ? rv[rd + 13] : physics.getHingedPanelAngle('doorR'),
+        rv ? rv[rd + 14] : physics.getHingedPanelAngle('trunk'),
         fireIntensity,
         sootBase
       );
       this.gpuSkin.setActive(true);
 
       // Update shattered glass visibility flags in O(meshes)
-      const hideWindshield =
-        physics.glassBroken.windshield &&
-        (physics.maxRollDeg > 95 || physics.targetSpeedKmh >= 125);
+      const glassMask = rv ? rv[rd + 10] : -1;
+      const glassDoorL = rv ? (glassMask & 2) !== 0 : physics.glassBroken.doorGlassL;
+      const glassDoorR = rv ? (glassMask & 4) !== 0 : physics.glassBroken.doorGlassR;
+      const glassRear = rv ? (glassMask & 8) !== 0 : physics.glassBroken.rearGlass;
+      const hideWindshield = rv
+        ? (glassMask & 1) !== 0 && (physics.maxRollDeg > 95 || physics.targetSpeedKmh >= 125)
+        : physics.glassBroken.windshield &&
+          (physics.maxRollDeg > 95 || physics.targetSpeedKmh >= 125);
+      const doorDetachedL = rv
+        ? this.replayDetachedPresent.has('door_L_hinge')
+        : this.detachedStates.has('door_L_hinge');
+      const doorDetachedR = rv
+        ? this.replayDetachedPresent.has('door_R_hinge')
+        : this.detachedStates.has('door_R_hinge');
       for (let r = 0; r < this.records.length; r++) {
         const rec = this.records[r];
         const pCode = rec.panelCode;
-        if (pCode === PANEL_DOOR_GLASS_L && (physics.glassBroken.doorGlassL || this.detachedStates.has('door_L_hinge'))) {
+        if (pCode === PANEL_DOOR_GLASS_L && (glassDoorL || doorDetachedL)) {
           rec.mesh.visible = false;
-        } else if (pCode === PANEL_DOOR_GLASS_R && (physics.glassBroken.doorGlassR || this.detachedStates.has('door_R_hinge'))) {
+        } else if (pCode === PANEL_DOOR_GLASS_R && (glassDoorR || doorDetachedR)) {
           rec.mesh.visible = false;
-        } else if (pCode === PANEL_REAR_GLASS && physics.glassBroken.rearGlass) {
+        } else if (pCode === PANEL_REAR_GLASS && glassRear) {
           rec.mesh.visible = false;
         } else if (pCode === PANEL_WINDSHIELD && hideWindshield) {
           rec.mesh.visible = false;
+        } else if (
+          pCode === PANEL_DOOR_GLASS_L || pCode === PANEL_DOOR_GLASS_R ||
+          pCode === PANEL_REAR_GLASS || pCode === PANEL_WINDSHIELD
+        ) {
+          rec.mesh.visible = true;
         }
       }
 
@@ -1021,23 +1171,32 @@ export class CarMeshDeformer {
     const pux = pose.ux, puy = pose.uy, puz = pose.uz;
     const pfx = pose.fx, pfy = pose.fy, pfz = pose.fz;
 
-    const hoodAngle = physics.getHingedPanelAngle('hood');
+    const hoodAngle = rv ? rv[rd + 11] : physics.getHingedPanelAngle('hood');
     const sinHood = Math.sin(hoodAngle);
-    const oneMinusCosHood = 1 - Math.cos(hoodAngle);
+    const cosHood = Math.cos(hoodAngle);
+    // Raised-hood rigid blend (CPU mirror of the GPU shader, hoodPanel.ts):
+    // the panel rotates about its rear hinges keeping length + crown,
+    // instead of the old additive lever that flattened it into a sheet.
+    const hoodPose = this.hoodPoseScratch;
+    hoodPose.ox = pose.x; hoodPose.oy = pose.y; hoodPose.oz = pose.z;
+    hoodPose.rx = prx; hoodPose.ry = pry; hoodPose.rz = prz;
+    hoodPose.ux = pux; hoodPose.uy = puy; hoodPose.uz = puz;
+    hoodPose.fx = pfx; hoodPose.fy = pfy; hoodPose.fz = pfz;
+    const hoodScratch = this.hoodScratch;
 
-    const doorPopL = physics.getHingedPanelAngle('doorL');
-    const doorPopR = physics.getHingedPanelAngle('doorR');
+    const doorPopL = rv ? rv[rd + 12] : physics.getHingedPanelAngle('doorL');
+    const doorPopR = rv ? rv[rd + 13] : physics.getHingedPanelAngle('doorR');
     const sinDoorL = Math.sin(doorPopL);
     const oneMinusCosDoorL = 1 - Math.cos(doorPopL);
     const sinDoorR = Math.sin(doorPopR);
     const oneMinusCosDoorR = 1 - Math.cos(doorPopR);
 
-    const trunkAngle = physics.getHingedPanelAngle('trunk');
+    const trunkAngle = rv ? rv[rd + 14] : physics.getHingedPanelAngle('trunk');
     const sinTrunk = Math.sin(trunkAngle);
     const oneMinusCosTrunk = 1 - Math.cos(trunkAngle);
 
-    const fireIntensity = physics.engineFireIntensity;
-    const smokeIntensity = physics.engineSmokeIntensity;
+    const fireIntensity = rv ? rv[rd + 3] : physics.engineFireIntensity;
+    const smokeIntensity = rv ? rv[rd + 4] : physics.engineSmokeIntensity;
     const globalSootActive = fireIntensity > 0.05 || smokeIntensity > 0.45;
     const sootBase = globalSootActive
       ? fireIntensity * 0.95 + Math.max(0, smokeIntensity - 0.45) * 0.35
@@ -1070,29 +1229,47 @@ export class CarMeshDeformer {
       const pCode = rec.panelCode;
 
       // Hide shattered glass panes immediately once their shard explosion fires!
-      if (pCode === PANEL_DOOR_GLASS_L && (physics.glassBroken.doorGlassL || this.detachedStates.has('door_L_hinge'))) {
+      const glassMaskCpu = rv ? rv[rd + 10] : -1;
+      const gDoorL = rv ? (glassMaskCpu & 2) !== 0 : physics.glassBroken.doorGlassL;
+      const gDoorR = rv ? (glassMaskCpu & 4) !== 0 : physics.glassBroken.doorGlassR;
+      const gRear = rv ? (glassMaskCpu & 8) !== 0 : physics.glassBroken.rearGlass;
+      const gShield = rv ? (glassMaskCpu & 1) !== 0 : physics.glassBroken.windshield;
+      const dDoorL = rv ? this.replayDetachedPresent.has('door_L_hinge') : this.detachedStates.has('door_L_hinge');
+      const dDoorR = rv ? this.replayDetachedPresent.has('door_R_hinge') : this.detachedStates.has('door_R_hinge');
+      if (pCode === PANEL_DOOR_GLASS_L && (gDoorL || dDoorL)) {
         rec.mesh.visible = false;
         continue;
       }
-      if (pCode === PANEL_DOOR_GLASS_R && (physics.glassBroken.doorGlassR || this.detachedStates.has('door_R_hinge'))) {
+      if (pCode === PANEL_DOOR_GLASS_R && (gDoorR || dDoorR)) {
         rec.mesh.visible = false;
         continue;
       }
-      if (panel === 'rearGlass' && physics.glassBroken.rearGlass) {
+      if (panel === 'rearGlass' && gRear) {
         rec.mesh.visible = false;
         continue;
       }
       if (
         panel === 'windshield' &&
-        physics.glassBroken.windshield &&
+        gShield &&
         (physics.maxRollDeg > 95 || physics.targetSpeedKmh >= 125)
       ) {
         rec.mesh.visible = false;
         continue;
       }
+      if (
+        pCode === PANEL_DOOR_GLASS_L || pCode === PANEL_DOOR_GLASS_R ||
+        pCode === PANEL_REAR_GLASS || pCode === PANEL_WINDSHIELD
+      ) {
+        rec.mesh.visible = true;
+      }
 
       // If this part snapped off via a BeamNG breakGroup, render its live detached 3D rigid body (version-cached!)
-      if (rec.breakGroup && rec.detachedLocalCarPos) {
+      // During replay, a part not yet detached at the recorded time skins
+      // normally on the body (approach stays complete); a detached one was
+      // already posed by applyReplayVisual.
+      if (rv && rec.breakGroup) {
+        if (this.replayDetachedPresent.has(rec.breakGroup)) continue;
+      } else if (rec.breakGroup && rec.detachedLocalCarPos) {
         const st = this.detachedStates.get(rec.breakGroup);
         if (st) {
           if (rec.detachedVersion !== st.version) {
@@ -1217,14 +1394,14 @@ export class CarMeshDeformer {
           // Full 3D hinged panel rotations in car-local livePose basis (works upright, yawed, and upside down!)
           if (hingeKind !== 0) {
             if (hingeKind === 1) {
-              const lever = rz > 0.72 ? rz - 0.72 : 0;
-              if (lever > 0) {
-                const lift = sinHood * lever;
-                const pullBack = oneMinusCosHood * lever;
-                dx += pux * lift - pfx * pullBack;
-                dy += puy * lift - pfy * pullBack;
-                dz += puz * lift - pfz * pullBack;
-              }
+              hoodOpenDisplacement(
+                rx, ry, rz,
+                dx - rx, dy - ry, dz - rz,
+                hoodPose, hoodAngle, hoodScratch
+              );
+              dx = rx + hoodScratch[0];
+              dy = ry + hoodScratch[1];
+              dz = rz + hoodScratch[2];
             } else if (hingeKind === 2) {
               const lever = rz < 0.74 ? 0.74 - rz : 0;
               if (lever > 0) {
@@ -1255,7 +1432,7 @@ export class CarMeshDeformer {
             }
           }
 
-          if (combined > 0.035 && (rz > 0.25 || combined > 0.14)) {
+          if (combined > 0.035 && (rz > 0.25 || combined > 0.14 || pCode === PANEL_ROOF)) {
             const d2 = combined * Math.min(1.05, combined * 1.35);
             const i4 = i * 4;
             const broadWave = cData[i4 + 1] * d2;
@@ -1272,14 +1449,27 @@ export class CarMeshDeformer {
               const frontCurl = uFront * uFront * (3 - 2 * uFront);
               const uRidge = Math.max(0, 1 - Math.abs(rz - 1.54) * 2.63157895);
               const midCrease = uRidge * uRidge * (3 - 2 * uRidge);
+              // Mirror of the GPU hood creases (Hugo 2026-12-26): deeper
+              // front curl + mid crest + lateral edge curl.
+              const edgeCurlCpu =
+                Math.min(1, Math.max(0, (Math.abs(rx) - 0.42) / 0.3)) *
+                (1 - Math.min(1, Math.max(0, (Math.abs(rx) - 0.8) / 0.18))) *
+                (d2 * 0.04 + bend * 0.04) *
+                midCrease;
               const hoodLocalUp =
-                -frontCurl * d2 * 0.042 +
-                midCrease * (d2 * 0.034 + bend * 0.022) +
+                -frontCurl * d2 * 0.085 +
+                midCrease * (d2 * 0.09 + bend * 0.05) +
+                edgeCurlCpu +
                 broadWave * 0.008 +
-                asymWave * 0.009 * d2;
-              dx += pux * hoodLocalUp;
-              dy += puy * hoodLocalUp;
-              dz += puz * hoodLocalUp;
+                asymWave * 0.014 * d2;
+              // Along the raised hood normal (up*cos - fwd*sin), matching
+              // the GPU path; closed hood reduces to pose up.
+              const hnx = hingeKind === 1 ? pux * cosHood - pfx * sinHood : pux;
+              const hny = hingeKind === 1 ? puy * cosHood - pfy * sinHood : puy;
+              const hnz = hingeKind === 1 ? puz * cosHood - pfz * sinHood : puz;
+              dx += hnx * hoodLocalUp;
+              dy += hny * hoodLocalUp;
+              dz += hnz * hoodLocalUp;
             } else if (pCode === PANEL_FENDER_L || pCode === PANEL_FENDER_R) {
               const uArch = Math.max(0, 1 - Math.abs(rz - 1.44) * 1.78571429);
               const archFlare = uArch * uArch * (3 - 2 * uArch) * (d2 * 0.024 + bend * 0.028);
@@ -1322,7 +1512,7 @@ export class CarMeshDeformer {
             } else if (pCode === PANEL_ROOF) {
               const uRoof = Math.max(0, 1 - Math.abs(rz - 0.08) * 1.92307692);
               const headerKink = uRoof * uRoof * (3 - 2 * uRoof);
-              const roofDelta = headerKink * (bend * 0.042 + d2 * 0.024);
+              const roofDelta = -headerKink * (bend * 0.055 + d2 * 0.038); // cave in, matching GPU path
               dx += pux * roofDelta;
               dy += puy * roofDelta;
               dz += puz * roofDelta;
@@ -1509,6 +1699,111 @@ export class CarMeshDeformer {
     };
   }
 
+
+  /** Record live detached-panel poses into the replay visual channel. */
+  public captureReplayDetached(out: Float32Array): void {
+    for (let d = 0; d < REPLAY_MAX_DETACHED; d++) {
+      const o = REPLAY_DETACHED_OFFSET + d * REPLAY_DETACHED_STRIDE;
+      out[o + 7] = 0;
+    }
+    let slot = 0;
+    for (const [group, st] of this.detachedStates.entries()) {
+      if (slot >= REPLAY_MAX_DETACHED) break;
+      const code = REPLAY_DETACHED_GROUPS.indexOf(group);
+      if (code < 0) continue;
+      const o = REPLAY_DETACHED_OFFSET + slot++ * REPLAY_DETACHED_STRIDE;
+      out[o] = code;
+      out[o + 1] = st.cx; out[o + 2] = st.cy; out[o + 3] = st.cz;
+      out[o + 4] = st.rx; out[o + 5] = st.ry; out[o + 6] = st.rz;
+      out[o + 7] = 1;
+    }
+  }
+
+  /**
+   * Apply one recorded visual frame: damage override for update(), plus
+   * detached panels re-attached (before their recorded detachment) or
+   * posed at their recorded rigid-body transform (after it).
+   */
+  public applyReplayVisual(visual: Float32Array, nodeState: Float32Array): void {
+    this.replayVisual = visual;
+    this.replayNodeState = nodeState;
+    this.replayDetachedPresent.clear();
+    const poses = new Map<BreakGroupId, number>();
+    for (let d = 0; d < REPLAY_MAX_DETACHED; d++) {
+      const o = REPLAY_DETACHED_OFFSET + d * REPLAY_DETACHED_STRIDE;
+      if (visual[o + 7] < 0.5) continue;
+      const group = REPLAY_DETACHED_GROUPS[Math.round(visual[o])];
+      if (!group) continue;
+      this.replayDetachedPresent.add(group);
+      poses.set(group, o);
+    }
+    for (const rec of this.records) {
+      if (!rec.breakGroup || !this.detachedStates.has(rec.breakGroup)) continue;
+      const o = poses.get(rec.breakGroup);
+      if (o === undefined) {
+        // Not yet detached at this recorded time: back on the body.
+        if (!rec.replayAttached) {
+          rec.replayAttached = true;
+          rec.mesh.visible = true;
+          rec.mesh.position.copy(rec.restMeshPos);
+          rec.mesh.quaternion.copy(rec.restMeshQuat);
+          rec.mesh.scale.copy(rec.restMeshScale);
+          if (this.gpuSkin) {
+            this.gpuSkin.setPanelDetached(rec.panelCode, false);
+            (rec.posAttr.array as Float32Array).set(rec.restLocalPos);
+            rec.posAttr.needsUpdate = true;
+          }
+          rec.detachedVersion = -1;
+        }
+      } else {
+        if (rec.replayAttached) {
+          rec.replayAttached = false;
+          if (this.gpuSkin && rec.detachedLocalCarPos) {
+            this.gpuSkin.setPanelDetached(rec.panelCode, true);
+            (rec.posAttr.array as Float32Array).set(rec.detachedLocalCarPos);
+            rec.posAttr.needsUpdate = true;
+          }
+          rec.detachedVersion = -1;
+        }
+        rec.mesh.visible = true;
+        const st = this.detachedStates.get(rec.breakGroup)!;
+        // Pose via a scratch state copy so live detached physics is untouched.
+        const scratch: DetachedPartState = {
+          ...st,
+          version: st.version + 1000000 + Math.round(visual[o + 1] * 1000) + Math.round(visual[o + 3] * 1000),
+          cx: visual[o + 1], cy: visual[o + 2], cz: visual[o + 3],
+          rx: visual[o + 4], ry: visual[o + 5], rz: visual[o + 6],
+        };
+        rec.detachedVersion = -1;
+        this.applyDetachedRecordTransform(rec, scratch);
+      }
+    }
+  }
+
+  /** Exit replay: drop the override and restore live detached panels. */
+  public clearReplayVisual(): void {
+    this.replayVisual = null;
+    this.replayNodeState = null;
+    this.replayDetachedPresent.clear();
+    for (const rec of this.records) {
+      if (!rec.breakGroup) continue;
+      const st = this.detachedStates.get(rec.breakGroup);
+      if (rec.replayAttached) {
+        rec.replayAttached = false;
+        if (this.gpuSkin && rec.detachedLocalCarPos) {
+          this.gpuSkin.setPanelDetached(rec.panelCode, true);
+          (rec.posAttr.array as Float32Array).set(rec.detachedLocalCarPos);
+          rec.posAttr.needsUpdate = true;
+        }
+      }
+      if (st) {
+        rec.mesh.visible = true;
+        rec.detachedVersion = -1;
+        this.applyDetachedRecordTransform(rec, st);
+      }
+    }
+  }
+
   public getDetachedCount(): number {
     return this.detachedStates.size;
   }
@@ -1669,8 +1964,9 @@ export class RigidAnchorSystem {
   public update(physics: SoftBodyCarPhysics, dt: number): boolean {
     const cabinPose = physics.livePose;
     const clampedDt = Math.min(0.04, Math.max(0.0005, dt));
-    const backstopOff =
-      physics.impactType === 'ramp'
+    const backstopOff = isCrashExtensionType(physics.impactType)
+      ? CRASH_EXTENSION_SPEC[physics.impactType].backstopOffset
+      : physics.impactType === 'ramp'
         ? OBSTACLE_SPEC.ramp.backstopOffset
         : physics.impactType === 'pillars'
           ? OBSTACLE_SPEC.pillars.backstopOffset
@@ -1683,12 +1979,13 @@ export class RigidAnchorSystem {
                 : physics.impactType === 'pole' || physics.impactType === 'side-pole'
                   ? 5.0
                   : physics.impactType === 'side-mdb' ||
+                      physics.impactType === 'side-impact-low' ||
                       physics.impactType === 'c2c-headon' ||
                       physics.impactType === 'c2c-tbone'
                     ? 12.0
                     : 0;
     const isFreeDriveWorld =
-      physics.enableWorldObstacles || physics.lagoMapMode || physics.highwayMapMode;
+      physics.enableWorldObstacles || physics.forestMapMode;
     const wallLimitZ = isFreeDriveWorld
       ? 1e6
       : GRID_MAP_SPEC.wallFrontZ + backstopOff - 0.14;
@@ -1726,7 +2023,7 @@ export class RigidAnchorSystem {
 
       // Detached headlight / wing mirror 3D rigid-body tumble + car-hull/pole/wall bounce + EXACT hull ground contact!
       const hull = this.getAnchorHull(a);
-      const terrainY = physics.lagoMapMode ? sampleLagoGroundHeight(a.group.position.x, a.group.position.z) : 0;
+      const terrainY = physics.forestMapMode ? forestGroundHeightAt(a.group.position.x, a.group.position.z) : 0;
       this.tmpEuler.set(a.group.rotation.x, a.group.rotation.y, a.group.rotation.z, 'YXZ');
       this.tmpMat.makeRotationFromEuler(this.tmpEuler);
       let groundY = computeExactGroundCentroidY(terrainY, hull, this.tmpMat.elements, 0.006);
@@ -1849,6 +2146,37 @@ export class RigidAnchorSystem {
       out.push(a.group.position.y + minLocalY);
     }
     return out;
+  }
+
+
+  /** Record anchor group transforms (attached pose or detached tumble). */
+  public captureReplayAnchors(out: Float32Array): void {
+    for (let a = 0; a < REPLAY_MAX_ANCHORS; a++) {
+      const o = REPLAY_ANCHOR_OFFSET + a * REPLAY_ANCHOR_STRIDE;
+      const rec = this.anchors[a];
+      if (!rec) { out[o + 7] = 0; continue; }
+      out[o] = rec.group.position.x;
+      out[o + 1] = rec.group.position.y;
+      out[o + 2] = rec.group.position.z;
+      out[o + 3] = rec.group.rotation.x;
+      out[o + 4] = rec.group.rotation.y;
+      out[o + 5] = rec.group.rotation.z;
+      out[o + 6] = rec.detached ? 1 : 0;
+      out[o + 7] = 1;
+    }
+  }
+
+  /** Pose anchors from a recorded frame (no live integration). */
+  public applyReplayAnchors(visual: Float32Array): void {
+    for (let a = 0; a < Math.min(REPLAY_MAX_ANCHORS, this.anchors.length); a++) {
+      const o = REPLAY_ANCHOR_OFFSET + a * REPLAY_ANCHOR_STRIDE;
+      if (visual[o + 7] < 0.5) continue;
+      const rec = this.anchors[a];
+      rec.group.visible = true;
+      rec.group.position.set(visual[o], visual[o + 1], visual[o + 2]);
+      rec.group.rotation.order = 'YXZ';
+      rec.group.rotation.set(visual[o + 3], visual[o + 4], visual[o + 5]);
+    }
   }
 
   public reset(): void {
@@ -2021,6 +2349,33 @@ const _HIDDEN_MATRIX = new THREE.Matrix4()
   .makeScale(0.0001, 0.0001, 0.0001)
   .setPosition(0, -100, 0);
 
+/**
+ * Partial GPU uploads (2026-12-28, invisible optimisation): instead of
+ * re-uploading a whole instanced/vertex buffer every frame (skid
+ * ribbons alone are ~230 KB), record the written span as an update
+ * range. Three merges ranges and clears them after upload; ranges
+ * recorded across several steps before one render stay correct
+ * because they index into the same CPU array. Any FULL rewrite must
+ * go through markAttributeFull, which drops stale ranges first —
+ * otherwise only the stale span would upload and ghosts would remain.
+ */
+function markInstanceSpan(
+  mesh: THREE.InstancedMesh,
+  minIndex: number,
+  maxIndex: number
+): void {
+  mesh.instanceMatrix.addUpdateRange(minIndex * 16, (maxIndex - minIndex + 1) * 16);
+  mesh.instanceMatrix.needsUpdate = true;
+}
+
+function markAttributeFull(attr: THREE.BufferAttribute): void {
+  // Drop any queued partial ranges first: three uploads ONLY the
+  // recorded spans when ranges exist, so a full rewrite queued after
+  // a partial span in the same frame would leave ghosts outside it.
+  attr.clearUpdateRanges();
+  attr.needsUpdate = true;
+}
+
 interface DebrisPiece {
   active: boolean;
   settled: boolean;
@@ -2061,13 +2416,15 @@ interface SteamParticle {
 function createVolumetricCloudMaterial(
   tex: THREE.CanvasTexture,
   colorHex: string,
-  additive = false
+  additive = false,
+  maxPointPx = 190.0
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uMap: { value: tex },
       uColor: { value: new THREE.Color(colorHex) },
       uScale: { value: 420.0 },
+      uMaxPx: { value: maxPointPx },
     },
     vertexShader: /* glsl */ `
       attribute float aSize;
@@ -2076,13 +2433,14 @@ function createVolumetricCloudMaterial(
       varying float vAlpha;
       varying float vRot;
       uniform float uScale;
+      uniform float uMaxPx;
       void main() {
         vAlpha = aAlpha;
         vRot = aRot;
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mvPosition;
         float dist = max(0.5, -mvPosition.z);
-        gl_PointSize = aAlpha > 0.002 ? clamp(aSize * (uScale / dist), 2.0, 190.0) : 0.0;
+        gl_PointSize = aAlpha > 0.002 ? clamp(aSize * (uScale / dist), 2.0, uMaxPx) : 0.0;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -2271,6 +2629,15 @@ function buildLensShardGeometry(): THREE.BufferGeometry {
 export class CrashEffectsSystem {
   public readonly group: THREE.Group;
 
+  /** drft_realism gating, written by the controller: snow cover 0..1
+   *  (tire smoke fades toward pale snow spray, skidmarks suppressed)
+   *  and quality scale (0 = low/software GL: no tire-smoke emission,
+   *  0.55 medium, 1 high/ultra/auto). */
+  public driftFxSnowAmount = 0;
+  /** Wet road 0..1 (rain): DRFT smoke nearly cut to fine spray. */
+  public driftFxWetAmount = 0;
+  public driftFxQualityScale = 1;
+
   private readonly debrisCount = 170;
   private readonly debrisPieces: DebrisPiece[] = [];
   private readonly debrisMesh: THREE.InstancedMesh;
@@ -2342,7 +2709,7 @@ export class CrashEffectsSystem {
   private fireSpawnAccum = 0;
   private fireFlickerPhase = 0;
 
-  private readonly dustCount = 28;
+  private readonly dustCount = 46;
   private readonly dustParticles: SteamParticle[] = [];
   private readonly dustPositions: Float32Array;
   private readonly dustSizes: Float32Array;
@@ -2352,10 +2719,33 @@ export class CrashEffectsSystem {
   private readonly dustMat: THREE.ShaderMaterial;
   private readonly dustPoints: THREE.Points;
 
-  private readonly maxSkidSegsPerWheel = 220;
+  // drft_realism: DEDICATED tire-smoke pool (192 particles, 1 draw call).
+  // Tire smoke used to steal the 48-particle radiator-steam pool, so a
+  // drift and a steaming wreck fought over the same particles.
+  private readonly tireSmokeCount = 192;
+  private readonly tireSmokeParticles: SteamParticle[] = [];
+  private readonly tireSmokePeak = new Float32Array(this.tireSmokeCount);
+  private readonly tireSmokeGrowth = new Float32Array(this.tireSmokeCount);
+  private readonly tireSmokePositions: Float32Array;
+  private readonly tireSmokeSizes: Float32Array;
+  private readonly tireSmokeAlphas: Float32Array;
+  private readonly tireSmokeRots: Float32Array;
+  private readonly tireSmokeGeo: THREE.BufferGeometry;
+  private readonly tireSmokeMat: THREE.ShaderMaterial;
+  private readonly tireSmokePoints: THREE.Points;
+  private readonly tireSmokeSpawnAccum = [0, 0, 0, 0];
+  private tireSmokeCursor = 0;
+
+  // drft_realism: 600 segments/wheel (was 220) so a long Assetto-style
+  // drift keeps its full ribbon; still 1 draw call, 9600 verts total.
+  private readonly maxSkidSegsPerWheel = 600;
   private readonly skidPositions: Float32Array;
   private readonly skidUvs: Float32Array;
   private readonly skidAlphas: Float32Array;
+  private readonly skidBaseAlphas = new Float32Array(4 * this.maxSkidSegsPerWheel * 4);
+  private readonly skidBirth = new Float32Array(4 * this.maxSkidSegsPerWheel).fill(-1e9);
+  private skidClock = 0;
+  private skidFadeTimer = 0;
   private readonly skidGeo: THREE.BufferGeometry;
   private readonly skidTex: THREE.CanvasTexture;
   private readonly skidMat: THREE.ShaderMaterial;
@@ -2411,13 +2801,27 @@ export class CrashEffectsSystem {
 
   private readonly puddleMesh: THREE.Mesh;
   private readonly puddleGeo: THREE.BufferGeometry;
-  private readonly puddleMat: THREE.MeshPhysicalMaterial;
+  private readonly puddleMat: THREE.MeshStandardMaterial;
   private puddleRadius = 0;
   private puddleTargetBoost = 0;
 
   private readonly dummy = new THREE.Object3D();
   private readonly tempColor = new THREE.Color();
   private rngSeed = 4817;
+  // Per-frame scratch (zero allocation in step/stepFlatShardPool).
+  private readonly poleScratch = { x: 0, z: 0, vx: 0, vz: 0 };
+  private readonly fricScratch = { vx: 0, vz: 0 };
+  private readonly slipScratch = {
+    driftAngleDeg: 0, tireSlip: 0, rearWheelSpin: 0, speedKmh: 0,
+  };
+  private replayPoolsCache: Array<{
+    pieces: DebrisPiece[];
+    mesh: THREE.InstancedMesh;
+  }> | null = null;
+  // Skid-ribbon frame state (was three closures allocated per step).
+  private skidDirtyFrame = false;
+  private skidForestMode = false;
+  private skidWorldObstacles = false;
 
   constructor(steamTexture: THREE.CanvasTexture, maxAniso = 4) {
     this.group = new THREE.Group();
@@ -2435,7 +2839,7 @@ export class CrashEffectsSystem {
     this.debrisMesh = new THREE.InstancedMesh(this.debrisGeo, this.debrisMat, this.debrisCount);
     this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.debrisMesh.frustumCulled = false;
-    this.debrisMesh.visible = false;
+    this.debrisMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.debrisMesh);
 
     const paintPalette = ['#0b5c42', '#0a523b', '#0d684b', '#141922', '#0b5c42'];
@@ -2468,7 +2872,7 @@ export class CrashEffectsSystem {
     this.trimMesh = new THREE.InstancedMesh(this.trimGeo, this.trimMat, this.trimCount);
     this.trimMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.trimMesh.frustumCulled = false;
-    this.trimMesh.visible = false;
+    this.trimMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.trimMesh);
 
     const trimPalette = ['#0d1016', '#161b24', '#1f2632', '#0a0d12', '#262d38'];
@@ -2502,7 +2906,7 @@ export class CrashEffectsSystem {
     this.metalChunkMesh = new THREE.InstancedMesh(this.metalChunkGeo, this.metalChunkMat, this.metalChunkCount);
     this.metalChunkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.metalChunkMesh.frustumCulled = false;
-    this.metalChunkMesh.visible = false;
+    this.metalChunkMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.metalChunkMesh);
 
     const metalPalette = ['#8f97a3', '#6b7280', '#a9b2be', '#525866', '#b8c0cc'];
@@ -2538,7 +2942,7 @@ export class CrashEffectsSystem {
     this.lensMesh = new THREE.InstancedMesh(this.lensGeo, this.lensMat, this.lensCount);
     this.lensMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.lensMesh.frustumCulled = false;
-    this.lensMesh.visible = false;
+    this.lensMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.lensMesh);
 
     const lensPalette = ['#f2f8ff', '#d8ecff', '#f59e0b', '#dc2626', '#eef6ff'];
@@ -2573,7 +2977,7 @@ export class CrashEffectsSystem {
     this.sparkMesh = new THREE.InstancedMesh(this.sparkGeo, this.sparkMat, this.sparkCount);
     this.sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.sparkMesh.frustumCulled = false;
-    this.sparkMesh.visible = false;
+    this.sparkMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.sparkMesh);
 
     const sparkPalette = ['#ffffff', '#fff3a8', '#ffd166', '#ffaa33', '#ff7e1a'];
@@ -2609,7 +3013,7 @@ export class CrashEffectsSystem {
     this.glassMesh = new THREE.InstancedMesh(this.glassGeo, this.glassMat, this.glassCount);
     this.glassMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.glassMesh.frustumCulled = false;
-    this.glassMesh.visible = false;
+    this.glassMesh.count = 0; // prewarm/count-gated, stays visible
     this.group.add(this.glassMesh);
 
     const glassTint = ['#e6f4ff', '#c6ddf2', '#f0f8ff', '#a8c2d8'];
@@ -2663,7 +3067,7 @@ export class CrashEffectsSystem {
     this.steamPoints = new THREE.Points(this.steamGeo, this.steamMat);
     this.steamPoints.frustumCulled = false;
     this.steamPoints.renderOrder = 12;
-    this.steamPoints.visible = false;
+    this.steamGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
     this.group.add(this.steamPoints);
 
     // 3B. Volumetric dark oil & engine-bay smoke plume
@@ -2698,7 +3102,7 @@ export class CrashEffectsSystem {
     this.smokePoints = new THREE.Points(this.smokeGeo, this.smokeMat);
     this.smokePoints.frustumCulled = false;
     this.smokePoints.renderOrder = 13;
-    this.smokePoints.visible = false;
+    this.smokeGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
     this.group.add(this.smokePoints);
 
     // 3C. Compact high-speed engine-bay fire tongues + flickering dynamic orange PointLight
@@ -2733,11 +3137,16 @@ export class CrashEffectsSystem {
     this.firePoints = new THREE.Points(this.fireGeo, this.fireMat);
     this.firePoints.frustumCulled = false;
     this.firePoints.renderOrder = 14;
-    this.firePoints.visible = false;
+    this.fireGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
     this.group.add(this.firePoints);
 
     this.fireLight = new THREE.PointLight('#ff6a18', 0, 8.5, 1.8);
-    this.fireLight.visible = false;
+    // NEVER toggle visible on this light: adding/removing a point
+    // light changes NUM_POINT_LIGHTS and recompiles every lit
+    // material in the scene in one frame — a prime suspect in the
+    // 126 ms submit spike at 160/200 km/h (fire starts at impact).
+    // Intensity 0 = identical image, compiled once at load. Cost:
+    // one extra point light in lit shaders, always.
     this.group.add(this.fireLight);
 
     // 4. Organic irregular glossy dark coolant & engine-oil puddle texture
@@ -2770,19 +3179,20 @@ export class CrashEffectsSystem {
     puddleTex.colorSpace = THREE.SRGBColorSpace;
     this.puddleGeo = new THREE.PlaneGeometry(2.1, 2.1);
     this.puddleGeo.rotateX(-Math.PI / 2);
-    this.puddleMat = new THREE.MeshPhysicalMaterial({
+    // Iter5: Standard, not Physical clearcoat — base lobe at roughness
+    // 0.04 already mirrors the sky; clearcoat added a 2nd GGX lobe
+    // evaluated for every light on a transparent ground plane.
+    this.puddleMat = new THREE.MeshStandardMaterial({
       map: puddleTex,
-      roughness: 0.06,
+      roughness: 0.04,
       metalness: 0.18,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
       transparent: true,
       opacity: 0.92,
       depthWrite: false,
     });
     this.puddleMesh = new THREE.Mesh(this.puddleGeo, this.puddleMat);
     this.puddleMesh.position.set(0, 0.015, 0);
-    this.puddleMesh.visible = false;
+    this.puddleMesh.scale.set(0, 1, 0); // prewarm: visible, zero area
     this.puddleMesh.renderOrder = 4;
     this.group.add(this.puddleMesh);
 
@@ -2818,8 +3228,45 @@ export class CrashEffectsSystem {
     this.dustPoints = new THREE.Points(this.dustGeo, this.dustMat);
     this.dustPoints.frustumCulled = false;
     this.dustPoints.renderOrder = 11;
-    this.dustPoints.visible = false;
+    this.dustGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
     this.group.add(this.dustPoints);
+
+    // 5B. Dedicated tire smoke / spray (white-grey rubber smoke,
+    // screen size clamped 150-205px by quality so close chase views
+    // never fill the frame with one giant sprite: fill bounded).
+    this.tireSmokePositions = new Float32Array(this.tireSmokeCount * 3);
+    this.tireSmokeSizes = new Float32Array(this.tireSmokeCount);
+    this.tireSmokeAlphas = new Float32Array(this.tireSmokeCount);
+    this.tireSmokeRots = new Float32Array(this.tireSmokeCount);
+    for (let i = 0; i < this.tireSmokeCount; i++) {
+      this.tireSmokeParticles.push({
+        active: false,
+        x: 0, y: -50, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        size: 0.4, rot: 0, vrot: 0,
+        age: 0, life: 1.8,
+      });
+      this.tireSmokePositions[i * 3 + 1] = -50;
+    }
+    this.tireSmokeGeo = new THREE.BufferGeometry();
+    const tsPosAttr = new THREE.BufferAttribute(this.tireSmokePositions, 3);
+    const tsSizeAttr = new THREE.BufferAttribute(this.tireSmokeSizes, 1);
+    const tsAlphaAttr = new THREE.BufferAttribute(this.tireSmokeAlphas, 1);
+    const tsRotAttr = new THREE.BufferAttribute(this.tireSmokeRots, 1);
+    tsPosAttr.setUsage(THREE.DynamicDrawUsage);
+    tsSizeAttr.setUsage(THREE.DynamicDrawUsage);
+    tsAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    tsRotAttr.setUsage(THREE.DynamicDrawUsage);
+    this.tireSmokeGeo.setAttribute('position', tsPosAttr);
+    this.tireSmokeGeo.setAttribute('aSize', tsSizeAttr);
+    this.tireSmokeGeo.setAttribute('aAlpha', tsAlphaAttr);
+    this.tireSmokeGeo.setAttribute('aRot', tsRotAttr);
+    this.tireSmokeMat = createVolumetricCloudMaterial(steamTexture, '#e9e7e2', false, 205.0);
+    this.tireSmokePoints = new THREE.Points(this.tireSmokeGeo, this.tireSmokeMat);
+    this.tireSmokePoints.frustumCulled = false;
+    this.tireSmokePoints.renderOrder = 11;
+    this.tireSmokeGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.group.add(this.tireSmokePoints);
 
     // 6. High-res anisotropic 4-wheel continuous feathered Michelin Pilot Sport 4S rubber skid ribbons (1 draw call!)
     const skidCanvas = document.createElement('canvas');
@@ -2964,7 +3411,7 @@ export class CrashEffectsSystem {
     this.skidMesh = new THREE.Mesh(this.skidGeo, this.skidMat);
     this.skidMesh.frustumCulled = false;
     this.skidMesh.renderOrder = 3;
-    this.skidMesh.visible = false;
+    this.skidGeo.setDrawRange(0, 0); // prewarm: visible, zero quads
     this.group.add(this.skidMesh);
 
     // 7. Glossy dripping coolant & motor-oil droplets falling from punctured engine bay to feed the puddle progressively
@@ -2979,7 +3426,7 @@ export class CrashEffectsSystem {
     this.fluidDropMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.fluidDropMesh.frustumCulled = false;
     this.fluidDropMesh.renderOrder = 9;
-    this.fluidDropMesh.visible = false;
+    this.fluidDropMesh.count = 0; // prewarm/count-gated, stays visible
     const oilCol = new THREE.Color('#101518');
     const coolantCol = new THREE.Color('#10b981');
     for (let i = 0; i < this.fluidDropCount; i++) {
@@ -3011,133 +3458,12 @@ export class CrashEffectsSystem {
 
   public triggerBurst(event: ImpactBurstEvent): void {
     const scale = Math.max(0.45, Math.min(1.5, event.intensity));
-    const paintCount = Math.min(44, Math.round(20 + scale * 18));
-    const trimTarget = Math.min(34, Math.round(16 + scale * 14));
-    const metalTarget = Math.min(24, Math.round(10 + scale * 10));
-    const lensTarget = Math.min(20, Math.round(8 + scale * 8));
-    this.debrisMesh.visible = true;
-    this.trimMesh.visible = true;
-    this.metalChunkMesh.visible = true;
-    this.lensMesh.visible = true;
-
-    const spreadX = event.impactType === 'pole' ? 0.65 : event.impactType === 'small25' ? 0.75 : 1.55;
-
-    // 1A. Thin curved clearcoated painted sheet-metal flakes (varied aspect ratios, natural fall arc ~0.8-1.3s!)
-    let spawned = 0;
-    for (let i = 0; i < this.debrisCount && spawned < paintCount; i++) {
-      const p = this.debrisPieces[i];
-      if (p.active) continue;
-      spawned++;
-      p.active = true;
-      p.settled = false;
-      p.x = event.x + (this.rand() - 0.5) * spreadX;
-      p.y = Math.max(0.14, event.y + (this.rand() - 0.45) * 0.48);
-      p.z = event.z - this.rand() * 0.28;
-      const sideSign = p.x >= event.x ? 1 : -1;
-      p.vx = sideSign * (1.4 + this.rand() * 5.8 * scale) + (this.rand() - 0.5) * 2.2;
-      p.vy = 0.85 + this.rand() * 2.55 * scale;
-      p.vz = -(0.9 + this.rand() * 4.4 * scale);
-      p.rx = this.rand() * Math.PI * 2;
-      p.ry = this.rand() * Math.PI * 2;
-      p.rz = this.rand() * Math.PI * 2;
-      p.vrx = (this.rand() - 0.5) * 14;
-      p.vry = (this.rand() - 0.5) * 14;
-      p.vrz = (this.rand() - 0.5) * 14;
-      const isLargePanel = spawned % 5 === 0;
-      const isStrip = spawned % 3 === 1;
-      p.sx = isLargePanel ? 1.05 + this.rand() * 0.85 : isStrip ? 0.85 + this.rand() * 0.95 : 0.34 + this.rand() * 0.68;
-      p.sy = 0.72 + this.rand() * 0.48;
-      p.sz = isLargePanel ? 0.88 + this.rand() * 0.78 : isStrip ? 0.28 + this.rand() * 0.36 : 0.36 + this.rand() * 0.72;
-      p.age = 0;
-      p.life = 6.5 + this.rand() * 3.0;
-    }
-
-    // 1B. Thin curved carbon/ABS bumper & grille trim strips
-    let tSpawned = 0;
-    for (let i = 0; i < this.trimCount && tSpawned < trimTarget; i++) {
-      const t = this.trimPieces[i];
-      if (t.active) continue;
-      tSpawned++;
-      t.active = true;
-      t.settled = false;
-      t.x = event.x + (this.rand() - 0.5) * spreadX;
-      t.y = Math.max(0.10, event.y - 0.12 + (this.rand() - 0.45) * 0.36);
-      t.z = event.z - this.rand() * 0.24;
-      const sideSign = t.x >= event.x ? 1 : -1;
-      t.vx = sideSign * (1.6 + this.rand() * 6.0 * scale) + (this.rand() - 0.5) * 2.1;
-      t.vy = 0.70 + this.rand() * 2.25 * scale;
-      t.vz = -(1.0 + this.rand() * 4.8 * scale);
-      t.rx = this.rand() * Math.PI * 2;
-      t.ry = this.rand() * Math.PI * 2;
-      t.rz = this.rand() * Math.PI * 2;
-      t.vrx = (this.rand() - 0.5) * 16;
-      t.vry = (this.rand() - 0.5) * 16;
-      t.vrz = (this.rand() - 0.5) * 16;
-      t.sx = 0.52 + this.rand() * 1.25;
-      t.sy = 0.70 + this.rand() * 0.45;
-      t.sz = 0.38 + this.rand() * 0.88;
-      t.age = 0;
-      t.life = 6.5 + this.rand() * 3.0;
-    }
-
-    // 1C. Folded bare-aluminum & primer radiator/bracket fragments
-    let mSpawned = 0;
-    for (let i = 0; i < this.metalChunkCount && mSpawned < metalTarget; i++) {
-      const m = this.metalChunks[i];
-      if (m.active) continue;
-      mSpawned++;
-      m.active = true;
-      m.settled = false;
-      m.x = event.x + (this.rand() - 0.5) * spreadX * 0.85;
-      m.y = Math.max(0.12, event.y - 0.08 + (this.rand() - 0.4) * 0.34);
-      m.z = event.z - this.rand() * 0.22;
-      const sideSign = m.x >= event.x ? 1 : -1;
-      m.vx = sideSign * (1.1 + this.rand() * 4.6 * scale) + (this.rand() - 0.5) * 1.8;
-      m.vy = 0.65 + this.rand() * 2.05 * scale;
-      m.vz = -(0.8 + this.rand() * 3.8 * scale);
-      m.rx = this.rand() * Math.PI * 2;
-      m.ry = this.rand() * Math.PI * 2;
-      m.rz = this.rand() * Math.PI * 2;
-      m.vrx = (this.rand() - 0.5) * 15;
-      m.vry = (this.rand() - 0.5) * 15;
-      m.vrz = (this.rand() - 0.5) * 15;
-      m.sx = 0.48 + this.rand() * 0.95;
-      m.sy = 0.75 + this.rand() * 0.60;
-      m.sz = 0.44 + this.rand() * 0.88;
-      m.age = 0;
-      m.life = 6.5 + this.rand() * 3.0;
-    }
-
-    // 1D. Translucent polycarbonate headlamp/turn-signal/taillight lens shards
-    let lSpawned = 0;
-    for (let i = 0; i < this.lensCount && lSpawned < lensTarget; i++) {
-      const l = this.lensShards[i];
-      if (l.active) continue;
-      lSpawned++;
-      l.active = true;
-      l.settled = false;
-      const lampSide = lSpawned % 2 === 0 ? 1 : -1;
-      l.x = event.x + lampSide * (0.48 + this.rand() * 0.28);
-      l.y = Math.max(0.18, event.y + 0.04 + (this.rand() - 0.5) * 0.24);
-      l.z = event.z - this.rand() * 0.22;
-      l.vx = lampSide * (1.4 + this.rand() * 4.8 * scale) + (this.rand() - 0.5) * 1.6;
-      l.vy = 0.75 + this.rand() * 2.20 * scale;
-      l.vz = -(0.8 + this.rand() * 4.2 * scale);
-      l.rx = this.rand() * Math.PI * 2;
-      l.ry = this.rand() * Math.PI * 2;
-      l.rz = this.rand() * Math.PI * 2;
-      l.vrx = (this.rand() - 0.5) * 18;
-      l.vry = (this.rand() - 0.5) * 18;
-      l.vrz = (this.rand() - 0.5) * 18;
-      l.sx = 0.42 + this.rand() * 0.85;
-      l.sy = 0.85 + this.rand() * 0.35;
-      l.sz = 0.38 + this.rand() * 0.78;
-      l.age = 0;
-      l.life = 6.5 + this.rand() * 3.0;
-    }
-
-    // Sparks are intentionally NOT burst on direct impacts — they are emitted strictly during high-speed scraping.
-
+    // Hugo 2026-12-28: debris must be REAL parts of the car, not a
+    // script spawning generic flakes. The painted/trim/metal/lens
+    // shard pools are no longer spawned: what flies off is the actual
+    // model panel (bumper, hood, doors, trunk, fenders, mirrors,
+    // wheels) detached by the soft-body break groups with its real
+    // deformed geometry. Dust/vapor/smoke/sparks/glass remain.
     // 3. Warm sunlit volumetric concrete impact dust & coolant vapor plume billowing low along ground
     let dSpawned = 0;
     const dTarget = Math.min(28, Math.round(10 + scale * 13));
@@ -3159,6 +3485,29 @@ export class CrashEffectsSystem {
       dp.vrot = (this.rand() - 0.5) * 1.2;
       dp.age = 0;
       dp.life = 1.25 + this.rand() * 0.95;
+    }
+
+    // 3B. Airbag talc dust cloud inside the cabin (Euro NCAP signature:
+    // pale powder burst at peak crush, drifting behind the windshield).
+    // Reuses the dust pool; slower, higher and longer-lived than ground dust.
+    let aSpawned = 0;
+    const aTarget = Math.min(14, Math.round(6 + scale * 6));
+    for (let i = 0; i < this.dustCount && aSpawned < aTarget; i++) {
+      const dp = this.dustParticles[i];
+      if (dp.active) continue;
+      aSpawned++;
+      dp.active = true;
+      dp.x = event.x + (this.rand() - 0.5) * 1.15;
+      dp.y = 0.92 + this.rand() * 0.42;
+      dp.z = event.z - 1.55 - this.rand() * 0.85;
+      dp.vx = (this.rand() - 0.5) * 0.9;
+      dp.vy = 0.10 + this.rand() * 0.35;
+      dp.vz = -(0.25 + this.rand() * 0.7);
+      dp.size = 0.46 + this.rand() * 0.42;
+      dp.rot = this.rand() * Math.PI * 2;
+      dp.vrot = (this.rand() - 0.5) * 0.7;
+      dp.age = 0;
+      dp.life = 2.1 + this.rand() * 1.1;
     }
   }
 
@@ -3344,7 +3693,9 @@ export class CrashEffectsSystem {
     const scale = Math.max(0.15, Math.min(1.5, event.intensity));
     // Smoothly proportional to scrape violence & speed: tiny 2-3 sparks at low speed, intense 12-17 streak showers at high speed!
     const count = Math.max(2, Math.round(1 + scale * 11));
-    this.sparkMesh.visible = true;
+    // Raise draw count so step() enters the pool this frame; step()
+    // then trims it to the true active span.
+    this.sparkMesh.count = this.sparkCount;
     let spawned = 0;
     for (let i = 0; i < this.sparkCount && spawned < count; i++) {
       const s = this.sparks[i];
@@ -3370,20 +3721,25 @@ export class CrashEffectsSystem {
     floorOffsetY: number,
     bounceFactor: number,
     dragRate: number,
-    useLagoTerrain: boolean,
+    useForestTerrain: boolean,
     hasPole: boolean,
     poleX: number,
     poleZ: number
   ): boolean {
-    if (!mesh.visible) return false;
+    // Count-gated, not visible-gated (prewarm above): scan the <=170
+    // slots, draw only up to the highest active (incl. settled on
+    // the ground) index.
     let anyActive = false;
-    let dirty = false;
+    let span = 0;
+    let dirtyMin = -1;
+    let dirtyMax = -1;
     const drag = Math.exp(-dragRate * dt);
     const flatLerp = 1 - Math.exp(-15 * dt);
-    const poleBuf = { x: 0, z: 0, vx: 0, vz: 0 };
+    const poleBuf = this.poleScratch;
 
     for (let i = 0; i < pool.length; i++) {
       const p = pool[i];
+      if (p.active) span = i + 1;
       if (!p.active || p.settled) continue;
 
       // CRITICAL: NEVER abandon an unsettled or airborne shard! Keep stepping until it physically hits the ground and rests!
@@ -3413,7 +3769,7 @@ export class CrashEffectsSystem {
       p.ry += p.vry * dt;
       p.rz += p.vrz * dt;
 
-      const localFloorY = (useLagoTerrain ? sampleLagoGroundHeight(p.x, p.z) : 0) + floorOffsetY;
+      const localFloorY = (useForestTerrain ? forestGroundHeightAt(p.x, p.z) : 0) + floorOffsetY;
 
       if (p.y <= localFloorY) {
         p.y = localFloorY;
@@ -3426,7 +3782,9 @@ export class CrashEffectsSystem {
           p.vrz *= 0.48;
         } else {
           p.vy = 0;
-          const fric = { vx: p.vx, vz: p.vz };
+          const fric = this.fricScratch;
+          fric.vx = p.vx;
+          fric.vz = p.vz;
           applyGroundCoulombFriction(fric, 9.2, dt);
           p.vx = fric.vx;
           p.vz = fric.vz;
@@ -3459,20 +3817,227 @@ export class CrashEffectsSystem {
       this.dummy.scale.set(p.sx, p.sy, p.sz);
       this.dummy.updateMatrix();
       mesh.setMatrixAt(i, this.dummy.matrix);
-      dirty = true;
+      if (dirtyMin < 0) dirtyMin = i;
+      dirtyMax = i;
     }
 
-    if (dirty) {
-      mesh.instanceMatrix.needsUpdate = true;
+    mesh.count = span;
+    if (dirtyMin >= 0) {
+      markInstanceSpan(mesh, dirtyMin, dirtyMax);
     }
     return anyActive;
   }
 
+
+  /** Instanced debris pools recorded by replay (sparks/steam/smoke excluded).
+   *  Built once and reused: capture runs per recorded frame. */
+  private replayDebrisPools(): Array<{ pieces: DebrisPiece[]; mesh: THREE.InstancedMesh }> {
+    if (!this.replayPoolsCache) {
+      this.replayPoolsCache = [
+        { pieces: this.debrisPieces, mesh: this.debrisMesh },
+        { pieces: this.trimPieces, mesh: this.trimMesh },
+        { pieces: this.metalChunks, mesh: this.metalChunkMesh },
+        { pieces: this.lensShards, mesh: this.lensMesh },
+        { pieces: this.glassShards, mesh: this.glassMesh },
+      ];
+    }
+    return this.replayPoolsCache;
+  }
+
+  /** Record active debris transforms (capped) into the replay visual channel. */
+  public captureReplayDebris(out: Float32Array): void {
+    for (let d = 0; d < REPLAY_MAX_DEBRIS; d++) {
+      out[REPLAY_DEBRIS_OFFSET + d * REPLAY_DEBRIS_STRIDE] = -1;
+    }
+    let slot = 0;
+    const pools = this.replayDebrisPools();
+    for (let pool = 0; pool < pools.length && slot < REPLAY_MAX_DEBRIS; pool++) {
+      const pieces = pools[pool].pieces;
+      for (let i = 0; i < pieces.length && slot < REPLAY_MAX_DEBRIS; i++) {
+        const pc = pieces[i];
+        if (!pc.active) continue;
+        const o = REPLAY_DEBRIS_OFFSET + slot++ * REPLAY_DEBRIS_STRIDE;
+        out[o] = pool; out[o + 1] = i;
+        out[o + 2] = pc.x; out[o + 3] = pc.y; out[o + 4] = pc.z;
+        out[o + 5] = pc.rx; out[o + 6] = pc.ry; out[o + 7] = pc.rz;
+        out[o + 8] = pc.sx; out[o + 9] = pc.sy; out[o + 10] = pc.sz;
+      }
+    }
+  }
+
+  /**
+   * Pose debris from a recorded frame: everything hidden first, then the
+   * recorded pieces shown — clean ground during the approach, pieces
+   * appear and fall from their detachment moment.
+   */
+  public applyReplayDebris(visual: Float32Array): void {
+    const pools = this.replayDebrisPools();
+    const spans = [0, 0, 0, 0, 0];
+    for (const { pieces, mesh } of pools) {
+      for (let i = 0; i < pieces.length; i++) mesh.setMatrixAt(i, _HIDDEN_MATRIX);
+      mesh.count = 0;
+      markAttributeFull(mesh.instanceMatrix);
+    }
+    for (let d = 0; d < REPLAY_MAX_DEBRIS; d++) {
+      const o = REPLAY_DEBRIS_OFFSET + d * REPLAY_DEBRIS_STRIDE;
+      const pool = Math.round(visual[o]);
+      if (pool < 0 || pool >= pools.length) continue;
+      const index = Math.round(visual[o + 1]);
+      const { pieces, mesh } = pools[pool];
+      if (index < 0 || index >= pieces.length) continue;
+      this.dummy.position.set(visual[o + 2], visual[o + 3], visual[o + 4]);
+      this.dummy.rotation.order = 'YXZ';
+      this.dummy.rotation.set(visual[o + 5], visual[o + 6], visual[o + 7]);
+      this.dummy.scale.set(visual[o + 8], visual[o + 9], visual[o + 10]);
+      this.dummy.updateMatrix();
+      mesh.setMatrixAt(index, this.dummy.matrix);
+      if (index + 1 > spans[pool]) spans[pool] = index + 1;
+      mesh.count = spans[pool];
+      // No update range here: the full hide above must upload whole,
+      // a range would restrict the upload to the shown span only.
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  /** Full live debris instance snapshot for exact restore after replay. */
+  public snapshotReplayDebris(): {
+    matrices: Float32Array[];
+    visible: boolean[];
+    counts: number[];
+  } {
+    const pools = this.replayDebrisPools();
+    return {
+      matrices: pools.map(({ mesh }) => new Float32Array(mesh.instanceMatrix.array as Float32Array)),
+      visible: pools.map(({ mesh }) => mesh.visible),
+      counts: pools.map(({ mesh }) => mesh.count),
+    };
+  }
+
+  public restoreReplayDebris(snap: {
+    matrices: Float32Array[];
+    visible: boolean[];
+    counts?: number[];
+  }): void {
+    const pools = this.replayDebrisPools();
+    for (let i = 0; i < pools.length; i++) {
+      (pools[i].mesh.instanceMatrix.array as Float32Array).set(snap.matrices[i]);
+      markAttributeFull(pools[i].mesh.instanceMatrix);
+      pools[i].mesh.visible = snap.visible[i];
+      pools[i].mesh.count = snap.counts?.[i] ?? pools[i].pieces.length;
+    }
+  }
+
+  /** Per-vertex skid ground height (Lago terrain + Grid suspension
+   *  lanes), ribbons hug the surface instead of floating at a fixed Y. */
+  private skidGroundYAt(x: number, z: number): number {
+    return (
+      (this.skidForestMode
+        ? forestGroundHeightAt(x, z)
+        : this.skidWorldObstacles
+          ? sampleWorldGroundHeight(x, z)
+          : 0) + 0.009
+    );
+  }
+
+  private emitSkidQuad(
+    wheelIdx: number,
+    slot: number,
+    pLX: number,
+    pLZ: number,
+    pRX: number,
+    pRZ: number,
+    cLX: number,
+    cLZ: number,
+    cRX: number,
+    cRZ: number,
+    v0: number,
+    v1: number,
+    a0: number,
+    a1: number
+  ): void {
+    const q = wheelIdx * this.maxSkidSegsPerWheel + slot;
+    const vb = q * 4;
+    const p = this.skidPositions;
+    const u = this.skidUvs;
+    const a = this.skidAlphas;
+
+    p[vb * 3] = pLX;
+    p[vb * 3 + 1] = this.skidGroundYAt(pLX, pLZ);
+    p[vb * 3 + 2] = pLZ;
+    p[(vb + 1) * 3] = pRX;
+    p[(vb + 1) * 3 + 1] = this.skidGroundYAt(pRX, pRZ);
+    p[(vb + 1) * 3 + 2] = pRZ;
+    p[(vb + 2) * 3] = cLX;
+    p[(vb + 2) * 3 + 1] = this.skidGroundYAt(cLX, cLZ);
+    p[(vb + 2) * 3 + 2] = cLZ;
+    p[(vb + 3) * 3] = cRX;
+    p[(vb + 3) * 3 + 1] = this.skidGroundYAt(cRX, cRZ);
+    p[(vb + 3) * 3 + 2] = cRZ;
+
+    u[vb * 2] = 0;
+    u[vb * 2 + 1] = v0;
+    u[(vb + 1) * 2] = 1;
+    u[(vb + 1) * 2 + 1] = v0;
+    u[(vb + 2) * 2] = 0;
+    u[(vb + 2) * 2 + 1] = v1;
+    u[(vb + 3) * 2] = 1;
+    u[(vb + 3) * 2 + 1] = v1;
+
+    a[vb] = a0;
+    a[vb + 1] = a0;
+    a[vb + 2] = a1;
+    a[vb + 3] = a1;
+    this.skidBaseAlphas[vb] = a0;
+    this.skidBaseAlphas[vb + 1] = a0;
+    this.skidBaseAlphas[vb + 2] = a1;
+    this.skidBaseAlphas[vb + 3] = a1;
+    this.skidBirth[q] = this.skidClock;
+    // Partial upload: only this quad's 4 vertices, not the whole
+    // 9600-vertex ribbon buffer (~230 KB/frame before).
+    (this.skidGeo.attributes.position as THREE.BufferAttribute).addUpdateRange(vb * 3, 12);
+    (this.skidGeo.attributes.uv as THREE.BufferAttribute).addUpdateRange(vb * 2, 8);
+    (this.skidGeo.attributes.aAlpha as THREE.BufferAttribute).addUpdateRange(vb, 4);
+    this.skidDirtyFrame = true;
+  }
+
+  private finishWheelRibbon(w: number): void {
+    const rb = this.wheelRibbons[w];
+    if (rb.hasEdges && rb.prevAlpha > 0.04) {
+      // Taper the final edge smoothly down to 0 alpha so skid marks never end in a chopped square!
+      const tailLen = 0.22;
+      const cLX = rb.prevLX + rb.prevDirX * tailLen;
+      const cLZ = rb.prevLZ + rb.prevDirZ * tailLen;
+      const cRX = rb.prevRX + rb.prevDirX * tailLen;
+      const cRZ = rb.prevRZ + rb.prevDirZ * tailLen;
+      const nextV = rb.uvV + tailLen / 0.85;
+      this.emitSkidQuad(
+        w,
+        rb.writeSlot,
+        rb.prevLX,
+        rb.prevLZ,
+        rb.prevRX,
+        rb.prevRZ,
+        cLX,
+        cLZ,
+        cRX,
+        cRZ,
+        rb.uvV,
+        nextV,
+        rb.prevAlpha,
+        0
+      );
+      rb.writeSlot = (rb.writeSlot + 1) % this.maxSkidSegsPerWheel;
+    }
+    rb.skidding = false;
+    rb.hasEdges = false;
+    rb.prevAlpha = 0;
+  }
+
   public step(dt: number, physics: SoftBodyCarPhysics, cachedTelemetry?: CrashTelemetry): boolean {
     let anyActive = false;
-    const useLago = physics.lagoMapMode;
+    const useForest = physics.forestMapMode;
     const isFreeDriveWorld =
-      physics.enableWorldObstacles || physics.lagoMapMode || physics.highwayMapMode;
+      physics.enableWorldObstacles || physics.forestMapMode;
     const hasPole =
       !isFreeDriveWorld &&
       (physics.impactType === 'pole' || physics.impactType === 'side-pole');
@@ -3488,7 +4053,7 @@ export class CrashEffectsSystem {
         0.010,
         0.24,
         9.0,
-        useLago,
+        useForest,
         hasPole,
         poleX,
         poleZ
@@ -3506,7 +4071,7 @@ export class CrashEffectsSystem {
         0.009,
         0.26,
         9.2,
-        useLago,
+        useForest,
         hasPole,
         poleX,
         poleZ
@@ -3524,7 +4089,7 @@ export class CrashEffectsSystem {
         0.012,
         0.22,
         9.8,
-        useLago,
+        useForest,
         hasPole,
         poleX,
         poleZ
@@ -3542,7 +4107,7 @@ export class CrashEffectsSystem {
         0.009,
         0.24,
         9.4,
-        useLago,
+        useForest,
         hasPole,
         poleX,
         poleZ
@@ -3553,8 +4118,10 @@ export class CrashEffectsSystem {
 
     // 2. Incandescent additive sparks
     let anySpark = false;
-    let sparkDirty = false;
-    if (this.sparkMesh.visible) {
+    let sparkDirtyMin = -1;
+    let sparkDirtyMax = -1;
+    let sparkSpan = 0;
+    if (this.sparkMesh.count > 0) {
       for (let i = 0; i < this.sparkCount; i++) {
         const s = this.sparks[i];
         if (!s.active) continue;
@@ -3562,16 +4129,19 @@ export class CrashEffectsSystem {
         if (s.age >= s.life) {
           s.active = false;
           this.sparkMesh.setMatrixAt(i, _HIDDEN_MATRIX);
-          sparkDirty = true;
+          if (sparkDirtyMin < 0) sparkDirtyMin = i;
+          sparkDirtyMax = i;
           continue;
         }
         anySpark = true;
         anyActive = true;
-        sparkDirty = true;
+        sparkSpan = i + 1;
+        if (sparkDirtyMin < 0) sparkDirtyMin = i;
+        sparkDirtyMax = i;
         s.vy -= 11.2 * dt;
         s.x += s.vx * dt;
         s.y += s.vy * dt;
-        const sparkFloorY = (useLago ? sampleLagoGroundHeight(s.x, s.z) : 0) + 0.018;
+        const sparkFloorY = (useForest ? forestGroundHeightAt(s.x, s.z) : 0) + 0.018;
         if (s.y < sparkFloorY) {
           s.y = sparkFloorY;
           if (s.vy < -0.6) {
@@ -3599,9 +4169,9 @@ export class CrashEffectsSystem {
         this.dummy.updateMatrix();
         this.sparkMesh.setMatrixAt(i, this.dummy.matrix);
       }
-      this.sparkMesh.visible = anySpark;
-      if (sparkDirty) {
-        this.sparkMesh.instanceMatrix.needsUpdate = true;
+      this.sparkMesh.count = sparkSpan;
+      if (sparkDirtyMin >= 0) {
+        markInstanceSpan(this.sparkMesh, sparkDirtyMin, sparkDirtyMax);
       }
     }
 
@@ -3614,7 +4184,7 @@ export class CrashEffectsSystem {
         0.008,
         0.30,
         9.2,
-        useLago,
+        useForest,
         hasPole,
         poleX,
         poleZ
@@ -3623,7 +4193,8 @@ export class CrashEffectsSystem {
       anyActive = true;
     }
 
-    // 3. Radiator steam (post-impact) + Michelin rear tire burnout/drift smoke (Free-Drive!)
+    // 3. Radiator steam (post-impact only; tire smoke has its own
+    // dedicated pool below and never steals these 48 particles).
     const isImpactOrSettled = physics.phase === 'impact' || physics.phase === 'settled';
     const telemetry = cachedTelemetry ?? (isImpactOrSettled ? physics.getTelemetry() : null);
     const frontalCrushCm = telemetry ? telemetry.frontalCrushCm : 0;
@@ -3631,11 +4202,6 @@ export class CrashEffectsSystem {
     const engFire = physics.engineFireIntensity;
     const shouldEmitSteam =
       isImpactOrSettled && (frontalCrushCm > 28 || engSmoke > 0.18);
-    const driveSmokeIntensity =
-      physics.phase === 'driving'
-        ? Math.max(physics.driveRearWheelSpin, Math.max(0, physics.driveTireSlip - 0.28) * 1.35)
-        : 0;
-    const shouldEmitTireSmoke = driveSmokeIntensity > 0.14;
 
     if (shouldEmitSteam) {
       this.steamSpawnAccum += dt * (physics.phase === 'impact' ? 14 : 6);
@@ -3661,40 +4227,12 @@ export class CrashEffectsSystem {
           }
         }
       }
-    } else if (shouldEmitTireSmoke) {
-      this.steamSpawnAccum += dt * (10 + driveSmokeIntensity * 28);
-      const pose = physics.livePose;
-      while (this.steamSpawnAccum >= 1) {
-        this.steamSpawnAccum -= 1;
-        for (let si = 0; si < 2; si++) {
-          const side = si === 0 ? 1 : -1;
-          const wx = pose.x + pose.rx * (side * 0.79) + pose.fx * -1.33;
-          const wz = pose.z + pose.rz * (side * 0.79) + pose.fz * -1.33;
-          for (let i = 0; i < this.steamCount; i++) {
-            const sp = this.steamParticles[i];
-            if (!sp.active) {
-              sp.active = true;
-              sp.x = wx + (this.rand() - 0.5) * 0.22;
-              sp.y = 0.14 + this.rand() * 0.08;
-              sp.z = wz + (this.rand() - 0.5) * 0.22;
-              sp.vx = physics.driveVx * 0.18 - pose.fx * (1.2 + this.rand() * 1.6) + (this.rand() - 0.5) * 0.9;
-              sp.vy = 0.42 + this.rand() * 0.58;
-              sp.vz = physics.driveVz * 0.18 - pose.fz * (1.2 + this.rand() * 1.6) + (this.rand() - 0.5) * 0.9;
-              sp.size = 0.36 + driveSmokeIntensity * 0.26 + this.rand() * 0.18;
-              sp.rot = this.rand() * Math.PI * 2;
-              sp.vrot = (this.rand() - 0.5) * 1.4;
-              sp.age = 0;
-              sp.life = 0.85 + driveSmokeIntensity * 0.75 + this.rand() * 0.45;
-              break;
-            }
-          }
-        }
-      }
     }
 
     let anySteam = false;
     let steamDirty = false;
-    if (shouldEmitSteam || shouldEmitTireSmoke || this.steamPoints.visible) {
+    let steamSpan = 0;
+    if (shouldEmitSteam || this.steamGeo.drawRange.count > 0) {
       const steamDecay = Math.exp(-0.55 * dt);
       for (let i = 0; i < this.steamCount; i++) {
         const sp = this.steamParticles[i];
@@ -3710,6 +4248,7 @@ export class CrashEffectsSystem {
         }
         anySteam = true;
         steamDirty = true;
+        steamSpan = i + 1;
         sp.x += sp.vx * dt;
         sp.y += sp.vy * dt;
         sp.z += sp.vz * dt;
@@ -3725,12 +4264,138 @@ export class CrashEffectsSystem {
         this.steamAlphas[i] = fadeIn * fadeOut * 0.54;
         this.steamRots[i] = sp.rot;
       }
-      this.steamPoints.visible = anySteam;
+      this.steamGeo.setDrawRange(0, steamSpan);
       if (steamDirty) {
         this.steamGeo.attributes.position.needsUpdate = true;
         this.steamGeo.attributes.aSize.needsUpdate = true;
         this.steamGeo.attributes.aAlpha.needsUpdate = true;
         this.steamGeo.attributes.aRot.needsUpdate = true;
+      }
+    }
+
+    // 3A. drft_realism dedicated tire smoke / snow spray (192 pool,
+    // 1 draw call). Low onset (~10 deg drift / 0.15 slip), rear wheels
+    // always, front wheels scrub-smoke only past ~22 deg. Emission at
+    // the real hub contact patch, velocity inherits ~0.35x car velocity
+    // so the cloud trails like Assetto footage instead of teleporting
+    // with the car. Snow cover fades it toward pale, shorter-lived
+    // spray; low/software quality emits nothing (pool just fades out).
+    {
+      const snowAmt = Math.max(0, Math.min(1, this.driftFxSnowAmount));
+      const wetAmt = Math.max(0, Math.min(1, this.driftFxWetAmount));
+      const qualityScale = Math.max(0, Math.min(1, this.driftFxQualityScale));
+      const slipInput = this.slipScratch;
+      slipInput.driftAngleDeg = physics.driveDriftAngleDeg;
+      slipInput.tireSlip = physics.driveTireSlip;
+      slipInput.rearWheelSpin = physics.driveRearWheelSpin;
+      slipInput.speedKmh = Math.hypot(physics.driveVx, physics.driveVz) * 3.6;
+      const rearIntensity =
+        physics.phase === 'driving' ? driftSmokeIntensity(slipInput) : 0;
+      const frontIntensity =
+        physics.phase === 'driving' ? frontSmokeIntensity(slipInput) : 0;
+      // Fill budget: point clamp by quality tier (medium smaller).
+      this.tireSmokeMat.uniforms.uMaxPx.value =
+        qualityScale >= 1 ? 205.0 : qualityScale > 0 ? 150.0 : 0.0;
+      // Colour: white-grey rubber smoke -> near-white spray.
+      const tsCol = this.tireSmokeMat.uniforms.uColor.value as THREE.Color;
+      tsCol.setRGB(
+        0.914 + snowAmt * 0.06,
+        0.906 + snowAmt * 0.07,
+        0.886 + snowAmt * 0.10
+      );
+      if (qualityScale > 0 && (rearIntensity > 0.02 || frontIntensity > 0.02)) {
+        const pose = physics.livePose;
+        for (let wi = 0; wi < 4; wi++) {
+          const isFront = wi < 2;
+          const side: 1 | -1 = wi === 0 || wi === 2 ? 1 : -1;
+          const intensity = isFront ? frontIntensity : rearIntensity;
+          if (intensity <= 0.02 || physics.isWheelDetached(wi as 0 | 1 | 2 | 3)) {
+            this.tireSmokeSpawnAccum[wi] = 0;
+            continue;
+          }
+          // DRFT pass 2 profile: dry = huge dense persistent cloud
+          // (rear 34/s x ~2.6 s life, pool-budgeted), wet/snow =
+          // smoke nearly cut to fine short spray.
+          const prof = tireSmokeProfile(intensity, isFront, wetAmt, snowAmt, qualityScale);
+          const rate = prof.ratePerSec;
+          this.tireSmokeSpawnAccum[wi] += dt * rate;
+          const hub = physics.getWheelHubState(isFront, side);
+          const groundY = physics.wheelGroundY[wi];
+          while (this.tireSmokeSpawnAccum[wi] >= 1) {
+            this.tireSmokeSpawnAccum[wi] -= 1;
+            // Round-robin cursor: at saturation the oldest slot recycles
+            // instead of scanning 192 particles per spawn.
+            const i = this.tireSmokeCursor;
+            this.tireSmokeCursor = (this.tireSmokeCursor + 1) % this.tireSmokeCount;
+            const sp = this.tireSmokeParticles[i];
+            sp.active = true;
+            sp.x = hub.worldX + (this.rand() - 0.5) * 0.24 - pose.fx * 0.12;
+            sp.y = groundY + 0.10 + this.rand() * 0.10;
+            sp.z = hub.worldZ + (this.rand() - 0.5) * 0.24 - pose.fz * 0.12;
+            sp.vx =
+              physics.driveVx * 0.35 -
+              pose.fx * (0.6 + this.rand() * 1.1) +
+              (this.rand() - 0.5) * 0.8;
+            sp.vy = prof.riseMs * (0.7 + this.rand() * 0.6);
+            sp.vz =
+              physics.driveVz * 0.35 -
+              pose.fz * (0.6 + this.rand() * 1.1) +
+              (this.rand() - 0.5) * 0.8;
+            sp.size = prof.sizeM * (0.85 + this.rand() * 0.35);
+            sp.rot = this.rand() * Math.PI * 2;
+            sp.vrot = (this.rand() - 0.5) * 1.3;
+            sp.age = 0;
+            sp.life = prof.lifeSec * (0.8 + this.rand() * 0.45);
+            this.tireSmokePeak[i] = prof.peakAlpha;
+            this.tireSmokeGrowth[i] = prof.growthM;
+          }
+        }
+      }
+      let anyTireSmoke = false;
+      let tireSmokeDirty = false;
+      let tireSmokeSpan = 0;
+      if (this.tireSmokeGeo.drawRange.count > 0 || rearIntensity > 0.02 || frontIntensity > 0.02) {
+        const drag = Math.exp(-0.55 * dt);
+        for (let i = 0; i < this.tireSmokeCount; i++) {
+          const sp = this.tireSmokeParticles[i];
+          if (!sp.active) continue;
+          const i3 = i * 3;
+          sp.age += dt;
+          if (sp.age >= sp.life) {
+            sp.active = false;
+            this.tireSmokePositions[i3 + 1] = -50;
+            this.tireSmokeAlphas[i] = 0;
+            tireSmokeDirty = true;
+            continue;
+          }
+          anyTireSmoke = true;
+          tireSmokeDirty = true;
+          tireSmokeSpan = i + 1;
+          sp.vx *= drag;
+          sp.vz *= drag;
+          sp.vy *= Math.exp(-0.55 * dt);
+          sp.x += sp.vx * dt;
+          sp.y += sp.vy * dt;
+          sp.z += sp.vz * dt;
+          sp.rot += sp.vrot * dt;
+          const t = sp.age / sp.life;
+          const fadeIn = Math.min(1, t / 0.14);
+          const fadeOut = (1 - t) * (1 - t);
+          this.tireSmokePositions[i3] = sp.x;
+          this.tireSmokePositions[i3 + 1] = sp.y;
+          this.tireSmokePositions[i3 + 2] = sp.z;
+          this.tireSmokeSizes[i] = sp.size + t * this.tireSmokeGrowth[i];
+          this.tireSmokeAlphas[i] = fadeIn * fadeOut * this.tireSmokePeak[i];
+          this.tireSmokeRots[i] = sp.rot;
+        }
+        this.tireSmokeGeo.setDrawRange(0, tireSmokeSpan);
+        if (anyTireSmoke) anyActive = true;
+        if (tireSmokeDirty) {
+          this.tireSmokeGeo.attributes.position.needsUpdate = true;
+          this.tireSmokeGeo.attributes.aSize.needsUpdate = true;
+          this.tireSmokeGeo.attributes.aAlpha.needsUpdate = true;
+          this.tireSmokeGeo.attributes.aRot.needsUpdate = true;
+        }
       }
     }
 
@@ -3771,7 +4436,8 @@ export class CrashEffectsSystem {
 
     let anySmoke = false;
     let smokeDirty = false;
-    if (shouldEmitSmoke || this.smokePoints.visible) {
+    let smokeSpan = 0;
+    if (shouldEmitSmoke || this.smokeGeo.drawRange.count > 0) {
       const smokeDecay = Math.exp(-0.38 * dt);
       const smokePeakAlpha = Math.min(0.56, 0.24 + engSmoke * 0.24 + engFire * 0.16);
       for (let i = 0; i < this.smokeCount; i++) {
@@ -3788,6 +4454,7 @@ export class CrashEffectsSystem {
         }
         anySmoke = true;
         smokeDirty = true;
+        smokeSpan = i + 1;
         sm.x += sm.vx * dt;
         sm.y += sm.vy * dt;
         sm.z += sm.vz * dt;
@@ -3803,7 +4470,7 @@ export class CrashEffectsSystem {
         this.smokeAlphas[i] = fadeIn * fadeOut * smokePeakAlpha;
         this.smokeRots[i] = sm.rot;
       }
-      this.smokePoints.visible = anySmoke;
+      this.smokeGeo.setDrawRange(0, smokeSpan);
       if (smokeDirty) {
         this.smokeGeo.attributes.position.needsUpdate = true;
         this.smokeGeo.attributes.aSize.needsUpdate = true;
@@ -3817,7 +4484,6 @@ export class CrashEffectsSystem {
     if (fireActive) {
       this.fireFlickerPhase += dt * 19.5;
       const flicker = 0.78 + 0.22 * Math.sin(this.fireFlickerPhase) * Math.cos(this.fireFlickerPhase * 1.7);
-      this.fireLight.visible = true;
       this.fireLight.position.set(
         0.5 * (engNode.x + engNodeRear.x),
         Math.max(0.55, 0.5 * (engNode.y + engNodeRear.y) + 0.42),
@@ -3847,14 +4513,14 @@ export class CrashEffectsSystem {
           }
         }
       }
-    } else if (this.fireLight.visible) {
-      this.fireLight.visible = false;
+    } else if (this.fireLight.intensity !== 0) {
       this.fireLight.intensity = 0;
     }
 
     let anyFire = false;
     let fireDirty = false;
-    if (fireActive || this.firePoints.visible) {
+    let fireSpan = 0;
+    if (fireActive || this.fireGeo.drawRange.count > 0) {
       for (let i = 0; i < this.fireCount; i++) {
         const fp = this.fireParticles[i];
         if (!fp.active) continue;
@@ -3869,6 +4535,7 @@ export class CrashEffectsSystem {
         }
         anyFire = true;
         fireDirty = true;
+        fireSpan = i + 1;
         fp.x += fp.vx * dt;
         fp.y += fp.vy * dt;
         fp.z += fp.vz * dt;
@@ -3883,7 +4550,7 @@ export class CrashEffectsSystem {
         this.fireAlphas[i] = fadeIn * fadeOut * 0.42;
         this.fireRots[i] = fp.rot;
       }
-      this.firePoints.visible = anyFire;
+      this.fireGeo.setDrawRange(0, fireSpan);
       if (fireDirty) {
         this.fireGeo.attributes.position.needsUpdate = true;
         this.fireGeo.attributes.aSize.needsUpdate = true;
@@ -3922,8 +4589,10 @@ export class CrashEffectsSystem {
     }
 
     let anyFluidDrops = false;
-    let fluidDirty = false;
-    if (fluidLeaking || this.fluidDropMesh.visible) {
+    let fluidDirtyMin = -1;
+    let fluidDirtyMax = -1;
+    let fluidSpan = 0;
+    if (fluidLeaking || this.fluidDropMesh.count > 0) {
       for (let i = 0; i < this.fluidDropCount; i++) {
         const fd = this.fluidDrops[i];
         if (!fd.active) continue;
@@ -3934,7 +4603,8 @@ export class CrashEffectsSystem {
         if (fd.y <= 0.014) {
           fd.active = false;
           this.fluidDropMesh.setMatrixAt(i, _HIDDEN_MATRIX);
-          fluidDirty = true;
+          if (fluidDirtyMin < 0) fluidDirtyMin = i;
+          fluidDirtyMax = i;
           // Each droplet hitting tarmac feeds the spreading puddle!
           const carSpdNow = Math.abs(physics.carForwardSpeedMs);
           if (carSpdNow < 3.8) {
@@ -3952,7 +4622,9 @@ export class CrashEffectsSystem {
           continue;
         }
         anyFluidDrops = true;
-        fluidDirty = true;
+        fluidSpan = i + 1;
+        if (fluidDirtyMin < 0) fluidDirtyMin = i;
+        fluidDirtyMax = i;
         const stretchY = Math.min(4.2, 1.35 + Math.abs(fd.vy) * 0.55);
         this.dummy.position.set(fd.x, fd.y, fd.z);
         this.dummy.rotation.set(0, 0, 0);
@@ -3960,9 +4632,9 @@ export class CrashEffectsSystem {
         this.dummy.updateMatrix();
         this.fluidDropMesh.setMatrixAt(i, this.dummy.matrix);
       }
-      this.fluidDropMesh.visible = anyFluidDrops;
-      if (fluidDirty) {
-        this.fluidDropMesh.instanceMatrix.needsUpdate = true;
+      this.fluidDropMesh.count = fluidSpan;
+      if (fluidDirtyMin >= 0) {
+        markInstanceSpan(this.fluidDropMesh, fluidDirtyMin, fluidDirtyMax);
       }
     }
 
@@ -3981,6 +4653,7 @@ export class CrashEffectsSystem {
     // 5. Concrete impact dust & mist plume update
     let anyDust = false;
     let dustDirty = false;
+    let dustSpan = 0;
     const airDrag = Math.exp(-2.1 * dt);
     const dustVyDrag = Math.exp(-1.4 * dt);
     for (let i = 0; i < this.dustCount; i++) {
@@ -3998,6 +4671,7 @@ export class CrashEffectsSystem {
       anyDust = true;
       anyActive = true;
       dustDirty = true;
+      dustSpan = i + 1;
       dp.vx *= airDrag;
       dp.vz *= airDrag;
       dp.vy *= dustVyDrag;
@@ -4015,7 +4689,7 @@ export class CrashEffectsSystem {
       this.dustAlphas[i] = fadeIn * fadeOut * 0.28;
       this.dustRots[i] = dp.rot;
     }
-    this.dustPoints.visible = anyDust;
+    this.dustGeo.setDrawRange(0, dustSpan);
     if (dustDirty) {
       this.dustGeo.attributes.position.needsUpdate = true;
       this.dustGeo.attributes.aSize.needsUpdate = true;
@@ -4025,126 +4699,51 @@ export class CrashEffectsSystem {
 
     // 6. Smooth continuous 4-wheel Michelin rubber tire skid ribbons (seamless connected curves, zero gaps/seams!)
     const tel = cachedTelemetry ?? physics.getTelemetry();
-    const isHardDrift = Math.abs(tel.driftAngleDeg) > 14 && tel.speedKmh > 25;
+    // drft_realism: thresholds aligned with the tire-smoke onset
+    // (~10 deg drift rear / ~22 deg front scrub), no black marks on snow.
+    const skidSnow = Math.max(0, Math.min(1, this.driftFxSnowAmount));
+    const isHardDrift = Math.abs(tel.driftAngleDeg) > 10 && tel.speedKmh > 18;
+    const isFrontScrub = Math.abs(tel.driftAngleDeg) > 22 && tel.speedKmh > 25;
     const isHandbrakeSlide = tel.handbrake && tel.speedKmh > 16;
     const isEmergencyLockup = tel.absActive && tel.isBraking && tel.speedKmh > 70;
     const canSkidDrive =
       physics.phase === 'driving' &&
-      (isHandbrakeSlide || isHardDrift || tel.rearWheelSpin > 0.5 || isEmergencyLockup);
+      skidSnow < 0.62 &&
+      (isHandbrakeSlide || isHardDrift || tel.rearWheelSpin > 0.35 || isEmergencyLockup);
     const canSkidImpact =
       physics.phase === 'impact' &&
       physics.hasImpacted &&
+      skidSnow < 0.62 &&
       physics.cabinCenterY < 1.15;
 
-    let skidDirty = false;
-    const SKID_Y = 0.009;
-    const emitRibbonQuad = (
-      wheelIdx: number,
-      slot: number,
-      pLX: number,
-      pLZ: number,
-      pRX: number,
-      pRZ: number,
-      cLX: number,
-      cLZ: number,
-      cRX: number,
-      cRZ: number,
-      v0: number,
-      v1: number,
-      a0: number,
-      a1: number
-    ) => {
-      const q = wheelIdx * this.maxSkidSegsPerWheel + slot;
-      const vb = q * 4;
-      const p = this.skidPositions;
-      const u = this.skidUvs;
-      const a = this.skidAlphas;
-
-      p[vb * 3] = pLX;
-      p[vb * 3 + 1] = SKID_Y;
-      p[vb * 3 + 2] = pLZ;
-      p[(vb + 1) * 3] = pRX;
-      p[(vb + 1) * 3 + 1] = SKID_Y;
-      p[(vb + 1) * 3 + 2] = pRZ;
-      p[(vb + 2) * 3] = cLX;
-      p[(vb + 2) * 3 + 1] = SKID_Y;
-      p[(vb + 2) * 3 + 2] = cLZ;
-      p[(vb + 3) * 3] = cRX;
-      p[(vb + 3) * 3 + 1] = SKID_Y;
-      p[(vb + 3) * 3 + 2] = cRZ;
-
-      u[vb * 2] = 0;
-      u[vb * 2 + 1] = v0;
-      u[(vb + 1) * 2] = 1;
-      u[(vb + 1) * 2 + 1] = v0;
-      u[(vb + 2) * 2] = 0;
-      u[(vb + 2) * 2 + 1] = v1;
-      u[(vb + 3) * 2] = 1;
-      u[(vb + 3) * 2 + 1] = v1;
-
-      a[vb] = a0;
-      a[vb + 1] = a0;
-      a[vb + 2] = a1;
-      a[vb + 3] = a1;
-      skidDirty = true;
-    };
-
-    const finishWheelRibbon = (w: number) => {
-      const rb = this.wheelRibbons[w];
-      if (rb.hasEdges && rb.prevAlpha > 0.04) {
-        // Taper the final edge smoothly down to 0 alpha so skid marks never end in a chopped square!
-        const tailLen = 0.22;
-        const cLX = rb.prevLX + rb.prevDirX * tailLen;
-        const cLZ = rb.prevLZ + rb.prevDirZ * tailLen;
-        const cRX = rb.prevRX + rb.prevDirX * tailLen;
-        const cRZ = rb.prevRZ + rb.prevDirZ * tailLen;
-        const nextV = rb.uvV + tailLen / 0.85;
-        emitRibbonQuad(
-          w,
-          rb.writeSlot,
-          rb.prevLX,
-          rb.prevLZ,
-          rb.prevRX,
-          rb.prevRZ,
-          cLX,
-          cLZ,
-          cRX,
-          cRZ,
-          rb.uvV,
-          nextV,
-          rb.prevAlpha,
-          0
-        );
-        rb.writeSlot = (rb.writeSlot + 1) % this.maxSkidSegsPerWheel;
-      }
-      rb.skidding = false;
-      rb.hasEdges = false;
-      rb.prevAlpha = 0;
-    };
-
+    this.skidDirtyFrame = false;
+    this.skidForestMode = physics.forestMapMode;
+    this.skidWorldObstacles = physics.enableWorldObstacles;
+    this.skidClock += dt;
     if (canSkidDrive || canSkidImpact) {
       for (let wi = 0; wi < 4; wi++) {
         const w = wi as 0 | 1 | 2 | 3;
         const rb = this.wheelRibbons[w];
         if (physics.isWheelDetached(w)) {
-          finishWheelRibbon(w);
+          this.finishWheelRibbon(w);
           continue;
         }
         const isFront = w < 2;
         const side: 1 | -1 = w === 0 || w === 2 ? 1 : -1;
         if (canSkidDrive) {
           const wheelSlipping = isFront
-            ? isEmergencyLockup || (Math.abs(tel.driftAngleDeg) > 17 && tel.speedKmh > 30)
-            : isHandbrakeSlide || isHardDrift || tel.rearWheelSpin > 0.5;
+            ? isEmergencyLockup || isFrontScrub
+            : isHandbrakeSlide || isHardDrift || tel.rearWheelSpin > 0.35;
           if (!wheelSlipping) {
-            finishWheelRibbon(w);
+            this.finishWheelRibbon(w);
             continue;
           }
         }
         const hub = physics.getWheelHubState(isFront, side);
-        const onTarmac = hub.worldY <= (isFront ? 0.44 : 0.46);
+        const onTarmac =
+          hub.worldY - this.skidGroundYAt(hub.worldX, hub.worldZ) <= (isFront ? 0.44 : 0.46);
         if (!onTarmac) {
-          finishWheelRibbon(w);
+          this.finishWheelRibbon(w);
           continue;
         }
         if (!rb.skidding) {
@@ -4192,21 +4791,27 @@ export class CrashEffectsSystem {
           const cRX = hub.worldX + rightX * halfW;
           const cRZ = hub.worldZ + rightZ * halfW;
 
-          const slipStrength = canSkidDrive
+          const slipIntensity = canSkidDrive
             ? isFront
-              ? Math.max(isEmergencyLockup ? 0.55 : 0, (Math.abs(tel.driftAngleDeg) - 15) * 0.04)
-              : Math.max(
-                  isHardDrift ? Math.min(0.82, (Math.abs(tel.driftAngleDeg) - 12) * 0.045) : 0,
-                  tel.rearWheelSpin > 0.5 ? tel.rearWheelSpin * 0.9 : 0,
-                  isHandbrakeSlide ? 0.78 : 0
+              ? Math.max(
+                  isEmergencyLockup ? 0.7 : 0,
+                  Math.min(1, (Math.abs(tel.driftAngleDeg) - 22) / 16)
                 )
-            : Math.min(0.82, (slideSpeed - 1.0) * 0.16);
+              : Math.max(
+                  isHardDrift
+                    ? Math.min(1, (Math.abs(tel.driftAngleDeg) - 10) / 16)
+                    : 0,
+                  Math.min(1, Math.max(0, (tel.tireSlip - 0.15) / 0.5)),
+                  tel.rearWheelSpin > 0.35 ? tel.rearWheelSpin : 0,
+                  isHandbrakeSlide ? 0.9 : 0
+                )
+            : Math.min(1, (slideSpeed - 1.0) * 0.2);
 
-          const targetAlpha = Math.max(0.18, Math.min(0.80, slipStrength * 0.88));
+          const targetAlpha = skidMarkAlpha(Math.max(0.12, slipIntensity), skidSnow);
           const currAlpha = rb.prevAlpha + (targetAlpha - rb.prevAlpha) * 0.56;
           const nextV = rb.uvV + segLen / 0.85;
 
-          emitRibbonQuad(
+          this.emitSkidQuad(
             w,
             rb.writeSlot,
             rb.prevLX,
@@ -4239,13 +4844,43 @@ export class CrashEffectsSystem {
     } else {
       for (let w = 0; w < 4; w++) {
         if (this.wheelRibbons[w].skidding) {
-          finishWheelRibbon(w);
+          this.finishWheelRibbon(w);
         }
       }
     }
 
-    if (skidDirty) {
-      this.skidMesh.visible = true;
+    // Age fade: sweep twice a second, marks hold ~25 s then fade to 60 s.
+    this.skidFadeTimer += dt;
+    if (this.skidFadeTimer >= 0.5 && this.skidGeo.drawRange.count > 0) {
+      this.skidFadeTimer = 0;
+      let fadeDirty = false;
+      const alphaAttr = this.skidGeo.attributes.aAlpha as THREE.BufferAttribute;
+      for (let q = 0; q < this.skidBirth.length; q++) {
+        const age = this.skidClock - this.skidBirth[q];
+        if (age < 25) continue;
+        const f = skidAgeFade(age);
+        const vb = q * 4;
+        let quadDirty = false;
+        for (let v = 0; v < 4; v++) {
+          const next = this.skidBaseAlphas[vb + v] * f;
+          if (Math.abs(next - this.skidAlphas[vb + v]) > 0.004) {
+            this.skidAlphas[vb + v] = next;
+            quadDirty = true;
+          }
+        }
+        if (quadDirty) {
+          alphaAttr.addUpdateRange(vb, 4);
+          fadeDirty = true;
+        }
+      }
+      if (fadeDirty) {
+        this.skidGeo.attributes.aAlpha.needsUpdate = true;
+      }
+    }
+
+    if (this.skidDirtyFrame) {
+      this.skidGeo.setDrawRange(0, Infinity);
+      // Ranges recorded per quad in emitSkidQuad: upload spans only.
       this.skidGeo.attributes.position.needsUpdate = true;
       this.skidGeo.attributes.uv.needsUpdate = true;
       this.skidGeo.attributes.aAlpha.needsUpdate = true;
@@ -4254,24 +4889,41 @@ export class CrashEffectsSystem {
     return anyActive || shouldEmitSteam || fireActive || anySmoke || anyFire || anyFluidDrops;
   }
 
+  /** Replay does not record tire smoke: hide it instead of freezing a
+   *  live cloud mid-air during playback. Re-emits fresh after replay. */
+  public hideTireSmokeForReplay(): void {
+    for (let i = 0; i < this.tireSmokeCount; i++) {
+      this.tireSmokeParticles[i].active = false;
+      this.tireSmokeAlphas[i] = 0;
+    }
+    this.tireSmokeGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.tireSmokeGeo.attributes.aAlpha.needsUpdate = true;
+  }
+
   public reset(): void {
-    this.debrisMesh.visible = false;
-    this.trimMesh.visible = false;
-    this.sparkMesh.visible = false;
-    this.glassMesh.visible = false;
-    this.steamPoints.visible = false;
-    this.smokePoints.visible = false;
-    this.firePoints.visible = false;
-    this.dustPoints.visible = false;
-    this.puddleMesh.visible = false;
-    this.skidMesh.visible = false;
-    this.fluidDropMesh.visible = false;
-    this.fireLight.visible = false;
+    this.debrisMesh.count = 0; // prewarm/count-gated, stays visible
+    this.trimMesh.count = 0; // prewarm/count-gated, stays visible
+    this.sparkMesh.count = 0; // prewarm/count-gated, stays visible
+    this.glassMesh.count = 0; // prewarm/count-gated, stays visible
+    this.steamGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.smokeGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.fireGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.dustGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.tireSmokeGeo.setDrawRange(0, 0); // prewarm/drawRange-gated, stays visible
+    this.puddleMesh.scale.set(0, 1, 0); // prewarm: visible, zero area
+    this.skidGeo.setDrawRange(0, 0); // prewarm: visible, zero quads
+    this.fluidDropMesh.count = 0; // prewarm/count-gated, stays visible
+    this.fireLight.intensity = 0; // never visible-toggle (recompile)
     this.fireLight.intensity = 0;
     this.skidAlphas.fill(0);
+    this.skidBaseAlphas.fill(0);
+    this.skidBirth.fill(-1e9);
+    this.skidClock = 0;
+    this.skidFadeTimer = 0;
     this.skidPositions.fill(0);
-    this.skidGeo.attributes.position.needsUpdate = true;
-    this.skidGeo.attributes.aAlpha.needsUpdate = true;
+    markAttributeFull(this.skidGeo.attributes.position as THREE.BufferAttribute);
+    markAttributeFull(this.skidGeo.attributes.aAlpha as THREE.BufferAttribute);
+    (this.skidGeo.attributes.uv as THREE.BufferAttribute).clearUpdateRanges();
     for (let w = 0; w < 4; w++) {
       const rb = this.wheelRibbons[w];
       rb.skidding = false;
@@ -4284,7 +4936,7 @@ export class CrashEffectsSystem {
       this.fluidDrops[i].active = false;
       this.fluidDropMesh.setMatrixAt(i, _HIDDEN_MATRIX);
     }
-    this.fluidDropMesh.instanceMatrix.needsUpdate = true;
+    markAttributeFull(this.fluidDropMesh.instanceMatrix);
     this.fluidDropSpawnAccum = 0;
     this.puddleAnchored = false;
     this.puddleRadius = 0;
@@ -4298,39 +4950,39 @@ export class CrashEffectsSystem {
       this.debrisPieces[i].settled = false;
       this.debrisMesh.setMatrixAt(i, _HIDDEN_MATRIX);
     }
-    this.debrisMesh.instanceMatrix.needsUpdate = true;
+    markAttributeFull(this.debrisMesh.instanceMatrix);
     for (let i = 0; i < this.trimCount; i++) {
       this.trimPieces[i].active = false;
       this.trimPieces[i].settled = false;
       this.trimMesh.setMatrixAt(i, _HIDDEN_MATRIX);
     }
-    this.trimMesh.instanceMatrix.needsUpdate = true;
-    this.metalChunkMesh.visible = false;
+    markAttributeFull(this.trimMesh.instanceMatrix);
+    this.metalChunkMesh.count = 0; // prewarm/count-gated, stays visible
     for (let i = 0; i < this.metalChunkCount; i++) {
       this.metalChunks[i].active = false;
       this.metalChunks[i].settled = false;
       this.metalChunkMesh.setMatrixAt(i, _HIDDEN_MATRIX);
     }
-    this.metalChunkMesh.instanceMatrix.needsUpdate = true;
-    this.lensMesh.visible = false;
+    markAttributeFull(this.metalChunkMesh.instanceMatrix);
+    this.lensMesh.count = 0; // prewarm/count-gated, stays visible
     for (let i = 0; i < this.lensCount; i++) {
       this.lensShards[i].active = false;
       this.lensShards[i].settled = false;
       this.lensMesh.setMatrixAt(i, _HIDDEN_MATRIX);
     }
-    this.lensMesh.instanceMatrix.needsUpdate = true;
+    markAttributeFull(this.lensMesh.instanceMatrix);
     for (let i = 0; i < this.sparkCount; i++) {
       this.sparks[i].active = false;
       this.sparks[i].settled = false;
       this.sparkMesh.setMatrixAt(i, _HIDDEN_MATRIX);
     }
-    this.sparkMesh.instanceMatrix.needsUpdate = true;
+    markAttributeFull(this.sparkMesh.instanceMatrix);
     for (let i = 0; i < this.glassCount; i++) {
       this.glassShards[i].active = false;
       this.glassShards[i].settled = false;
       this.glassMesh.setMatrixAt(i, _HIDDEN_MATRIX);
     }
-    this.glassMesh.instanceMatrix.needsUpdate = true;
+    markAttributeFull(this.glassMesh.instanceMatrix);
     for (let i = 0; i < this.steamCount; i++) {
       this.steamParticles[i].active = false;
       this.steamPositions[i * 3 + 1] = -50;
@@ -4351,6 +5003,17 @@ export class CrashEffectsSystem {
       this.dustPositions[i * 3 + 1] = -50;
       this.dustAlphas[i] = 0;
     }
+    for (let i = 0; i < this.tireSmokeCount; i++) {
+      this.tireSmokeParticles[i].active = false;
+      this.tireSmokePositions[i * 3 + 1] = -50;
+      this.tireSmokeAlphas[i] = 0;
+    }
+    this.tireSmokeSpawnAccum[0] = 0;
+    this.tireSmokeSpawnAccum[1] = 0;
+    this.tireSmokeSpawnAccum[2] = 0;
+    this.tireSmokeSpawnAccum[3] = 0;
+    this.tireSmokeGeo.attributes.position.needsUpdate = true;
+    this.tireSmokeGeo.attributes.aAlpha.needsUpdate = true;
     this.steamGeo.attributes.position.needsUpdate = true;
     this.steamGeo.attributes.aAlpha.needsUpdate = true;
     this.smokeGeo.attributes.position.needsUpdate = true;
@@ -4383,8 +5046,9 @@ export class CrashEffectsSystem {
     for (let i = 0; i < this.smokeCount; i++) if (this.smokeParticles[i].active) count++;
     for (let i = 0; i < this.fireCount; i++) if (this.fireParticles[i].active) count++;
     for (let i = 0; i < this.dustCount; i++) if (this.dustParticles[i].active) count++;
-    if (this.puddleMesh.visible) count++;
-    if (this.skidMesh.visible) count++;
+    for (let i = 0; i < this.tireSmokeCount; i++) if (this.tireSmokeParticles[i].active) count++;
+    if (this.puddleAnchored) count++;
+    if (this.skidGeo.drawRange.count > 0) count++;
     return count;
   }
 
@@ -4437,6 +5101,8 @@ export class CrashEffectsSystem {
     this.fireMat.dispose();
     this.dustGeo.dispose();
     this.dustMat.dispose();
+    this.tireSmokeGeo.dispose();
+    this.tireSmokeMat.dispose();
     this.skidGeo.dispose();
     this.skidTex.dispose();
     this.skidMat.dispose();

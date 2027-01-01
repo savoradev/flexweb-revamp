@@ -1,0 +1,11 @@
+Model Information:
+* title:	dummy
+* source:	https://sketchfab.com/3d-models/dummy-e002813fb2ab42bba49f74e64027ec8f
+* author:	GoldShip (https://sketchfab.com/wjq2329275834)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "dummy" (https://sketchfab.com/3d-models/dummy-e002813fb2ab42bba49f74e64027ec8f) by GoldShip (https://sketchfab.com/wjq2329275834) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

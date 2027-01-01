@@ -1,4 +1,4 @@
-import { CarModelId, PaintFinish, ShowroomState } from './carConfig';
+import { CarModelId, getCarModel, PaintFinish, ShowroomState } from './carConfig';
 
 export interface PaintDamageMaterialParams {
   roughness: number;
@@ -18,6 +18,8 @@ export function buildMapSwitchShowroomState(liveState: ShowroomState): ShowroomS
   return {
     ...liveState,
     doorsOpen: false,
+    hoodOpen: false,
+    trunkOpen: false,
     wheelSpin: false,
     steerDeg: 0,
   };
@@ -25,8 +27,10 @@ export function buildMapSwitchShowroomState(liveState: ShowroomState): ShowroomS
 
 /**
  * Builds the ShowroomState after switching vehicles (model swap or fleet switch).
- * Preserves the selected paint color identically while forcing doors closed and
- * steering/wheel-spin reset so no previous vehicle state carries over.
+ * Preserves the selected paint color identically (unless the target car
+ * declares a factory defaultPaint, e.g. the red Classic Hatch) while
+ * forcing doors closed and steering/wheel-spin reset so no previous
+ * vehicle state carries over.
  */
 export function buildVehicleSwitchShowroomState(
   liveState: ShowroomState,
@@ -35,7 +39,12 @@ export function buildVehicleSwitchShowroomState(
   return {
     ...liveState,
     carModel: nextCarModel ?? liveState.carModel,
+    paint:
+      (nextCarModel ? getCarModel(nextCarModel).defaultPaint : undefined) ??
+      liveState.paint,
     doorsOpen: false,
+    hoodOpen: false,
+    trunkOpen: false,
     wheelSpin: false,
     steerDeg: 0,
   };
@@ -50,6 +59,8 @@ export function buildRepairShowroomState(liveState: ShowroomState): ShowroomStat
   return {
     ...liveState,
     doorsOpen: false,
+    hoodOpen: false,
+    trunkOpen: false,
     wheelSpin: false,
     steerDeg: 0,
     camera:
@@ -72,7 +83,9 @@ export function computeDamagedPaintMaterialParams(
   bodyCrushRatio: number
 ): PaintDamageMaterialParams {
   const baseSpecularIntensity = finish.clearcoat > 0.5 ? 1.0 : 0.62;
-  const baseEnvMapIntensity = finish.clearcoat > 0.5 ? 1.42 : 0.92;
+  // Real paint: dielectric basecoat + clearcoat; env reflection comes from the
+  // clearcoat Fresnel, not a boosted metal env term.
+  const baseEnvMapIntensity = finish.clearcoat > 0.5 ? 1.24 : 0.82; // DRFT: crisp sky streak in clearcoat
   const crushT = Math.max(0, Math.min(1, bodyCrushRatio));
 
   if (crushT <= 0.001) {
