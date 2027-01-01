@@ -26,7 +26,9 @@ import {
 } from './scene/vehicleStateRules';
 import { ShowroomHUD } from './components/ShowroomHUD';
 
-type ActiveMapId = 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist';
+// Hugo 2026-12-31 Grid + Forest; City tried 2027-01-01 and removed
+// the same day ("Enleve je veux pas de trucs bizzard").
+type ActiveMapId = 'grid' | 'forest' | 'forest-mist';
 
 
 const INITIAL_TELEMETRY: CrashTelemetry = {
@@ -111,10 +113,9 @@ interface SavedPrefs {
   resolutionScale?: ResolutionScaleId;
   activeMap?: ActiveMapId;
   weather?: WeatherId;
-  trafficEnabled?: boolean;
 }
 
-const VALID_MAPS = new Set<ActiveMapId>(['grid', 'lago', 'highway', 'downhill', 'forest', 'forest-mist']);
+const VALID_MAPS = new Set<ActiveMapId>(['grid', 'forest', 'forest-mist']);
 const VALID_WEATHERS = new Set<WeatherId>(['clear', 'rain', 'snow']);
 
 function loadSavedPrefs(): SavedPrefs {
@@ -123,9 +124,8 @@ function loadSavedPrefs(): SavedPrefs {
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (parsed && typeof parsed === 'object') {
-      if (parsed.activeMap === 'city') {
-        parsed.activeMap = 'lago';
-      }
+      // Saved map from a removed map (lago/highway/downhill/city)
+      // falls back to Grid via the VALID_MAPS check below.
       if (typeof parsed.activeMap === 'string' && !VALID_MAPS.has(parsed.activeMap as ActiveMapId)) {
         delete parsed.activeMap;
       }
@@ -169,7 +169,6 @@ export default function App() {
     return saved.activeMap ?? 'grid';
   });
   const [weather, setWeather] = useState<WeatherId>(saved.weather ?? 'clear');
-  const [trafficEnabled, setTrafficEnabled] = useState<boolean>(saved.trafficEnabled ?? true);
 
   const [state, setState] = useState<ShowroomState>(initialShowroomState);
   const [dockOpen, setDockOpen] = useState<boolean>(saved.dockOpen ?? true);
@@ -191,6 +190,7 @@ export default function App() {
   const [autoSlowMo, setAutoSlowMo] = useState<boolean>(saved.autoSlowMo ?? false);
   const [audioMuted, setAudioMuted] = useState<boolean>(saved.audioMuted ?? false);
   const [showJBeam, setShowJBeam] = useState<boolean>(false);
+  const [seatbeltOn, setSeatbeltOn] = useState<boolean>(false);
   const [grabberOn, setGrabberOn] = useState<boolean>(false);
   const [throwKind, setThrowKind] = useState<ThrowableKind>('wheel');
   const [throwPower, setThrowPower] = useState<number>(0.65);
@@ -216,7 +216,6 @@ export default function App() {
     graphicsQuality,
     resolutionScale,
     weather,
-    trafficEnabled,
   });
   latestConfigRef.current = {
     state,
@@ -227,9 +226,9 @@ export default function App() {
     graphicsQuality,
     resolutionScale,
     weather,
-    trafficEnabled,
   };
   const lastActiveVehicleKeyRef = useRef<string>('');
+  const seatbeltOnRef = useRef<boolean>(false);
 
   // Persist user settings in localStorage so refreshing never loses setup
   useEffect(() => {
@@ -254,8 +253,7 @@ export default function App() {
         resolutionScale,
         activeMap,
         weather,
-        trafficEnabled,
-      };
+          };
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage quota or private-mode errors
@@ -278,7 +276,6 @@ export default function App() {
     resolutionScale,
     activeMap,
     weather,
-    trafficEnabled,
   ]);
 
   // Mount ONLY the active 3D controller (Grid/Lago/Highway/Downhill) — zero double WebGL contexts!
@@ -325,12 +322,10 @@ export default function App() {
         undefined,
         activeMap
       );
+      controller.setSeatbelt(seatbeltOnRef.current);
       controller.onReplayStateChange = (active) => setReplayActive(active);
       controller.onGrabberModeChange = (on) => setGrabberOn(on);
       controllerRef.current = controller;
-      if (!cfg.trafficEnabled) {
-        controller.setTrafficEnabled(false);
-      }
       if (cfg.impactType && cfg.impactType !== 'full') {
         controller.setImpactType(cfg.impactType);
       }
@@ -381,6 +376,7 @@ export default function App() {
         impactType === 'truck-underride' ||
         impactType === 'foam-wall' ||
         impactType === 'side-mdb' ||
+        impactType === 'side-impact-low' ||
         impactType === 'side-pole' ||
         impactType === 'c2c-headon' ||
         impactType === 'c2c-tbone';
@@ -407,6 +403,13 @@ export default function App() {
   const handleImpactType = useCallback((nextType: ImpactType) => {
     setImpactType(nextType);
     controllerRef.current?.setImpactType(nextType);
+    // Low-obstacle presets (Hugo 2027-01-01): selecting one sets the
+    // advised test speed; Hugo can still change it in the panel and
+    // the chosen speed is what the trolley/car launches at.
+    if (nextType === 'side-impact-low') setCrashSpeedKmh(60);
+    if (nextType === 'offset40-low-wall' || nextType === 'offset40-low') {
+      setCrashSpeedKmh(64);
+    }
   }, []);
 
   const handleResetCrash = useCallback(() => {
@@ -766,6 +769,12 @@ export default function App() {
         pressedKeysRef.current.clear();
         handleResetCrash();
       } else if (k === 'b') {
+        // Ceinture du crash dummy (Hugo 2027-01-01); JBeam moved to J.
+        const next = !seatbeltOnRef.current;
+        seatbeltOnRef.current = next;
+        setSeatbeltOn(next);
+        controllerRef.current?.setSeatbelt(next);
+      } else if (k === 'j') {
         handleToggleJBeam();
       } else if (k === 'g') {
         handleToggleGrabber();
@@ -968,11 +977,23 @@ export default function App() {
         </div>
       )}
 
+      {!guiHidden && (
+        <div
+          data-testid="seatbelt-indicator"
+          className={`pointer-events-none fixed bottom-3 left-3 z-20 rounded-lg border px-3 py-1.5 text-sm font-semibold ${
+            seatbeltOn
+              ? 'border-emerald-400/50 bg-emerald-950/70 text-emerald-200'
+              : 'border-red-400/60 bg-red-950/70 text-red-200'
+          }`}
+        >
+          Ceinture : {seatbeltOn ? 'OUI' : 'NON'} (B)
+        </div>
+      )}
+
       <ShowroomHUD
           state={state}
           activeMap={activeMap}
           weather={weather}
-          trafficEnabled={trafficEnabled}
           dockOpen={dockOpen}
           guiHidden={guiHidden}
           isFullscreen={isFullscreen}
@@ -1035,13 +1056,6 @@ export default function App() {
           onChangeWeather={(nextWeather) => {
             setWeather(nextWeather);
             controllerRef.current?.setWeather(nextWeather);
-          }}
-          onToggleTraffic={() => {
-            setTrafficEnabled((prev) => {
-              const next = !prev;
-              controllerRef.current?.setTrafficEnabled(next);
-              return next;
-            });
           }}
       />
     </main>

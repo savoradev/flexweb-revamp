@@ -16,14 +16,19 @@ export type CarModelId =
   | 'apex-luxury-sedan'
   | 'apex-muscle-demon'
   | 'apex-hyper-gt'
-  | 'apex-classic-sedan';
-export type CarModelVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper' | 'w203';
+  | 'apex-classic-sedan'
+  | 'apex-classic-hatch'
+  | 'apex-offroad-pickup';
+export type CarModelVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper' | 'w203' | 'mk2gti' | 'offroad';
 export type ImpactType =
   | 'full'
   | 'offset40'
   | 'small25'
   | 'pole'
   | 'side-mdb'
+  // Hugo 2027-01-01 (21h15): low yellow mobile-barrier trolley that
+  // spawns beside the parked car and charges its driver side.
+  | 'side-impact-low'
   | 'side-pole'
   | 'c2c-headon'
   | 'c2c-tbone'
@@ -44,6 +49,10 @@ export type ImpactType =
   // organised like the suspension zone). Spec-driven primitives in
   // CRASH_EXTENSION_SPEC below, shared by physics + geometry.
   | 'deformable-offset'
+  | 'offset40-low'
+  // Hugo 2027-01-01 (21h15): also a FIXED low offset wall, in
+  // addition to the wheeled offset trolley.
+  | 'offset40-low-wall'
   | 'truck-underride'
   | 'guardrail'
   | 'corner45'
@@ -67,6 +76,9 @@ export interface CarModelSpec {
   /** Real overall length/width (m) for traffic obstacle bounds. */
   lengthM: number;
   widthM: number;
+  /** Factory paint applied when this car is selected (fan request:
+   *  the Classic Hatch is red); other cars keep the chosen paint. */
+  defaultPaint?: PaintId;
 }
 
 export const CAR_MODELS: CarModelSpec[] = [
@@ -161,6 +173,37 @@ export const CAR_MODELS: CarModelSpec[] = [
     lengthM: 4.53,
     widthM: 1.73,
   },
+  {
+    id: 'apex-classic-hatch',
+    variant: 'mk2gti',
+    name: 'Apex Classic Hatch',
+    shortLabel: 'Classic Hatch',
+    subtitle: 'Classic Hot Hatch · 16V · Full Interior · Full Soft-Body Chassis',
+    modelUrl: '/models/apex_classic_hatch/scene.gltf',
+    engineLabel: 'I4 16V',
+    frontSignal: null,
+    audioProfile: 'i6',
+    lengthM: 3.99,
+    widthM: 1.69,
+    defaultPaint: 'toronto-red',
+  },
+  {
+    // Off-road pickup (CC-BY-4.0 Speed_Demon6687, debadged offline,
+    // police gear removed; see public/models/apex_offroad_pickup/).
+    id: 'apex-offroad-pickup',
+    variant: 'offroad',
+    name: 'Apex Off-Road Pickup',
+    shortLabel: 'Off-Road Pickup',
+    subtitle: 'Twin-Turbo V6 Off-Road Pickup · 4x4 · Full Soft-Body Chassis',
+    modelUrl: '/models/apex_offroad_pickup/scene.gltf',
+    engineLabel: 'V6T',
+    // Dedicated front/rear indicator optics in the model (rap_indicator_*).
+    frontSignal: null,
+    // Interim: no V6 audio profile yet, i6 is the closest turbo six.
+    audioProfile: 'i6',
+    lengthM: 5.91,
+    widthM: 2.23,
+  },
 ];
 
 export interface ImpactTypePreset {
@@ -205,6 +248,13 @@ export const IMPACT_TYPE_PRESETS: ImpactTypePreset[] = [
     label: 'Side Barrier',
     tag: '90° Side Impact Sled',
     description: 'Deformable mobile barrier 90° side impact',
+    category: 'side',
+  },
+  {
+    id: 'side-impact-low',
+    label: 'Side Impact Low',
+    tag: 'Low Mobile Barrier · 60 km/h',
+    description: 'Yellow wheeled trolley charges the driver side low, under the window line (Euro NCAP side speed)',
     category: 'side',
   },
   {
@@ -324,6 +374,20 @@ export const IMPACT_TYPE_PRESETS: ImpactTypePreset[] = [
     label: 'Deformable 40%',
     tag: 'Honeycomb Offset Barrier',
     description: 'Crushable honeycomb offset barrier, softer than rigid',
+    category: 'barrier',
+  },
+  {
+    id: 'offset40-low',
+    label: '40% Offset Low',
+    tag: 'Low Euro NCAP Offset · 64 km/h',
+    description: '40% offset, barrier top just below the hood: bumper and low rails take the hit, hood passes over',
+    category: 'barrier',
+  },
+  {
+    id: 'offset40-low-wall',
+    label: '40% Offset Low Wall',
+    tag: 'Fixed Low Offset Wall · 64 km/h',
+    description: 'Fixed concrete wall with low honeycomb face: 40% offset, top just below the hood, wall does not move',
     category: 'barrier',
   },
   {
@@ -580,10 +644,21 @@ export const PERMANENT_OBSTACLE_LANES: Record<ImpactType, number> = {
   'step-drop': -130,
   'double-wedge': -148,
   'side-mdb': 0,
+  // Low-obstacle trio at the east end of the crash row (Hugo
+  // 2027-01-01 21h15), compact 9 m rhythm so the suspension zone
+  // (border x=180.5, first lane x=186) stays untouched:
+  // fixed low wall x=157, wheeled offset trolley x=166 (existing),
+  // side-impact parked-car lane x=175 (trolley charges from +X,
+  // north of the suspension slab which ends at z=82).
+  'offset40-low-wall': 157,
+  'side-impact-low': 175,
   'c2c-headon': 0,
   'c2c-tbone': 0,
   // West crash extension: same 18 m rhythm, obstacles aligned z~102.
   'deformable-offset': -166,
+  // Hugo 2027-01-01: low Euro NCAP offset, east end of the crash row
+  // (same 18 m rhythm after narrow-gate x=148; suspension buffer kept).
+  'offset40-low': 166,
   'truck-underride': -184,
   guardrail: -202,
   corner45: -220,
@@ -610,6 +685,8 @@ export const PERMANENT_OBSTACLE_LANES: Record<ImpactType, number> = {
  */
 export type CrashExtensionType =
   | 'deformable-offset'
+  | 'offset40-low'
+  | 'offset40-low-wall'
   | 'truck-underride'
   | 'guardrail'
   | 'corner45'
@@ -653,10 +730,81 @@ export const CRASH_ZONE = {
   // Painted organisation border around the whole crash field (existing
   // row + west extension). Suspension zone east stays separate.
   xMin: -283,
-  xMax: 157,
+  // East edge now covers the low-obstacle trio (wall 157 / trolley
+  // 166 / side lane 175); suspension border stays at x=180.5.
+  xMax: 179.5,
   zMin: -8,
   zMax: 118,
   laneSpacing: 18,
+} as const;
+
+/**
+ * Hugo 2027-01-01 reference image: the 40% Offset Low obstacle is a
+ * yellow mobile deformable-barrier trolley (MPDB-like), not a solid
+ * block. Lane-local coordinates: +X is the driver side, z=0 is
+ * GRID_MAP_SPEC.wallFrontZ and the trolley extends toward +Z.
+ * The impact edge gives a true 40% overlap for the 1.89 m-wide GT
+ * reference car: 0.945 - 0.40 * 1.89 = 0.189 m.
+ */
+export const OFFSET40_LOW_TROLLEY = {
+  referenceWidthM: 1.89,
+  overlap: 0.4,
+  edgeX: 0.189,
+  widthM: 1.7,
+  lengthM: 3.8,
+  faceDepthM: 0.55,
+  faceYMin: 0.1,
+  faceYMax: 0.62,
+  frameTopY: 0.62,
+  wheelRadiusM: 0.28,
+  wheelWidthM: 0.2,
+  frontAxleZ: 0.95,
+  rearAxleZ: 3.15,
+  massKg: 1400,
+} as const;
+
+/**
+ * Hugo 2027-01-01 (21h15) reference image: the SAME yellow wheeled
+ * trolley, but for a low SIDE impact — it spawns east of the parked
+ * car (driver side, +X), honeycomb face toward the doors, and
+ * charges at the chosen test speed (preset 60 km/h, Euro NCAP side
+ * MDB speed). Face band identical to the offset trolley
+ * (0.10-0.62 m: sill / lower doors, below the window line). The
+ * parked car sits in its lane facing +Z with its centre this far
+ * south of the obstacle line, so the trolley run (z ~99) crosses no
+ * permanent obstacle and stays north of the suspension slab.
+ */
+export const SIDE_IMPACT_LOW = {
+  advisedKmh: 60,
+  /** Parked-car centre z = wallFrontZ - carCentreSouthM. */
+  carCentreSouthM: 3.4,
+  /** Face centre offset from car centre toward the front doors. */
+  faceCentreForwardM: 0.0,
+  /** Spawn gap between trolley face and the car flank (m): far
+   *  enough to see it coming at speed, body still clear of the
+   *  suspension border. */
+  spawnGapM: 14,
+  faceYMin: OFFSET40_LOW_TROLLEY.faceYMin,
+  faceYMax: OFFSET40_LOW_TROLLEY.faceYMax,
+  massKg: OFFSET40_LOW_TROLLEY.massKg,
+} as const;
+
+/**
+ * Hugo 2027-01-01 (21h15): the fixed version of the low offset —
+ * a concrete wall (no wheels, never moves) carrying the same
+ * 0.10-0.62 m honeycomb face at a true 40% overlap, preset
+ * 64 km/h. Lane-local like OFFSET40_LOW_TROLLEY.
+ */
+export const OFFSET40_LOW_WALL = {
+  edgeX: OFFSET40_LOW_TROLLEY.edgeX,
+  faceWidthM: OFFSET40_LOW_TROLLEY.widthM,
+  faceDepthM: OFFSET40_LOW_TROLLEY.faceDepthM,
+  faceYMin: OFFSET40_LOW_TROLLEY.faceYMin,
+  faceYMax: OFFSET40_LOW_TROLLEY.faceYMax,
+  /** Concrete block behind the face (wider than the face). */
+  blockWidthM: 2.6,
+  blockDepthM: 1.5,
+  blockTopY: OFFSET40_LOW_TROLLEY.faceYMax,
 } as const;
 
 export const CRASH_EXTENSION_SPEC: Record<CrashExtensionType, CrashExtensionSpec> = {
@@ -666,6 +814,72 @@ export const CRASH_EXTENSION_SPEC: Record<CrashExtensionType, CrashExtensionSpec
     primitives: [
       // Honeycomb block, driver-side 40% face at z=wallFrontZ.
       { shape: 'box', cx: 1.55, czOff: 0.75, halfW: 1.5, halfD: 0.75, yMin: 0, yMax: 1.5, softness: 0.45, style: 'honeycomb' },
+    ],
+  },
+  'offset40-low': {
+    // Hugo 2027-01-01 reference: yellow wheeled MPDB-style trolley.
+    // True 40% overlap for the GT reference car, deformable face
+    // 0.10-0.62 m so the hood passes over it, then the open tubular
+    // chassis behind the face. Physics moves this whole assembly
+    // backward on its wheels; buildStudio renders the same bounds.
+    advisedKmh: 64,
+    backstopOffset: 12,
+    primitives: [
+      {
+        shape: 'box',
+        cx: OFFSET40_LOW_TROLLEY.edgeX + OFFSET40_LOW_TROLLEY.widthM / 2,
+        czOff: OFFSET40_LOW_TROLLEY.faceDepthM / 2,
+        halfW: OFFSET40_LOW_TROLLEY.widthM / 2,
+        halfD: OFFSET40_LOW_TROLLEY.faceDepthM / 2,
+        yMin: OFFSET40_LOW_TROLLEY.faceYMin,
+        yMax: OFFSET40_LOW_TROLLEY.faceYMax,
+        softness: 0.45,
+        style: 'honeycomb',
+      },
+      {
+        shape: 'box',
+        cx: OFFSET40_LOW_TROLLEY.edgeX + OFFSET40_LOW_TROLLEY.widthM / 2,
+        czOff: (OFFSET40_LOW_TROLLEY.faceDepthM + OFFSET40_LOW_TROLLEY.lengthM) / 2,
+        halfW: OFFSET40_LOW_TROLLEY.widthM / 2,
+        halfD: (OFFSET40_LOW_TROLLEY.lengthM - OFFSET40_LOW_TROLLEY.faceDepthM) / 2,
+        yMin: 0.16,
+        yMax: OFFSET40_LOW_TROLLEY.frameTopY,
+        softness: 0.16,
+        style: 'honeycomb',
+      },
+    ],
+  },
+  'offset40-low-wall': {
+    // Hugo 2027-01-01 (21h15): fixed low offset WALL next to the
+    // wheeled trolley — same true-40% low honeycomb face, concrete
+    // block behind it, no wheels and no recoil. The dedicated
+    // solver branch in softBodyPhysics crushes the face in place;
+    // these primitives drive free-drive detection + backstop.
+    advisedKmh: 64,
+    backstopOffset: 12,
+    primitives: [
+      {
+        shape: 'box',
+        cx: OFFSET40_LOW_WALL.edgeX + OFFSET40_LOW_WALL.faceWidthM / 2,
+        czOff: OFFSET40_LOW_WALL.faceDepthM / 2,
+        halfW: OFFSET40_LOW_WALL.faceWidthM / 2,
+        halfD: OFFSET40_LOW_WALL.faceDepthM / 2,
+        yMin: OFFSET40_LOW_WALL.faceYMin,
+        yMax: OFFSET40_LOW_WALL.faceYMax,
+        softness: 0.45,
+        style: 'honeycomb',
+      },
+      {
+        shape: 'box',
+        cx: OFFSET40_LOW_WALL.edgeX + OFFSET40_LOW_WALL.faceWidthM / 2,
+        czOff: OFFSET40_LOW_WALL.faceDepthM + OFFSET40_LOW_WALL.blockDepthM / 2,
+        halfW: OFFSET40_LOW_WALL.blockWidthM / 2,
+        halfD: OFFSET40_LOW_WALL.blockDepthM / 2,
+        yMin: 0,
+        yMax: OFFSET40_LOW_WALL.blockTopY,
+        softness: 0.05,
+        style: 'concrete',
+      },
     ],
   },
   'truck-underride': {

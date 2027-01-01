@@ -1,4 +1,9 @@
-@import "tailwindcss";
+/* Restrict Tailwind content scanning to the app sources: automatic
+   detection scans public/ (248 MB of car model assets) and made
+   builds take 7+ minutes. */
+@import "tailwindcss" source(none);
+@source "./";
+@source "../index.html";
 
 @layer base {
   html,

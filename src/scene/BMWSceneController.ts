@@ -35,13 +35,10 @@ import {
   buildAutomotiveStudio,
   createAutomotiveStudioEnvironment,
 } from './buildStudio';
-import { buildLagoMap } from './buildLago';
-import { LAGO_SPEC, sampleLagoGroundHeight } from './lagoLayout';
-import { buildHighwayMap } from './buildHighway';
-import { buildDownhillMap, DOWNHILL_SPEC, downhillSurfaceGripAt, groundHeightAt as downhillGroundHeightAt } from './buildDownhill';
-import { HIGHWAY_SPEC } from './highwayLayout';
 import { buildForestMap } from './buildForest';
-import { forestGroundHeightAt, forestSpawnFor, forestSurfaceGripAt, type ForestVariant } from './forestLayout';
+import { CrashDummySim, type DummyAnchors } from './crashDummy';
+import { CrashDummyMesh } from './crashDummyMesh';
+import { forestGroundHeightAt, forestRoadToWorld, forestSpawnFor, forestSurfaceGripAt, queryForestRoad, type ForestVariant } from './forestLayout';
 import { ExternalObstacle, SmartTrafficManager } from './trafficAI';
 import { TrafficCarRenderer } from './trafficRenderer';
 import { GpuRainSystem } from './rainSystem';
@@ -98,7 +95,10 @@ import {
   BreakGroupEvent,
   CrashTelemetry,
   DrivingControls,
+  MdbTrolleyState,
   OBSTACLE_SPEC,
+  OffsetLowTrolleyState,
+  OffsetLowWallState,
   SoftBodyCarPhysics,
   sampleWorldGroundHeight,
 } from './softBodyPhysics';
@@ -145,6 +145,7 @@ import {
 } from './meshDeformer';
 import { AdaptedCarRig, loadAdaptedGltfBMW } from './loadGltfCar';
 import { computeArchSafeWheelPose, computeVisualWheelY } from './wheelFitment';
+import { stepHoodDynamics } from './hoodPanel';
 import {
   applyGroundCoulombFriction,
   CarHullObb,
@@ -213,6 +214,9 @@ declare global {
       resetCrash: () => void;
       stepSim: (steps: number, dt?: number) => CrashTelemetry;
       getTelemetry: () => CrashTelemetry;
+      getOffsetLowTrolleyState: () => OffsetLowTrolleyState;
+      getSideLowTrolleyState: () => MdbTrolleyState;
+      getOffsetLowWallState: () => OffsetLowWallState;
       setCamera: (preset: CameraPresetId) => void;
       setShowJBeam: (visible: boolean) => void;
       setGrabberMode: (on: boolean) => boolean;
@@ -243,18 +247,28 @@ declare global {
       getTrafficCount: () => number;
       getTrafficAudit: () => ReturnType<TrafficCarRenderer['getAudit']>;
       getTrafficState: () => Array<{
-        id: number; modelId: CarModelId; x: number; z: number; speed: number;
-        phase: string; signalLeft: boolean; signalRight: boolean; steerDeg: number;
+        id: number; modelId: CarModelId; x: number; y: number; z: number;
+        speed: number; dir: number; corridorIndex: number;
+        splineS: number; splineLateral: number; yaw: number;
+        braking: boolean; hazardsOn: boolean; crashed: boolean;
+        signalLeft: boolean; signalRight: boolean; steerDeg: number;
       }>;
-      /** Deterministically pose one traffic car mid-lane-change (verification captures). */
-      stageTrafficLaneChange: (
-        modelId: CarModelId,
-        pose: 'signal' | 'turnin' | 'mid' | 'counter' | 'settled' | 'front' | 'side',
+      /** Deterministically pose one traffic car near the player (verification captures). */
+      stageTrafficCar: (
+        pose: 'oncoming' | 'ahead' | 'side',
         aheadM?: number
       ) => boolean;
-      getMapMode: () => 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist';
-      getPlayerPos: () => { x: number; z: number };
       setTrafficEnabled: (enabled: boolean) => void;
+      getMapMode: () => 'grid' | 'forest' | 'forest-mist';
+      setSeatbelt: (on: boolean) => void;
+      getDummyState: () => {
+        mode: string; beltOn: boolean; loaded: boolean; lastDeltaV: number;
+        head: { x: number; y: number; z: number };
+        handL: { x: number; y: number; z: number };
+        handR: { x: number; y: number; z: number };
+        pelvis: { x: number; y: number; z: number };
+      };
+      getPlayerPos: () => { x: number; z: number };
       getVehicleStateSnapshot: () => {
         carModel: CarModelId;
         paintId: PaintId;
@@ -436,6 +450,8 @@ export class BMWSceneController {
   private impactType: ImpactType = 'full';
   private currentDoorAngle = 0;
   private currentHoodAngle = 0;
+  private hoodAngVel = 0;
+  private hoodDynamicsTime = 0;
   // Trunk pose invariant (2026-12-29, spare "invisible" on Mac):
   // state.trunkOpen, currentTrunkAngle and the lid meshes must agree.
   // The trunk was omitted from every transient-pose reset the hood/
@@ -571,12 +587,20 @@ export class BMWSceneController {
   private onContextLostHandler: (e: Event) => void;
   private onContextRestoredHandler: () => void;
 
-  private readonly mapMode: 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist';
+  private readonly mapMode: 'grid' | 'forest' | 'forest-mist';
+  // Crash dummy (Hugo 2027-01-01): sim + segmented mesh, belt state.
+  private readonly dummySim = new CrashDummySim();
+  private dummyMesh: CrashDummyMesh | null = null;
+  private dummyPrevCabin: { x: number; y: number; z: number } | null = null;
+  private dummyLastUpdateMs = 0;
+  private dummyReplay: Array<{ t: number; joints: Float32Array }> = [];
   private readonly rainSystem: GpuRainSystem;
   private readonly snowSystem: GpuSnowSystem;
   private readonly snowSpray: SnowSpraySystem;
   private readonly snowTracks: SnowTrackRibbons;
   private readonly trafficSnowTracks: SnowTrackRibbons;
+  // Generic-cars traffic, Forest Highway/Mist only (Hugo 2027-01-01:
+  // "Remet le traffic"; never on Grid).
   private trafficManager: SmartTrafficManager | null = null;
   private trafficRenderer: TrafficCarRenderer | null = null;
   private trafficEnabled = true;
@@ -689,7 +713,7 @@ export class BMWSceneController {
     onModelLoading?: (loading: boolean) => void,
     onVehiclesChange?: (vehicles: SpawnedVehicleInfo[]) => void,
     onSuspensionChange?: (tuning: SuspensionTuning) => void,
-    mapMode: 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist' = 'grid'
+    mapMode: 'grid' | 'forest' | 'forest-mist' = 'grid'
   ) {
     this.mapMode = mapMode;
     this.container = container;
@@ -767,7 +791,7 @@ export class BMWSceneController {
     this.cloudRenderTarget = bakeSeamlessCloudTexture(this.renderer, this.maxAniso);
 
     // High-contrast outdoor sky + sunlit clouds + dark-tarmac horizon PMREM reflections (cached per theme -> 0ms Day/Night switch!)
-    const envVariant = this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 'lago' : 'grid';
+    const envVariant = this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 'forest' : 'grid';
     this.envRenderTarget = createAutomotiveStudioEnvironment(
       this.renderer,
       initialState.studio,
@@ -802,7 +826,7 @@ export class BMWSceneController {
       0.1,
       // Giant Downhill (420 m face, 950 m descent): far plane must
       // reach the valley/mountains; other maps keep 650 (depth precision).
-      this.mapMode === 'downhill' ? 2600 : this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 2400 : 650
+      this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 2400 : 650
     );
     this.camera.position.set(...startPreset.position);
 
@@ -865,77 +889,29 @@ export class BMWSceneController {
       getCarModel(initialState.carModel).frontSignal
     );
     this.opponentMaterials = createCarMaterials(this.textures);
+    // Hugo 2026-12-31: Grid + Forest Highway/Mist only (City removed
+    // 2027-01-01 at his request).
     this.studio =
-      this.mapMode === 'lago'
-        ? buildLagoMap(
+      this.mapMode === 'forest' || this.mapMode === 'forest-mist'
+        ? buildForestMap(
+            this.scene,
+            this.textures,
+            this.isSoftwareGl,
+            this.maxAniso,
+            this.cloudRenderTarget.texture,
+            this.mapMode === 'forest-mist' ? 'mist' : 'golden'
+          )
+        : buildAutomotiveStudio(
             this.scene,
             this.textures,
             this.isSoftwareGl,
             this.maxAniso,
             this.cloudRenderTarget.texture
-          )
-        : this.mapMode === 'downhill'
-          ? buildDownhillMap(
-              this.scene,
-              this.textures,
-              this.isSoftwareGl,
-              this.maxAniso,
-              this.cloudRenderTarget.texture
-            )
-          : this.mapMode === 'forest' || this.mapMode === 'forest-mist'
-          ? buildForestMap(
-              this.scene,
-              this.textures,
-              this.isSoftwareGl,
-              this.maxAniso,
-              this.cloudRenderTarget.texture,
-              this.mapMode === 'forest-mist' ? 'mist' : 'golden'
-            )
-          : this.mapMode === 'highway'
-            ? buildHighwayMap(
-              this.scene,
-              this.textures,
-              this.isSoftwareGl,
-              this.maxAniso,
-              this.cloudRenderTarget.texture
-            )
-          : buildAutomotiveStudio(
-              this.scene,
-              this.textures,
-              this.isSoftwareGl,
-              this.maxAniso,
-              this.cloudRenderTarget.texture
-            );
+          );
 
     // Build Soft-Body Physics (primary vehicle + 2nd vehicle for Car-to-Car crashes!)
     this.physics = new SoftBodyCarPhysics();
-    if (this.mapMode === 'lago') {
-      this.physics.setLagoMapMode(true);
-      this.physics.startFreeDrive();
-      this.state.camera = 'chase';
-      const fwdX = Math.sin(LAGO_SPEC.spawnYaw);
-      const fwdZ = Math.cos(LAGO_SPEC.spawnYaw);
-      this.chaseDirX = fwdX;
-      this.chaseDirZ = fwdZ;
-      this.camera.position.set(
-        LAGO_SPEC.spawnX - fwdX * 6.5,
-        LAGO_SPEC.spawnY + 2.25,
-        LAGO_SPEC.spawnZ - fwdZ * 6.5
-      );
-      this.controls.target.set(
-        LAGO_SPEC.spawnX + fwdX * 4.5,
-        LAGO_SPEC.spawnY + 0.95,
-        LAGO_SPEC.spawnZ + fwdZ * 4.5
-      );
-      this.controls.update();
-    } else if (this.mapMode === 'downhill') {
-      this.physics.setDownhillMapMode(true);
-      this.physics.startFreeDrive();
-      this.state.camera = 'chase';
-      this.camera.position.set(DOWNHILL_SPEC.spawn.x, DOWNHILL_SPEC.spawn.y + 2.25, DOWNHILL_SPEC.spawn.z - 6.6);
-      this.controls.target.set(DOWNHILL_SPEC.spawn.x, DOWNHILL_SPEC.spawn.y + 0.95, DOWNHILL_SPEC.spawn.z + 5.0);
-      this.controls.update();
-    } else if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
+    if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
       const variant: ForestVariant = this.mapMode === 'forest-mist' ? 'mist' : 'golden';
       this.physics.setForestMapMode(true, variant);
       this.physics.startFreeDrive();
@@ -948,28 +924,25 @@ export class BMWSceneController {
       this.camera.position.set(fSpawn.x - fwdX * 6.5, fSpawn.y + 2.25, fSpawn.z - fwdZ * 6.5);
       this.controls.target.set(fSpawn.x + fwdX * 4.5, fSpawn.y + 0.95, fSpawn.z + fwdZ * 4.5);
       this.controls.update();
-    } else if (this.mapMode === 'highway') {
-      this.physics.setHighwayMapMode(true);
-      this.physics.startFreeDrive();
-      this.state.camera = 'chase';
-      this.camera.position.set(HIGHWAY_SPEC.spawnX, 2.25, HIGHWAY_SPEC.spawnZ - 6.6);
-      this.controls.target.set(HIGHWAY_SPEC.spawnX, 0.95, HIGHWAY_SPEC.spawnZ + 5.0);
-      this.controls.update();
     } else {
       this.physics.enableWorldObstacles = true;
     }
+    // Crash dummy in every car/map.
+    this.dummyMesh = new CrashDummyMesh();
+    this.scene.add(this.dummyMesh.group);
 
-    // Ultra-smart real-model AI traffic on both Lago di Sera and Endless Highway!
-    if (this.mapMode === 'lago' || this.mapMode === 'highway') {
-      const count =
-        this.mapMode === 'highway'
-          ? this.isSoftwareGl ? 9 : 12
-          : this.isSoftwareGl ? 7 : 10;
+    // Generic-cars traffic on Forest Highway + Forest Mist only
+    // (Hugo 2027-01-01). 14 cars (7 per direction) on the 2,812 m
+    // loop; software-GL captures run a lighter fleet. Renderer culls
+    // past 520 m (LOD tiers near/mid/far inside that).
+    if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
+      const count = this.isSoftwareGl ? 10 : 14;
       this.trafficManager = new SmartTrafficManager(this.mapMode, count);
       this.trafficRenderer = new TrafficCarRenderer(this.scene, this.textures.contactShadow);
       this.trafficRenderer.setNightMode(initialState.studio !== 'daylight');
-      this.trafficRenderer.sync(this.trafficManager.agents, 0, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
+      this.trafficRenderer.sync(this.trafficManager.agents, 0, this.camera.position.x, this.camera.position.z, 520);
     }
+
     this.gpuSkin = new JBeamGpuSkinningState(
       this.physics.nodes.length,
       this.physics.getNodeRestPositions()
@@ -1039,9 +1012,9 @@ export class BMWSceneController {
     // coronas nearly vanish (day boost 0.45 read as headlights-on at
     // dusk on Mac). Snow day keeps its visibility boost below.
     this.atmoHeadlightBoost =
-      initialState.studio === 'midnight' ? 1.25 : initialState.studio === 'dark' ? 0.95 : this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.06 : 0.45;
+      initialState.studio === 'midnight' ? 1.25 : initialState.studio === 'dark' ? 0.95 : this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.06 : 0.45;
     this.atmoTailLightBoost =
-      initialState.studio === 'midnight' ? 1.4 : initialState.studio === 'dark' ? 1.05 : this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.12 : 0.35;
+      initialState.studio === 'midnight' ? 1.4 : initialState.studio === 'dark' ? 1.05 : this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.12 : 0.35;
     const regAtmo = (get: () => number, set: (v: number) => void) =>
       this.atmosphere.registerNumber(get, set);
     regAtmo(() => this.atmoSaturation, (v) => {
@@ -1290,6 +1263,9 @@ export class BMWSceneController {
       resetCrash: () => this.resetCrash(),
       stepSim: (steps, dt = 1 / 60) => this.stepCrashSynchronously(steps, dt),
       getTelemetry: () => this.physics.getTelemetry(),
+      getOffsetLowTrolleyState: () => ({ ...this.physics.getOffsetLowTrolleyState() }),
+      getSideLowTrolleyState: () => ({ ...this.physics.getSideLowTrolleyState() }),
+      getOffsetLowWallState: () => ({ ...this.physics.getOffsetLowWallState() }),
       setCamera: (preset) => this.snapCameraPreset(preset),
       setShowJBeam: (visible) => this.setShowJBeam(visible),
       setGrabberMode: (on) => this.setGrabberMode(on),
@@ -1358,67 +1334,78 @@ export class BMWSceneController {
           id: a.id,
           modelId: a.modelId,
           x: a.x,
+          y: a.y,
           z: a.z,
           speed: a.speed,
-          phase: a.laneChangePhase,
+          dir: a.dir,
+          corridorIndex: a.corridorIndex,
+          splineS: a.splineS,
+          splineLateral: a.splineLateral,
+          yaw: a.yaw,
+          braking: a.braking,
+          hazardsOn: a.hazardsOn,
+          crashed: a.crashed,
           signalLeft: a.signalLeft,
           signalRight: a.signalRight,
           steerDeg: (a.steerAngleRad * 180) / Math.PI,
         })),
-      stageTrafficLaneChange: (modelId, pose, aheadM = 13) => {
+      stageTrafficCar: (pose, aheadM = 26) => {
         if (!this.trafficManager || !this.trafficRenderer) return false;
-        const agent = this.trafficManager.agents.find((a) => a.modelId === modelId);
-        if (!agent) return false;
-        // Park every other traffic car far away, stage this one ahead-left
-        // of the player changing from lane 1 (-7.25) to lane 0 (-3.45).
+        const playerQ = queryForestRoad(this.physics.cabinCenterX, this.physics.cabinCenterZ);
+        const playerDir = this.mapMode === 'forest-mist' ? -1 : 1;
+        // Park every other traffic car far around the loop.
         for (const a of this.trafficManager.agents) {
-          if (a !== agent) {
-            a.z = this.physics.cabinCenterZ + 320;
-            a.signalLeft = false;
-            a.signalRight = false;
-          }
+          a.splineS = playerQ.s + playerDir * 900;
+          const p = forestRoadToWorld(a.splineS, a.splineLateral);
+          a.x = p.x; a.y = p.y; a.z = p.z;
+          a.signalLeft = false;
+          a.signalRight = false;
         }
-        const poses = {
-          signal: { x: -7.25, yaw: 0, steer: 0, phase: 'signaling' as const, signal: true },
-          turnin: { x: -6.9, yaw: 0.05, steer: 0.19, phase: 'changing' as const, signal: true },
-          mid: { x: -5.35, yaw: 0.07, steer: 0.1, phase: 'changing' as const, signal: true },
-          counter: { x: -3.8, yaw: 0.02, steer: -0.09, phase: 'changing' as const, signal: true },
-          settled: { x: -3.45, yaw: 0, steer: 0, phase: 'none' as const, signal: false },
-          // Oncoming across the median, front indicators facing the camera.
-          front: { x: 3.45, yaw: Math.PI, steer: 0.16, phase: 'changing' as const, signal: true },
-          // Beside the player in the fast lane, steered front wheel in profile.
-          side: { x: -3.45, yaw: 0.06, steer: 0.22, phase: 'changing' as const, signal: true },
-        }[pose];
-        agent.corridorIndex = pose === 'front' ? 1 : 0;
-        agent.dir = pose === 'front' ? -1 : 1;
-        agent.laneIndex = pose === 'settled' ? 0 : 1;
-        agent.targetLaneIndex = 0;
-        agent.x = poses.x;
-        agent.y = 0;
-        agent.z = this.physics.cabinCenterZ + aheadM;
-        agent.yaw = poses.yaw;
-        agent.speed = 24;
-        agent.vx = 0;
-        agent.vz = 24;
-        agent.laneChangePhase = poses.phase;
-        agent.signalLeft = poses.signal;
+        const wantDir = pose === 'oncoming' ? -playerDir : playerDir;
+        const agent = this.trafficManager.agents.find((a) => a.dir === wantDir);
+        if (!agent) return false;
+        const sPos = playerQ.s + playerDir * aheadM;
+        const lat = agent.corridorIndex === 0 ? -2.45 : 2.45;
+        const p = forestRoadToWorld(sPos, lat);
+        agent.splineS = sPos;
+        agent.splineLateral = lat;
+        agent.x = p.x;
+        agent.y = p.y;
+        agent.z = p.z;
+        agent.yaw = agent.dir === 1 ? p.yaw : p.yaw + Math.PI;
+        agent.speed = 16;
+        agent.vx = Math.sin(agent.yaw) * 16;
+        agent.vz = Math.cos(agent.yaw) * 16;
+        agent.laneChangePhase = 'none';
+        agent.signalLeft = false;
         agent.signalRight = false;
         agent.hazardsOn = false;
         agent.crashed = false;
         agent.impacts.length = 0;
-        agent.steerAngleRad = poses.steer;
+        agent.steerAngleRad = 0.12;
         agent.wheelSpinRad = 0.7;
         agent.braking = false;
         agent.brakeIntensity = 0;
         this.trafficPoseFrozen = true;
-        this.trafficClockSec = 0; // blink-on phase
-        this.trafficRenderer.sync(this.trafficManager.agents, 0, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
+        this.trafficClockSec = 0;
+        this.trafficRenderer.sync(this.trafficManager.agents, 0, this.camera.position.x, this.camera.position.z, 520);
         this.requestRender();
         return true;
       },
-      getMapMode: () => this.mapMode,
-      getPlayerPos: () => ({ x: this.physics.cabinCenterX, z: this.physics.cabinCenterZ }),
       setTrafficEnabled: (enabled) => this.setTrafficEnabled(enabled),
+      getMapMode: () => this.mapMode,
+      setSeatbelt: (on) => this.setSeatbelt(on),
+      getDummyState: () => ({
+        mode: this.dummySim.mode,
+        beltOn: this.dummySim.beltOn,
+        loaded: this.dummyMesh?.loaded ?? false,
+        lastDeltaV: this.dummySim.lastDeltaV,
+        head: { ...this.dummySim.joints.head },
+        handL: { ...this.dummySim.joints.handL },
+        handR: { ...this.dummySim.joints.handR },
+        pelvis: { ...this.dummySim.joints.pelvis },
+      }),
+      getPlayerPos: () => ({ x: this.physics.cabinCenterX, z: this.physics.cabinCenterZ }),
       setWeather: (weather) => this.setWeather(weather),
       stepAtmosphereSeconds: (seconds) => {
         const steps = Math.max(0, Math.min(3600, Math.round(seconds * 30)));
@@ -1555,6 +1542,7 @@ export class BMWSceneController {
         this.state.steerDeg = deg;
         this.currentSteerRad = THREE.MathUtils.degToRad(deg);
         this.applySteerPose(this.currentSteerRad);
+        if (this.physics.phase === 'idle') this.updateDummy(1 / 60);
         this.renderFrame();
       },
     };
@@ -1635,14 +1623,8 @@ export class BMWSceneController {
       mats.applyLightMode(this.state.lightMode);
 
       const phys = new SoftBodyCarPhysics();
-      if (this.mapMode === 'lago') {
-        phys.setLagoMapMode(true);
-      } else if (this.mapMode === 'downhill') {
-        phys.setDownhillMapMode(true);
-      } else if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
+      if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
         phys.setForestMapMode(true, this.mapMode === 'forest-mist' ? 'mist' : 'golden');
-      } else if (this.mapMode === 'highway') {
-        phys.setHighwayMapMode(true);
       } else {
         phys.enableWorldObstacles = true;
       }
@@ -1754,6 +1736,7 @@ export class BMWSceneController {
     this.hoodPoseFrozen = false;
     this.currentDoorAngle = 0;
     this.currentHoodAngle = 0;
+        this.hoodAngVel = 0;
     this.currentTrunkAngle = 0;
     this.state.steerDeg = 0;
     this.currentSteerRad = 0;
@@ -2234,6 +2217,7 @@ export class BMWSceneController {
     this.hoodPoseFrozen = false;
     this.currentDoorAngle = 0;
     this.currentHoodAngle = 0;
+        this.hoodAngVel = 0;
     this.currentTrunkAngle = 0;
     this.state.steerDeg = 0;
     this.currentSteerRad = 0;
@@ -2280,15 +2264,17 @@ export class BMWSceneController {
       } else {
         this.physics.spawnAt(keepX, keepZ, keepYaw);
       }
-      if (wasDriving || this.mapMode === 'lago' || this.mapMode === 'highway' || this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
+      if (wasDriving || this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
         this.physics.phase = 'driving';
       }
-    } else if (this.mapMode === 'lago' || this.mapMode === 'highway' || this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
+    } else if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
       this.physics.startFreeDrive();
     } else {
       this.physics.reset();
       this.crashAudio.updateEngineSound(820, 0, false);
     }
+    this.dummySim.reset();
+    this.dummyPrevCabin = null;
 
     this.activeEntry = entry;
     this.activeModelId = id;
@@ -2446,6 +2432,7 @@ export class BMWSceneController {
     this.state.wheelSpin = false;
     this.currentDoorAngle = 0;
     this.currentHoodAngle = 0;
+        this.hoodAngVel = 0;
     this.currentTrunkAngle = 0;
     this.applyDoorPose(0);
     this.applyHoodPose(0);
@@ -2501,6 +2488,7 @@ export class BMWSceneController {
       this.impactType === 'bumps' ||
       isCrashExtensionType(this.impactType) ||
       this.impactType === 'side-mdb' ||
+      this.impactType === 'side-impact-low' ||
       this.impactType === 'side-pole' ||
       this.impactType === 'c2c-headon' ||
       this.impactType === 'c2c-tbone';
@@ -2577,6 +2565,8 @@ export class BMWSceneController {
     this.clearCameraShakeOffset();
     this.physics.setImpactType(this.impactType);
     placeCar();
+    this.dummySim.reset();
+    this.dummyPrevCabin = null;
     this.userOrbitedDuringCrash = false;
     this.hasPrevFollow = false;
 
@@ -2658,16 +2648,19 @@ export class BMWSceneController {
     this.hoodPoseFrozen = false;
     this.currentDoorAngle = 0;
     this.currentHoodAngle = 0;
+        this.hoodAngVel = 0;
     this.currentTrunkAngle = 0;
     this.state.steerDeg = 0;
     this.currentSteerRad = 0;
     this.state.wheelSpin = false;
 
-    if (this.mapMode === 'lago' || this.mapMode === 'highway' || this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
+    if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') {
       this.physics.startFreeDrive();
     } else {
       this.physics.reset();
     }
+    this.dummySim.reset();
+    this.dummyPrevCabin = null;
     this.shadowDirty = true;
     this.gpuSkin.reset();
     this.hideOpponentCar();
@@ -2701,7 +2694,7 @@ export class BMWSceneController {
     this.autoHazardsDismissed = false;
     this.autoSlowMoTriggered = false;
     this.autoSlowMoElapsed = 0;
-    const resetYaw = this.mapMode === 'lago' ? LAGO_SPEC.spawnYaw : this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? forestSpawnFor(this.mapMode === 'forest-mist' ? 'mist' : 'golden').yaw : 0;
+    const resetYaw = this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? forestSpawnFor(this.mapMode === 'forest-mist' ? 'mist' : 'golden').yaw : 0;
     this.chaseDirX = Math.sin(resetYaw);
     this.chaseDirZ = Math.cos(resetYaw);
     this.updateVehicleLighting();
@@ -2709,25 +2702,13 @@ export class BMWSceneController {
     this.clearCameraShakeOffset();
     this.studio.setImpactType(this.impactType);
     const sx =
-      this.mapMode === 'lago'
-        ? LAGO_SPEC.spawnX
-        : this.mapMode === 'highway'
-          ? HIGHWAY_SPEC.spawnX
-          : this.mapMode === 'downhill'
-            ? DOWNHILL_SPEC.spawn.x
-            : this.mapMode === 'forest' || this.mapMode === 'forest-mist'
-              ? forestSpawnFor(this.mapMode === 'forest-mist' ? 'mist' : 'golden').x
-              : 0;
+      this.mapMode === 'forest' || this.mapMode === 'forest-mist'
+        ? forestSpawnFor(this.mapMode === 'forest-mist' ? 'mist' : 'golden').x
+        : 0;
     const sz =
-      this.mapMode === 'lago'
-        ? LAGO_SPEC.spawnZ
-        : this.mapMode === 'highway'
-          ? HIGHWAY_SPEC.spawnZ
-          : this.mapMode === 'downhill'
-            ? DOWNHILL_SPEC.spawn.z
-            : this.mapMode === 'forest' || this.mapMode === 'forest-mist'
-              ? forestSpawnFor(this.mapMode === 'forest-mist' ? 'mist' : 'golden').z
-              : 0;
+      this.mapMode === 'forest' || this.mapMode === 'forest-mist'
+        ? forestSpawnFor(this.mapMode === 'forest-mist' ? 'mist' : 'golden').z
+        : 0;
     this.studio.updateCarShadow(sx, sz, 1, 0, resetYaw);
 
     if (this.activeEntry) {
@@ -2748,9 +2729,10 @@ export class BMWSceneController {
     }
 
     if (this.trafficManager && this.trafficRenderer) {
-      this.trafficManager.reset(sz);
+      this.trafficManager.reset();
       this.trafficCollisionCooldown = 0;
-      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
+      this.trafficPoseFrozen = false;
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, 520);
     }
     if (this.showJBeam) {
       this.jbeamVisualizer.update(this.physics);
@@ -2869,7 +2851,7 @@ export class BMWSceneController {
         a.pitchRad = snap.pitchRad; a.rollRad = snap.rollRad;
         a.hazardsOn = snap.hazardsOn;
       }
-      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, 520);
     }
     this.activeEntry?.rig.hazardLights.setState(this.state.hazardsOn);
     // Drop recorded damage/detached overrides and restore live debris,
@@ -2934,6 +2916,7 @@ export class BMWSceneController {
 
   private clearReplayRecording(): void {
     if (this.replayActive) this.stopReplay();
+    this.dummyReplay = [];
     this.replayBuffer?.clear();
     this.replayRecordClockSec = 0;
     this.replayRecordAccSec = 0;
@@ -2997,6 +2980,19 @@ export class BMWSceneController {
     out[d + 23] = phys.hasImpacted ? 1 : 0;
     out[d + 24] = this.spoiler.state.lift01;
     out[d + 25] = this.spoiler.state.angleDeg;
+    // Low-obstacle trio (Hugo 2027-01-01): trolley/wall poses replay
+    // with the car — approach intact, crush only at impact.
+    const sideTrolley = phys.getSideLowTrolleyState();
+    out[d + 26] = sideTrolley.x;
+    out[d + 27] = sideTrolley.z;
+    out[d + 28] = sideTrolley.crushM;
+    out[d + 29] = sideTrolley.wheelSpinRad;
+    const offsetTrolley = phys.getOffsetLowTrolleyState();
+    out[d + 30] = offsetTrolley.offsetZ;
+    out[d + 31] = offsetTrolley.crushM;
+    out[d + 32] = offsetTrolley.wheelSpinRad;
+    out[d + 33] = offsetTrolley.frameBendRad;
+    out[d + 34] = phys.getOffsetLowWallState().crushM;
     this.crashEffects.captureReplayDebris(out);
   }
 
@@ -3059,34 +3055,6 @@ export class BMWSceneController {
     this.replayRecordAccSec = 0;
     if (!this.replayNodeScratch) this.replayNodeScratch = new Float32Array(nodeCount * 3);
     this.physics.copyNodePositions(this.replayNodeScratch);
-    let trafficCount = 0;
-    if (this.trafficEnabled && this.trafficManager) {
-      const px = this.physics.cabinCenterX;
-      const pz = this.physics.cabinCenterZ;
-      const agents = this.trafficManager.agents;
-      // Nearest-first selection into the preallocated scratch (no alloc).
-      const order = this.replayOrderScratch;
-      order.length = agents.length;
-      for (let i = 0; i < agents.length; i++) order[i] = i;
-      order.sort((a, b) => {
-        const da = (agents[a].x - px) ** 2 + (agents[a].z - pz) ** 2;
-        const db = (agents[b].x - px) ** 2 + (agents[b].z - pz) ** 2;
-        return da - db;
-      });
-      trafficCount = Math.min(REPLAY_MAX_TRAFFIC, agents.length);
-      for (let c = 0; c < trafficCount; c++) {
-        const a = agents[order[c]];
-        const b = c * REPLAY_TRAFFIC_STRIDE;
-        this.replayRecordTrafficScratch[b] = a.id;
-        this.replayRecordTrafficScratch[b + 1] = a.x;
-        this.replayRecordTrafficScratch[b + 2] = a.y;
-        this.replayRecordTrafficScratch[b + 3] = a.z;
-        this.replayRecordTrafficScratch[b + 4] = a.yaw;
-        this.replayRecordTrafficScratch[b + 5] = a.pitchRad;
-        this.replayRecordTrafficScratch[b + 6] = a.rollRad;
-        this.replayRecordTrafficScratch[b + 7] = a.hazardsOn ? 1 : 0;
-      }
-    }
     const speedKmh =
       this.physics.phase === 'driving'
         ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
@@ -3102,6 +3070,27 @@ export class BMWSceneController {
       ns[i * 3 + 2] = nodes[i].abrasion;
     }
     this.captureReplayVisual(this.replayRecordVisualScratch);
+    let trafficCount = 0;
+    if (this.trafficEnabled && this.trafficManager) {
+      const agents = this.trafficManager.agents;
+      trafficCount = Math.min(REPLAY_MAX_TRAFFIC, agents.length);
+      for (let c = 0; c < trafficCount; c++) {
+        const a = agents[c];
+        const b = c * REPLAY_TRAFFIC_STRIDE;
+        this.replayRecordTrafficScratch[b] = a.id;
+        this.replayRecordTrafficScratch[b + 1] = a.x;
+        this.replayRecordTrafficScratch[b + 2] = a.y;
+        this.replayRecordTrafficScratch[b + 3] = a.z;
+        this.replayRecordTrafficScratch[b + 4] = a.yaw;
+        this.replayRecordTrafficScratch[b + 5] = a.pitchRad;
+        this.replayRecordTrafficScratch[b + 6] = a.rollRad;
+        this.replayRecordTrafficScratch[b + 7] = a.hazardsOn ? 1 : 0;
+      }
+    }
+    this.dummyReplay.push({ t: this.replayRecordClockSec, joints: this.dummySim.snapshot() });
+    while (this.dummyReplay.length > 0 && this.replayRecordClockSec - this.dummyReplay[0].t > 16) {
+      this.dummyReplay.shift();
+    }
     this.replayBuffer.push(
       this.replayRecordClockSec,
       this.replayNodeScratch,
@@ -3140,7 +3129,6 @@ export class BMWSceneController {
       this.stopReplay();
       return;
     }
-    this.physics.applyNodePositions(this.replayNodeScratch);
     if (this.trafficManager && this.trafficRenderer) {
       for (let c = 0; c < meta.trafficCount; c++) {
         const b = c * REPLAY_TRAFFIC_STRIDE;
@@ -3155,8 +3143,9 @@ export class BMWSceneController {
         agent.rollRad = this.replayTrafficScratch[b + 6];
         agent.hazardsOn = this.replayTrafficScratch[b + 7] > 0.5;
       }
-      this.trafficRenderer.sync(this.trafficManager.agents, this.replayTimeSec, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
+      this.trafficRenderer.sync(this.trafficManager.agents, this.replayTimeSec, this.camera.position.x, this.camera.position.z, 520);
     }
+    this.physics.applyNodePositions(this.replayNodeScratch);
     const blinkOn = Math.floor(this.replayTimeSec * 2.6) % 2 === 0;
     this.activeEntry?.rig.hazardLights.setState(meta.hazardsOn && blinkOn);
     // Recorded visual state first (damage override + detached panels
@@ -3171,10 +3160,33 @@ export class BMWSceneController {
     this.applyReplayWheels(visual);
     this.activeEntry?.rigidAnchors.applyReplayAnchors(visual);
     this.crashEffects.applyReplayDebris(visual);
+    if (this.dummyMesh && this.dummyReplay.length > 0) {
+      let best = this.dummyReplay[0];
+      for (const f of this.dummyReplay) {
+        if (Math.abs(f.t - this.replayTimeSec) < Math.abs(best.t - this.replayTimeSec)) best = f;
+      }
+      this.dummySim.restore(best.joints);
+      this.dummyMesh.update(this.dummySim, this.state.camera === 'cockpit');
+    }
     const d = REPLAY_DAMAGE_OFFSET;
     this.materials.applyCrashDamage(visual[d], visual[d + 1], visual[d + 2], visual[d + 3]);
     this.materials.setDrivingLights(visual[d + 7] > 0.5, visual[d + 8] > 0.5);
     this.activeEntry?.rig.airbags.setDeploy(visual[d + 5], visual[d + 6]);
+    this.studio.updateSideLowTrolley({
+      ...this.physics.getSideLowTrolleyState(),
+      x: visual[d + 26],
+      z: visual[d + 27],
+      crushM: visual[d + 28],
+      wheelSpinRad: visual[d + 29],
+    });
+    this.studio.updateOffsetLowTrolley({
+      ...this.physics.getOffsetLowTrolleyState(),
+      offsetZ: visual[d + 30],
+      crushM: visual[d + 31],
+      wheelSpinRad: visual[d + 32],
+      frameBendRad: visual[d + 33],
+    });
+    this.studio.updateOffsetLowWall({ crushM: visual[d + 34] });
     this.activeEntry?.rig.spoiler?.setPose(visual[d + 24], visual[d + 25]);
     if (this.activeEntry?.rig.steeringWheel) {
       this.activeEntry.rig.steeringWheel.rotation.z = -visual[d + 9] * 4.5;
@@ -3336,9 +3348,7 @@ export class BMWSceneController {
   }
 
   private throwableGroundY(x: number, z: number): number {
-    if (this.mapMode === 'lago') return sampleLagoGroundHeight(x, z);
     if (this.mapMode === 'forest' || this.mapMode === 'forest-mist') return forestGroundHeightAt(x, z);
-    if (this.mapMode === 'downhill') return downhillGroundHeightAt(x, z);
     if (this.mapMode === 'grid') return sampleWorldGroundHeight(x, z);
     return 0;
   }
@@ -3757,7 +3767,7 @@ export class BMWSceneController {
         z: ray.origin.z + ray.dir.z * t,
       };
       const groundY =
-        this.mapMode === 'lago' ? sampleLagoGroundHeight(raw.x, raw.z) + 0.06 : this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? forestGroundHeightAt(raw.x, raw.z) + 0.06 : 0.06;
+        this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? forestGroundHeightAt(raw.x, raw.z) + 0.06 : 0.06;
       this.grabberTarget = clampGrabTarget(raw, this.grabberStart, groundY);
       this.updateGrabberVisuals();
       this.requestRender();
@@ -3866,6 +3876,9 @@ export class BMWSceneController {
         }
       }
       this.crashEffects.step(dt, this.physics);
+      // Deterministic stepping also advances the dummy (ejection /
+      // sprawl verification without real-time time dilation).
+      this.updateDummy(dt, true);
     }
     this.clearCameraShakeOffset();
     const telemetry = this.syncVisualsFromPhysics(dt, true, false);
@@ -3978,7 +3991,7 @@ export class BMWSceneController {
       // setWeather re-begins from the same displayed state toward the
       // same target (same tick: no jump, no double fade).
       this.beginAtmosphereTransition(() => {
-        const envVariant = this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 'lago' : 'grid';
+        const envVariant = this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 'forest' : 'grid';
         let cachedEnv = this.envRenderTargetCache.get(`${envVariant}:${next.studio}`);
         if (!cachedEnv) {
           cachedEnv = createAutomotiveStudioEnvironment(
@@ -3995,7 +4008,7 @@ export class BMWSceneController {
         this.applyQualityAndResolution();
         this.applyAtmosphereTargets(next.studio, this.weather);
         this.trafficRenderer?.setNightMode(next.studio !== 'daylight');
-        this.studio.setWeather?.(this.weather);
+            this.studio.setWeather?.(this.weather);
         this.updateVehicleLighting();
         this.shadowDirty = true;
       });
@@ -4059,6 +4072,9 @@ export class BMWSceneController {
 
     if (prev.hoodOpen !== next.hoodOpen) {
       this.hoodPoseFrozen = false;
+      // Latch release pop: the hood jumps off its striker before
+      // the struts take over (hoodPanel dynamics).
+      if (next.hoodOpen && this.currentHoodAngle < 0.02) this.hoodAngVel = 0.35;
       if (this.isSoftwareGl && this.physics.phase === 'idle') {
         this.currentHoodAngle = next.hoodOpen ? HOOD_OPEN_ANGLE_RAD : 0;
         this.applyHoodPose(this.currentHoodAngle);
@@ -4067,7 +4083,7 @@ export class BMWSceneController {
 
     if (prev.trunkOpen !== next.trunkOpen) {
       if (this.isSoftwareGl && this.physics.phase === 'idle') {
-        this.currentTrunkAngle = next.trunkOpen ? TRUNK_OPEN_ANGLE_RAD : 0;
+        this.currentTrunkAngle = next.trunkOpen ? this.trunkOpenAngleRad() : 0;
         this.applyTrunkPose(this.currentTrunkAngle);
       }
     }
@@ -4140,7 +4156,7 @@ export class BMWSceneController {
                 ? OBSTACLE_SPEC.bumps.backstopOffset
                 : type === 'pole' || type === 'side-pole'
                   ? 5.0
-                  : type === 'side-mdb' || type === 'c2c-headon' || type === 'c2c-tbone'
+                  : type === 'side-mdb' || type === 'side-impact-low' || type === 'c2c-headon' || type === 'c2c-tbone'
                     ? 12.0
                     : 0;
     return GRID_MAP_SPEC.wallFrontZ + offset;
@@ -4194,8 +4210,6 @@ export class BMWSceneController {
 
     const hasPole =
       !phys.enableWorldObstacles &&
-      !phys.lagoMapMode &&
-      !phys.highwayMapMode &&
       !phys.forestMapMode &&
       (phys.impactType === 'pole' || phys.impactType === 'side-pole');
     const poleX = phys.laneOffsetX;
@@ -4267,9 +4281,7 @@ export class BMWSceneController {
 
       // Dynamic floor height: full tire radius when upright, settling down to sidewall thickness (~0.155m) when tipped flat!
       const tiltMag = Math.min(1, Math.abs(Math.sin(w.pivot.rotation.z)));
-      const terrainY = phys.lagoMapMode
-        ? sampleLagoGroundHeight(w.pivot.position.x, w.pivot.position.z)
-        : phys.forestMapMode
+      const terrainY = phys.forestMapMode
           ? forestGroundHeightAt(w.pivot.position.x, w.pivot.position.z)
           : 0;
       const groundY = terrainY + THREE.MathUtils.lerp(w.radius, 0.155, tiltMag);
@@ -4436,10 +4448,18 @@ export class BMWSceneController {
     this.shadowDirty = true;
   }
 
-  private applyTrunkPose(angle: number): void {
+  /** Tailgate (pickup) opens to horizontal; trunk lids to 0.85 rad. */
+  private trunkOpenAngleRad(): number {
+    return this.activeEntry?.rig.trunkHingeMode === 'tailgate' ? 1.45 : TRUNK_OPEN_ANGLE_RAD;
+  }
+
+  private applyTrunkPose(angleIn: number): void {
     if (!this.activeEntry) return;
     const hinge = this.activeEntry.rig.trunkHinge;
     if (!hinge) return;
+    // Lid: rear edge swings up (+angle). Tailgate: top edge swings
+    // rearward/down around the low hinge (-angle), ending horizontal.
+    const angle = this.activeEntry.rig.trunkHingeMode === 'tailgate' ? -angleIn : angleIn;
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
     const py = hinge.y - (hinge.y * cos - hinge.z * sin);
@@ -4584,8 +4604,6 @@ export class BMWSceneController {
     const stayInChaseCamera =
       this.physics.phase === 'idle' ||
       this.physics.phase === 'driving' ||
-      this.mapMode === 'highway' ||
-      this.mapMode === 'lago' ||
       this.mapMode === 'forest' ||
       this.mapMode === 'forest-mist' ||
       this.physics.isFreeDriveActive;
@@ -4741,9 +4759,13 @@ export class BMWSceneController {
 
     let desiredBaseFov = isBeamObstacle ? 40 : 36;
 
-    if (type === 'side-mdb') {
-      // Euro NCAP Side AE-MDB camera: elevated 3/4 lab view framing BOTH the BMW driver side and the incoming trolley!
-      const mdb = this.physics.getMdbState();
+    if (type === 'side-mdb' || type === 'side-impact-low') {
+      // Side barrier camera: elevated 3/4 lab view framing BOTH the
+      // driver side and the incoming trolley (arena or low lane).
+      const mdb =
+        type === 'side-impact-low'
+          ? this.physics.getSideLowTrolleyState()
+          : this.physics.getMdbState();
       const midX = 0.5 * (cx + Math.min(cx + 5.5, mdb.x));
       _targetCamPos.set(midX + 4.4, 3.05, cz - 7.4);
       _targetLookAt.set(midX + 0.35, 0.78, cz + 0.15);
@@ -4923,7 +4945,8 @@ export class BMWSceneController {
       const wheelAirborne =
         phys.phase === 'driving' && isUpright && !phys.wheelGrounded[cornerIdx];
       const minY = wheelAirborne
-        ? -Infinity
+        ? // Hang at droop under the arch (never stretch to ground).
+          w.baseY + sprungArchDeltaY - 0.18
         : isUpright
           ? drivingGroundY +
             (hub.suspensionHealth === 'collapsed' ? w.radius * 0.66 : w.radius * 0.88)
@@ -4937,7 +4960,14 @@ export class BMWSceneController {
         groundY: drivingGroundY,
         radius: w.radius,
         minY,
-        applyGroundFloor: isUpright && phys.phase === 'driving' && !wheelAirborne,
+        // Ground floor only when the ground is within suspension
+        // travel of the arch; otherwise the wheel hangs at droop
+        // instead of stretching to a ground metres below (Downhill).
+        applyGroundFloor:
+          isUpright &&
+          phys.phase === 'driving' &&
+          !wheelAirborne &&
+          drivingGroundY > w.baseY + sprungArchDeltaY - 0.3,
       });
 
       const worldX =
@@ -5141,7 +5171,9 @@ export class BMWSceneController {
     const haloScale =
       this.activeModelId === 'apex-luxury-sedan' ||
       this.activeModelId === 'apex-muscle-demon' ||
-      this.activeModelId === 'apex-classic-sedan'
+      this.activeModelId === 'apex-classic-sedan' ||
+      this.activeModelId === 'apex-classic-hatch' ||
+      this.activeModelId === 'apex-offroad-pickup'
         ? 0.55
         : 1;
     setHaloSprite(this.headlightSpriteL, hlHalo * healthL * haloScale, 0.42 * bokehScale * haloScale);
@@ -5160,7 +5192,8 @@ export class BMWSceneController {
     if (!anyHeadlightOn && tailIntensity <= 0.2) return;
 
     const isSuv = this.activeModelId === 'bmw-x7-m60i';
-    const yLift = isSuv ? 0.24 : 0;
+    const isPickup = this.activeModelId === 'apex-offroad-pickup';
+    const yLift = isSuv ? 0.24 : isPickup ? 0.38 : 0;
 
     // Position the vehicle lighting rig onto the active vehicle's live chassis pose
     const pose = this.physics.livePose;
@@ -5176,14 +5209,15 @@ export class BMWSceneController {
     this.vehicleLightGroup.quaternion.setFromRotationMatrix(_wheelRotMat);
 
     const hlY = 0.72 + yLift;
-    this.headlightSpotL.position.set(0.68, hlY, 2.24);
-    this.headlightSpotR.position.set(-0.68, hlY, 2.24);
-    this.headlightSpriteL.position.set(0.68, hlY, 2.30);
-    this.headlightSpriteR.position.set(-0.68, hlY, 2.30);
+    const hlX = isPickup ? 0.8 : 0.68;
+    this.headlightSpotL.position.set(hlX, hlY, 2.24);
+    this.headlightSpotR.position.set(-hlX, hlY, 2.24);
+    this.headlightSpriteL.position.set(hlX, hlY, 2.3);
+    this.headlightSpriteR.position.set(-hlX, hlY, 2.3);
 
-    const tlY = isSuv ? 1.08 : 0.85;
-    const tlZ = isSuv ? -2.36 : -2.26;
-    const tlX = isSuv ? 0.68 : 0.62;
+    const tlY = isPickup ? 1.13 : isSuv ? 1.08 : 0.85;
+    const tlZ = isPickup ? -3.45 : isSuv ? -2.36 : -2.26;
+    const tlX = isPickup ? 0.9 : isSuv ? 0.68 : 0.62;
     this.taillightGlowLight.position.set(0, tlY - 0.06, tlZ - 0.14);
     this.taillightSpriteL.position.set(tlX, tlY, tlZ);
     this.taillightSpriteR.position.set(-tlX, tlY, tlZ);
@@ -5226,12 +5260,88 @@ export class BMWSceneController {
     if (this.physics.impactType === 'side-mdb') {
       this.studio.updateMdbTrolley(this.physics.getMdbState());
     }
+    this.studio.updateOffsetLowTrolley(this.physics.getOffsetLowTrolleyState());
+    this.studio.updateSideLowTrolley(this.physics.getSideLowTrolleyState());
+    this.studio.updateOffsetLowWall(this.physics.getOffsetLowWallState());
 
     if (this.showJBeam) {
       this.jbeamVisualizer.update(this.physics);
     }
+    this.updateDummy(simDt);
 
     return telemetry;
+  }
+
+  /** Seatbelt toggle (touche B). Default: not worn. */
+  public setSeatbelt(on: boolean): void {
+    this.dummySim.setBelt(on);
+    if (this.dummyMesh) this.dummyMesh.update(this.dummySim, this.state.camera === 'cockpit');
+    this.requestRender();
+  }
+  public seatbeltOn(): boolean {
+    return this.dummySim.beltOn;
+  }
+
+  private dummyAnchors(): DummyAnchors {
+    const anchors = this.activeEntry?.rig.cameraAnchors;
+    const eye = anchors?.eye ?? { x: 0.34, y: 1.06, z: -0.34 };
+    const steer = { x: eye.x, y: eye.y - 0.27, z: eye.z + 0.58 };
+    return {
+      seat: { x: eye.x, y: steer.y - 0.28, z: steer.z - 0.41 },
+      steer,
+      steerRadius: 0.185,
+      dashZ: steer.z + 0.30,
+      roofY: (anchors?.bodyHeight ?? 1.42) - 0.06,
+      doorX: eye.x + 0.46,
+      tunnelX: eye.x - 0.52,
+    };
+  }
+
+  private updateDummy(dt: number, force = false): void {
+    if (!this.dummyMesh || this.replayActive) return;
+    const nowMs = performance.now();
+    if (!force && nowMs - this.dummyLastUpdateMs < 8) return;
+    this.dummyLastUpdateMs = nowMs;
+    const p = this.physics.livePose;
+    const cabin = { x: p.x, y: p.y, z: p.z };
+    let vel = { x: 0, y: 0, z: 0 };
+    // Teleport guard: crash launch / respawn jumps the cabin tens of
+    // metres in one frame; that is not a velocity (it ejected the
+    // dummy at 95 m/s). Reset seated instead.
+    if (this.dummyPrevCabin &&
+        Math.hypot(cabin.x - this.dummyPrevCabin.x, cabin.y - this.dummyPrevCabin.y,
+                   cabin.z - this.dummyPrevCabin.z) > 2.5) {
+      this.dummySim.reset();
+      this.dummyPrevCabin = cabin;
+    } else if (this.dummyPrevCabin && dt > 0.0005) {
+      vel = {
+        x: (cabin.x - this.dummyPrevCabin.x) / dt,
+        y: (cabin.y - this.dummyPrevCabin.y) / dt,
+        z: (cabin.z - this.dummyPrevCabin.z) / dt,
+      };
+      const sp = Math.hypot(vel.x, vel.y, vel.z);
+      if (sp > 95) { const k = 95 / sp; vel.x *= k; vel.y *= k; vel.z *= k; }
+    }
+    this.dummyPrevCabin = cabin;
+    const pose = {
+      origin: { x: p.x - p.ux * 0.65, y: p.y - p.uy * 0.65, z: p.z - p.uz * 0.65 },
+      right: { x: p.rx, y: p.ry, z: p.rz },
+      up: { x: p.ux, y: p.uy, z: p.uz },
+      fwd: { x: p.fx, y: p.fy, z: p.fz },
+    };
+    const steer = this.physics.phase === 'driving' || this.physics.phase === 'impact'
+      ? this.physics.driveSteerRad
+      : this.currentSteerRad;
+    this.dummySim.update(
+      Math.max(dt, 0.001), pose, vel, steer, this.dummyAnchors(),
+      (x, z) => this.throwableGroundY(x, z),
+      this.physics.drivingControls.throttle,
+      this.physics.drivingControls.brake
+    );
+    if (this.dummySim.windshieldBreakNow) {
+      this.physics.glassBroken.windshield = true;
+    }
+    this.dummyMesh.update(this.dummySim, this.state.camera === 'cockpit');
   }
 
   public setHudVisible(visible: boolean): void {
@@ -5470,6 +5580,13 @@ export class BMWSceneController {
   }
 
   private renderFrame(): void {
+    // Pose the dummy when the physics loop is idle/settled (showroom,
+    // ejection settling after the wreck stops); guarded against
+    // double-stepping with syncVisualsFromPhysics.
+    if (this.physics.phase === 'idle' || this.physics.phase === 'settled' ||
+        (this.dummySim.joints.pelvis.x === 0 && this.dummySim.joints.pelvis.y === 0)) {
+      this.updateDummy(1 / 60);
+    }
     if (this.renderer.shadowMap.enabled) {
       const phase = this.physics.phase;
       // Update shadow map EVERY frame while moving/crashing so shadows never lag or flicker behind the car,
@@ -5585,9 +5702,9 @@ export class BMWSceneController {
     // Snow day: headlights/tail lights on for visibility in the white.
     // Lago clear day: near-zero boost (see constructor note).
     this.atmoHeadlightBoost =
-      studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : isSnow ? 0.75 : this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.06 : 0.45;
+      studio === 'midnight' ? 1.25 : studio === 'dark' ? 0.95 : isSnow ? 0.75 : this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.06 : 0.45;
     this.atmoTailLightBoost =
-      studio === 'midnight' ? 1.4 : studio === 'dark' ? 1.05 : isSnow ? 0.5 : this.mapMode === 'lago' || this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.12 : 0.35;
+      studio === 'midnight' ? 1.4 : studio === 'dark' ? 1.05 : isSnow ? 0.5 : this.mapMode === 'forest' || this.mapMode === 'forest-mist' ? 0.12 : 0.35;
     this.rainSystem.applyTheme(studio);
     this.snowSystem.applyTheme(studio);
   }
@@ -5777,11 +5894,9 @@ export class BMWSceneController {
     // Giant Downhill ice chute: per-position grip factor (x0.32 on the
     // polished ice section, 1 elsewhere) multiplied into snow grip.
     const iceFactor =
-      this.mapMode === 'downhill'
-        ? downhillSurfaceGripAt(this.physics.livePose.x, this.physics.livePose.z)
-        : this.mapMode === 'forest' || this.mapMode === 'forest-mist'
-          ? forestSurfaceGripAt(this.physics.livePose.x, this.physics.livePose.z)
-          : 1;
+      this.mapMode === 'forest' || this.mapMode === 'forest-mist'
+        ? forestSurfaceGripAt(this.physics.livePose.x, this.physics.livePose.z)
+        : 1;
     const targetGrip = snowGripForAmount(this.snowGroundAmount) * iceFactor;
     if (Math.abs(this.snowGroundAmount - this.appliedSnowGround) > 0.002) {
       this.appliedSnowGround = this.snowGroundAmount;
@@ -5872,7 +5987,6 @@ export class BMWSceneController {
     } else if (this.snowGroundAmount <= 0.001) {
       this.trafficSnowTracks.update(dt, [], 0, groundYAt);
     }
-
     return (
       this.atmoSnowDensity > 0.001 ||
       this.snowGroundAmount > 0.001 ||
@@ -5891,6 +6005,15 @@ export class BMWSceneController {
     this.requestRender();
   }
 
+  public setTrafficEnabled(enabled: boolean): void {
+    this.trafficEnabled = enabled;
+    this.trafficRenderer?.setVisible(enabled);
+    if (enabled && this.trafficManager && this.trafficRenderer) {
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, 520);
+    }
+    this.requestRender();
+  }
+
   public setWeather(weather: WeatherId): void {
     this.weather = weather;
     this.beginAtmosphereTransition(() => {
@@ -5900,15 +6023,6 @@ export class BMWSceneController {
       // the rig, which writes animatedBase*factor (exact when settled).
       this.applyQualityAndResolution();
     });
-  }
-
-  public setTrafficEnabled(enabled: boolean): void {
-    this.trafficEnabled = enabled;
-    this.trafficRenderer?.setVisible(enabled);
-    if (enabled && this.trafficManager && this.trafficRenderer) {
-      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
-    }
-    this.requestRender();
   }
 
   private stepAnimations(dt: number): boolean {
@@ -5937,7 +6051,7 @@ export class BMWSceneController {
       stillActive = true;
     }
 
-    // Live Ultra-Smart AI Traffic (City & Endless Highway)
+    // Live generic-cars traffic (Forest Highway / Forest Mist only)
     if (this.trafficEnabled && this.trafficManager && this.trafficRenderer && !this.trafficPoseFrozen) {
       const effSlowMo = this.getEffectiveSlowMoScale();
       const trafficDt = dt * effSlowMo;
@@ -5957,8 +6071,7 @@ export class BMWSceneController {
       playerObs.length = playerSpec.lengthM;
       playerObs.width = playerSpec.widthM;
 
-      // Include any extra spawned fleet cars as obstacles so AI smartly changes lanes around parked cars too!
-      // Scratch pool: obstacle objects are reused frame to frame.
+      // Extra spawned fleet cars are obstacles too (scratch pool).
       this.trafficExtraObstacles.length = 0;
       for (const fv of this.fleet) {
         if (fv.id === this.activeVehicleId) continue;
@@ -5983,7 +6096,8 @@ export class BMWSceneController {
       const hit = this.trafficManager.step(trafficDt, playerObs, this.trafficExtraObstacles);
       if (hit && this.trafficCollisionCooldown <= 0) {
         this.trafficCollisionCooldown = 0.28;
-        // Knock the struck traffic car into a realistic post-crash slide with progressive 3D crumpling & hazard flashers
+        // Knock the struck traffic car into a post-crash slide with
+        // progressive 3D crumpling & hazard flashers
         this.trafficManager.applyCollisionImpact(
           hit.agent,
           -hit.normalX * hit.relSpeedMs * 0.55 + playerObs.vx * 0.35,
@@ -5995,10 +6109,9 @@ export class BMWSceneController {
           hit.normalZ,
           hit.relSpeedMs
         );
-        // Push traffic car gently out of overlap so deformed meshes don't clip through each other
         hit.agent.x -= hit.normalX * 0.14;
         hit.agent.z -= hit.normalZ * 0.14;
-        // Trigger realistic soft-body JBeam deformation, sparks & crash sound on the player's car!
+        // Soft-body deformation, sparks & crash sound on the player's car
         this.physics.triggerTrafficCollision(
           hit.normalX,
           hit.normalZ,
@@ -6009,7 +6122,7 @@ export class BMWSceneController {
         this.drainEventsFor(this.physics, this.activeEntry, true);
       }
 
-      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, this.mapMode === 'lago' ? Infinity : 520);
+      this.trafficRenderer.sync(this.trafficManager.agents, this.trafficClockSec, this.camera.position.x, this.camera.position.z, 520);
       stillActive = true;
     }
 
@@ -6387,20 +6500,36 @@ export class BMWSceneController {
         this.physics.phase === 'driving'
           ? Math.hypot(this.physics.driveVx, this.physics.driveVz) * 3.6
           : 0;
-      if (
-        this.physics.phase === 'idle' ||
-        (this.physics.phase === 'driving' && hoodSpeedKmh < 15)
-      ) {
+      if (this.physics.phase === 'idle' || this.physics.phase === 'driving') {
+        // Real hinge dynamics (Hugo 2026-12-31): latch pop, strut
+        // spring, gravity fall-shut, aero lift + flutter at speed,
+        // windshield stop. Closed hood at speed stays shut (latch).
         const targetHood = this.state.hoodOpen ? HOOD_OPEN_ANGLE_RAD : 0;
-        if (Math.abs(this.currentHoodAngle - targetHood) > 0.0015) {
-          this.currentHoodAngle = dampValue(this.currentHoodAngle, targetHood, 6.5, dt);
+        this.hoodDynamicsTime += dt;
+        const hoodState = {
+          angleRad: this.currentHoodAngle,
+          angVel: this.hoodAngVel,
+        };
+        stepHoodDynamics(
+          hoodState,
+          dt,
+          targetHood,
+          hoodSpeedKmh / 3.6,
+          this.hoodDynamicsTime
+        );
+        if (
+          Math.abs(hoodState.angleRad - this.currentHoodAngle) > 0.00005 ||
+          Math.abs(hoodState.angVel) > 0.002
+        ) {
+          this.currentHoodAngle = hoodState.angleRad;
+          this.hoodAngVel = hoodState.angVel;
           this.applyHoodPose(this.currentHoodAngle);
           stillActive = true;
-        } else if (this.currentHoodAngle !== targetHood) {
-          this.currentHoodAngle = targetHood;
-          this.applyHoodPose(this.currentHoodAngle);
+        } else {
+          this.hoodAngVel = hoodState.angVel;
         }
-        const targetTrunk = this.state.trunkOpen ? TRUNK_OPEN_ANGLE_RAD : 0;
+        if (hoodSpeedKmh < 15) {
+        const targetTrunk = this.state.trunkOpen ? this.trunkOpenAngleRad() : 0;
         if (Math.abs(this.currentTrunkAngle - targetTrunk) > 0.0015) {
           this.currentTrunkAngle = dampValue(this.currentTrunkAngle, targetTrunk, 6.5, dt);
           this.applyTrunkPose(this.currentTrunkAngle);
@@ -6408,6 +6537,7 @@ export class BMWSceneController {
         } else if (this.currentTrunkAngle !== targetTrunk) {
           this.currentTrunkAngle = targetTrunk;
           this.applyTrunkPose(this.currentTrunkAngle);
+        }
         }
       }
     }
@@ -6697,6 +6827,7 @@ export class BMWSceneController {
     for (const mat of this.vehicleLightMaterials) mat.dispose();
     this.headlightStreak.geometry.dispose();
     this.taillightStreak.geometry.dispose();
+    this.dummyMesh?.dispose();
     this.studio.dispose();
     this.opponentMaterials.dispose();
     this.textures.dispose();

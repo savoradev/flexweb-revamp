@@ -62,7 +62,6 @@ import {
   Rocket,
   RotateCcw,
   RotateCw,
-  Route,
   Scan,
   Send,
   Settings,
@@ -77,7 +76,6 @@ import {
   Timer,
   TrafficCone,
   TreePine,
-  Trees,
   TrendingDown,
   TrendingUp,
   Triangle,
@@ -124,7 +122,6 @@ import { SpawnedVehicleInfo } from '../scene/BMWSceneController';
 import { THROWABLE_KINDS, THROWABLE_SPECS, ThrowableKind } from '../scene/throwables';
 import { MotorsportCluster } from './MotorsportCluster';
 import { DrivingControlsOverlay } from './DrivingControlsOverlay';
-import { LagoMinimap } from './LagoMinimap';
 
 type DockTab = 'crash' | 'exterior' | 'camera' | 'actions';
 
@@ -138,21 +135,23 @@ const CAR_SHORT: Record<string, string> = {
   'apex-muscle-demon': 'Demon',
   'apex-hyper-gt': 'Hyper',
   'apex-classic-sedan': 'Classic',
+  'apex-classic-hatch': 'Hatch',
+  'apex-offroad-pickup': 'Pickup',
 };
 const IMPACT_ICONS: Record<string, LucideIcon> = {
   full: BrickWall, offset40: BrickWall, small25: BrickWall, pole: Milestone,
-  'side-mdb': PanelRight, 'side-pole': ArrowLeftRight, 'c2c-headon': CarFront,
+  'side-mdb': PanelRight, 'side-impact-low': PanelRight, 'side-pole': ArrowLeftRight, 'c2c-headon': CarFront,
   'c2c-tbone': CornerUpRight, ramp: TrendingUp, 'stunt-jump': Rocket,
   'half-ramp': Triangle, 'mega-ramp': Mountain, 'double-wedge': ChevronsUp,
   pillars: Columns3, blocks: Boxes, wedge: Triangle, bollard: GripVertical,
   'split-wall': Funnel, 'narrow-gate': DoorClosed, 'step-drop': TrendingDown,
-  bumps: Waves, 'deformable-offset': Layers, 'truck-underride': Truck,
+  bumps: Waves, 'deformable-offset': Layers, 'offset40-low': Layers, 'offset40-low-wall': BrickWall, 'truck-underride': Truck,
   guardrail: Fence, corner45: CornerUpRight, 'parked-car': SquareParking,
   'foam-wall': Box, barrels: Drum,
 };
 const IMPACT_BADGE: Record<string, string> = {
   full: '100%', offset40: '40%', small25: '25%',
-  'deformable-offset': '40%', corner45: '45°', 'half-ramp': '½',
+  'deformable-offset': '40%', 'offset40-low': '40%↓', 'offset40-low-wall': '40%W', 'side-impact-low': '60↓', corner45: '45°', 'half-ramp': '½',
 };
 const CAMERA_ICONS: Record<string, LucideIcon> = {
   grid100: Grid, chase: Video, cockpit: CircleGauge, hood: PanelTopOpen,
@@ -170,9 +169,8 @@ const THROW_ICONS: Record<ThrowableKind, LucideIcon> = {
 
 interface ShowroomHUDProps {
   state: ShowroomState;
-  activeMap: 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist';
+  activeMap: 'grid' | 'forest' | 'forest-mist';
   weather: WeatherId;
-  trafficEnabled: boolean;
   dockOpen: boolean;
   guiHidden: boolean;
   isFullscreen: boolean;
@@ -231,16 +229,14 @@ interface ShowroomHUDProps {
   onToggleAutoSlowMo: () => void;
   onToggleAudioMuted: () => void;
   onToggleJBeam: () => void;
-  onSwitchMap: (map: 'grid' | 'lago' | 'highway' | 'downhill' | 'forest' | 'forest-mist') => void;
+  onSwitchMap: (map: 'grid' | 'forest' | 'forest-mist') => void;
   onChangeWeather: (weather: WeatherId) => void;
-  onToggleTraffic: () => void;
 }
 
 export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   state,
   activeMap,
   weather,
-  trafficEnabled,
   dockOpen,
   guiHidden,
   isFullscreen,
@@ -301,7 +297,6 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
   onToggleJBeam,
   onSwitchMap,
   onChangeWeather,
-  onToggleTraffic,
 }) => {
   const [activeTab, setActiveTab] = useState<DockTab>('crash');
   const [spawnMenuOpen, setSpawnMenuOpen] = useState(false);
@@ -400,17 +395,10 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
           </span>
         </div>
       )}
-      {activeMap === 'lago' && (
-        <LagoMinimap
-          worldX={telemetry.worldX}
-          worldZ={telemetry.worldZ}
-          worldYaw={telemetry.worldYaw}
-        />
-      )}
       {/* Top Row: Clean Top-Right Vehicle Selector, Multi-Car Spawner & Control Switcher */}
       <header className="pointer-events-none flex flex-col items-end gap-2">
         <div className="pointer-events-none flex flex-wrap items-start justify-end gap-2">
-          {/* Map Switcher (Grid | Lago | Highway | Downhill | Forest | Forest Mist) */}
+          {/* Map Switcher (Grid | Forest Highway | Forest Mist) */}
           <div
             className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
             role="group"
@@ -422,51 +410,12 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               aria-label="Grid Map"
               aria-pressed={activeMap === 'grid'}
               onClick={() => onSwitchMap('grid')}
-              title="Switch to Grid Map Proving Ground"
+              title="Switch to Grid Map (crash & suspension proving ground)"
               className={`${iconBtn} ${
                 activeMap === 'grid' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
               }`}
             >
               <Grid className="h-5 w-5" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              data-testid="map-lago-btn"
-              aria-label="Lago di Sera"
-              aria-pressed={activeMap === 'lago'}
-              onClick={() => onSwitchMap('lago')}
-              title="Switch to Lago di Sera Alpine Forest & Lakefront Circuit"
-              className={`${iconBtn} ${
-                activeMap === 'lago' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
-              }`}
-            >
-              <Trees className="h-5 w-5" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              data-testid="map-highway-btn"
-              aria-label="Highway"
-              aria-pressed={activeMap === 'highway'}
-              onClick={() => onSwitchMap('highway')}
-              title="Switch to Endless Highway with Smart Traffic"
-              className={`${iconBtn} ${
-                activeMap === 'highway' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
-              }`}
-            >
-              <Route className="h-5 w-5" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              data-testid="map-downhill-btn"
-              aria-label="Downhill"
-              aria-pressed={activeMap === 'downhill'}
-              onClick={() => onSwitchMap('downhill')}
-              title="Switch to Downhill Cliff Map"
-              className={`${iconBtn} ${
-                activeMap === 'downhill' ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
-              }`}
-            >
-              <Mountain className="h-5 w-5" aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -495,28 +444,6 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
               <CloudFog className="h-5 w-5" aria-hidden="true" />
             </button>
           </div>
-
-          {(activeMap === 'lago' || activeMap === 'highway') && (
-            <div
-              className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 shadow-sm transition-colors duration-200 ${dockBg}`}
-              role="group"
-              aria-label="Traffic AI controls"
-            >
-              <button
-                type="button"
-                data-testid="traffic-toggle-btn"
-              aria-label="Traffic"
-                aria-pressed={trafficEnabled}
-                onClick={onToggleTraffic}
-                title="Toggle Smart AI Traffic"
-                className={`${iconBtn} ${
-                  trafficEnabled ? `font-semibold ${activeTabBtn}` : `font-medium ${inactiveTabBtn}`
-                }`}
-              >
-                <TrafficCone className="h-5 w-5" aria-hidden="true" />
-              </button>
-            </div>
-          )}
 
           {/* Time & Weather Quick Bar (Day | Night | Rain | Snow) */}
           <div
@@ -1481,7 +1408,8 @@ export const ShowroomHUD: React.FC<ShowroomHUDProps> = React.memo(({
                     <li><strong>1 à 5</strong> : choisir un objet</li>
                     <li><strong>V (maintenir)</strong> : charger puis lancer l’objet</li>
                     <li><strong>X</strong> : effacer les objets</li>
-                    <li><strong>B</strong> : maillage physique</li>
+                    <li><strong>B</strong> : ceinture du crash dummy</li>
+                    <li><strong>J</strong> : maillage physique</li>
                     <li><strong>M</strong> : son on/off</li>
                     <li><strong>H</strong> : ouvrir/fermer ce panneau</li>
                     <li><strong>U</strong> : masquer/afficher le GUI</li>

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ImpactType, StudioTheme, WeatherId } from './carConfig';
 import type { ProceduralTextureSet } from './textures';
-import type { MdbTrolleyState } from './softBodyPhysics';
+import type { MdbTrolleyState, OffsetLowTrolleyState, OffsetLowWallState } from './softBodyPhysics';
 import type { StudioRig } from './buildStudio';
 import { createFernGeometry, createOakCanopyGeometry, createPineTreeGeometry } from './treeGeometry';
 import { fetchBinaryAsset, loadBinaryTexture } from './b64Asset';
@@ -46,6 +46,21 @@ import {
  */
 
 export const FOREST_ASSET_BASE = '/models/forest_v1/';
+
+// Decoded forest assets are cached module-wide: switching Forest
+// Highway <-> Forest Mist (or back to Forest) reuses them instantly
+// instead of re-downloading ~18 MB of .b64 while low-poly fallback
+// showed. Textures in the cache are NOT rig disposables.
+const forestAssetCache = new Map<string, Promise<unknown>>();
+function cachedForestAsset<T>(key: string, load: () => Promise<T>): Promise<T> {
+  let hit = forestAssetCache.get(key) as Promise<T> | undefined;
+  if (!hit) {
+    hit = load();
+    forestAssetCache.set(key, hit);
+    hit.catch(() => forestAssetCache.delete(key));
+  }
+  return hit;
+}
 
 /** Basenames requested from forest_v1 (manifest for the push list). */
 export const FOREST_ASSET_FILES = [
@@ -1088,6 +1103,13 @@ export function buildForestMap(
   {
     const pineGeo = createPineTreeGeometry(isSoftwareGl ? 0 : 1);
     const nearPines = fillInstanced(pineGeo, pineMat, nearTrees.map((p) => ({ ...p, scale: p.scale * 1.9 })), { cast: true });
+    // Hugo 2026-12-31: low-poly procedural pines must NEVER be
+    // visible in game (he only saw those while playing; the real
+    // duplicated source trees appeared during map-change loading).
+    // Keep the instanced mesh only as a placement/budget placeholder,
+    // permanently hidden; real trees swap in from the async load.
+    nearPines.visible = false;
+    nearPines.name = 'Forest_Near_Trees_LowPoly_Hidden';
     fallbackGroup.add(nearPines);
     disposables.push(pineGeo, nearPines);
 
@@ -1139,7 +1161,8 @@ export function buildForestMap(
     // placements with duplicated source fir/pine trees (see below).
     const farGeo = createPineTreeGeometry(isSoftwareGl ? 0 : 1);
     const far = fillInstanced(farGeo, pineMat, farTrees, { cast: true });
-    far.name = 'Forest_Far_Trees_Fallback';
+    far.visible = false;
+    far.name = 'Forest_Far_Trees_LowPoly_Hidden';
     fallbackGroup.add(far);
     disposables.push(farGeo, far);
   }
@@ -1389,25 +1412,32 @@ export function buildForestMap(
     }
   };
 
+  let treesSwapped = false;
+  let loadAttempt = 0;
   const loadAssets = async (): Promise<void> => {
-    const signal = abort.signal;
-    const fetchJson = async <T,>(name: string): Promise<T> => {
-      const res = await fetch(FOREST_ASSET_BASE + name, { signal });
-      if (!res.ok) throw new Error(`${name} ${res.status}`);
-      return (await res.json()) as T;
-    };
+    const fetchJson = async <T,>(name: string): Promise<T> =>
+      cachedForestAsset(`json:${name}`, async () => {
+        const res = await fetch(FOREST_ASSET_BASE + name);
+        if (!res.ok) throw new Error(`${name} ${res.status}`);
+        return (await res.json()) as T;
+      });
     const fetchBin = async (name: string): Promise<ArrayBuffer> =>
-      fetchBinaryAsset(FOREST_ASSET_BASE + name, signal);
+      cachedForestAsset(`bin:${name}`, () =>
+        fetchBinaryAsset(FOREST_ASSET_BASE + name)
+      );
     let resolveName = (name: string) => name;
     const loadTex = async (name: string, srgb: boolean): Promise<THREE.Texture> => {
-      const tex = await loadBinaryTexture(FOREST_ASSET_BASE + resolveName(name), signal);
+      const tex = await cachedForestAsset(
+        `tex:${resolveName(name)}`,
+        () => loadBinaryTexture(FOREST_ASSET_BASE + resolveName(name))
+      );
       // Model/twig UVs follow the glTF convention (origin top-left).
       tex.flipY = false;
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
       tex.anisotropy = Math.min(8, Math.max(1, maxAniso));
       tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-      disposables.push(tex);
+      // Cached module-wide: not a rig disposable (see cache above).
       return tex;
     };
     try {
@@ -1442,12 +1472,17 @@ export function buildForestMap(
         return joined.buffer;
       })();
       if (disposed) return;
+      // Phase 1 (trees only): the duplicated source fir/pine swap in
+      // as soon as THESE arrive; ground/sky/cover textures load in
+      // phase 2 and can never delay or block the real trees.
       const texNames: Array<[string, boolean]> = [
         ['fir_tree_01_bark_c.webp', true], ['fir_tree_01_bark_n.webp', false],
         ['fir_tree_01_trunk_a_c.webp', true], ['fir_tree_01_trunk_a_n.webp', false],
         ['pine_tree_01_bark_c.webp', true], ['pine_tree_01_bark_n.webp', false],
         ['pine_tree_01_trunk_b_c.webp', true], ['pine_tree_01_trunk_b_n.webp', false],
         ['fir_c.webp', true], ['pine_c.webp', true],
+      ];
+      const restTexNames: Array<[string, boolean]> = [
         ['grass_medium_01_c.webp', true], ['fern_02_c.webp', true],
         ['shrub_02_c.webp', true], ['boulder_01_c.webp', true],
         ['boulder_01_n.webp', false], ['g2_c.webp', true], ['g2_n.webp', false],
@@ -1547,17 +1582,24 @@ export function buildForestMap(
       };
       addDuplicatedTrees(nearTrees, NEAR_TWIG_CARDS, 1.8, { cast: true });
       addDuplicatedTrees(farTrees, FAR_TWIG_CARDS, 2.35, { trunkOnly: true });
-      addModelInstances('grass_medium_01_tall_a', thin(grassSpots), { scaleMul: 2.4 });
-      addModelInstances('fern_02_a', thin(fernSpots), { scaleMul: 2.6 });
-      addModelInstances('shrub_02_a', thin(shrubSpots), { cast: true });
-      addModelInstances('boulder_01', thin(rockSpots), { cast: true, receive: true, scaleMul: 1.5 });
 
       if (disposed) return;
-      // Swap: procedural near set out, CC0 set in (same placements).
+      // Swap: procedural set out, real duplicated source trees in
+      // (same placements), at first load — no map change needed.
       fallbackGroup.visible = false;
       group.add(cc0);
       chunkAndRegister(cc0, 220);
       freezeStaticSubtree(cc0);
+      treesSwapped = true;
+      // Phase 2: ground-cover models + ground/sky textures.
+      await Promise.all(restTexNames.map(async ([name, srgb]) => {
+        texMap.set(name, await loadTex(name, srgb));
+      }));
+      if (disposed) return;
+      addModelInstances('grass_medium_01_tall_a', thin(grassSpots), { scaleMul: 2.4 });
+      addModelInstances('fern_02_a', thin(fernSpots), { scaleMul: 2.6 });
+      addModelInstances('shrub_02_a', thin(shrubSpots), { cast: true });
+      addModelInstances('boulder_01', thin(rockSpots), { cast: true, receive: true, scaleMul: 1.5 });
       // Real ground textures, blended in the terrain shader
       // (grass/litter/moss/dirt, two scales anti-tiling).
       const groundNormal = texMap.get('g2_n.webp');
@@ -1586,11 +1628,21 @@ export function buildForestMap(
       // Re-apply memorized weather/theme targets to the new materials
       // (shared uniforms already carry them; this refreshes env base).
       if (currentTheme) setDisplayedEnvBase(envBaseFor(currentTheme));
-    } catch {
-      // Assets absent (still being produced) or offline: the procedural
-      // forest stays. Never block or break the map on asset failure.
+    } catch (err) {
+      // Never silent (Hugo saw only low-poly trees with no clue why):
+      // log, and retry the tree swap a few times with backoff. The
+      // low-poly pines stay hidden either way.
+      console.warn('[forest] asset load failed', err);
+      if (!treesSwapped && !disposed && loadAttempt < 3) {
+        loadAttempt++;
+        assetsLoading = true;
+        setTimeout(() => {
+          if (!disposed) void loadAssets();
+        }, 700 * loadAttempt);
+        return;
+      }
     } finally {
-      assetsLoading = false;
+      if (treesSwapped || loadAttempt >= 3 || disposed) assetsLoading = false;
     }
   };
   if (assetsLoading) void loadAssets();
@@ -1702,6 +1754,9 @@ export function buildForestMap(
       placeShadow(slot, visible, x, z, crushScaleZ, liftRatio, yawRad);
     },
     updateMdbTrolley(_mdb: MdbTrolleyState | null) {},
+    updateOffsetLowTrolley(_trolley: OffsetLowTrolleyState | null) {},
+    updateSideLowTrolley(_trolley: MdbTrolleyState | null) {},
+    updateOffsetLowWall(_wall: OffsetLowWallState | null) {},
     dispose() {
       disposed = true;
       abort.abort();

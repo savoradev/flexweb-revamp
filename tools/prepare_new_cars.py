@@ -627,15 +627,22 @@ def _drop_components(part, pred, dropped, label):
     return part.clone(part.name, np.vstack(keep))
 
 
-def _w203_tire_part(name, half_w, cx, cz):
+def _w203_tire_part(name, half_w, cx, cz, R=0.3225, bead=0.214,
+                    mat='w203_tire'):
     """Procedural complete tire (Hugo 2026-12-31: the source 'calm'
     template is only a rim with a thin rubber ring, sidewall 75 mm
     on a 19.4-inch rim). Lathe profile in wheel-local (x, r): bead
     seat r=0.214 (17-inch), bulged sidewalls with moulded ribs,
     rounded shoulders, flat tread r=0.3225 with 4 circumferential
     grooves. 225/45R17 front / 245/40R17 rear half-widths passed in.
-    Baked in car space like the rim, mirrored by the sign of cx."""
-    R = 0.3225
+    Baked in car space like the rim, mirrored by the sign of cx.
+    R/bead/mat parameters reuse the same profile for the Mk2 GTI
+    195/50R15 (R=0.288, bead=0.188); radii scale linearly between
+    bead and tread so the W203 output is unchanged."""
+    r_scale = (R - bead) / (0.3225 - 0.214)
+
+    def rr(r):
+        return bead + (r - 0.214) * r_scale
     # (x as fraction of half_w, radius), inner bead -> tread -> outer bead
     prof = [
         (-0.80, 0.214), (-0.88, 0.222), (-0.97, 0.242), (-1.00, 0.262),
@@ -651,6 +658,7 @@ def _w203_tire_part(name, half_w, cx, cz):
         # inner bead barrel closing the section behind the rim lip
         (0.80, 0.206), (-0.80, 0.206),
     ]
+    prof = [(fx, rr(r)) for fx, r in prof]
     seg = 96
     pos, uv = [], []
     for i in range(seg + 1):
@@ -687,7 +695,7 @@ def _w203_tire_part(name, half_w, cx, cz):
     pos[:, 0] += cx
     pos[:, 1] += R
     pos[:, 2] += cz
-    return Part(name, 'w203_tire', pos, norm, np.array(uv), idx, name)
+    return Part(name, mat, pos, norm, np.array(uv), idx, name)
 
 
 def prepare_w203(parts):
@@ -840,6 +848,324 @@ def prepare_w203(parts):
     return out, dropped
 
 
+
+def _tube_between(a, b, r, seg=6):
+    """Cylinder (pos, norm, idx) between 3D points a and b."""
+    a, b = np.array(a, float), np.array(b, float)
+    axis = b - a
+    axis /= max(1e-9, np.linalg.norm(axis))
+    ref = np.array([1.0, 0, 0]) if abs(axis[0]) < 0.9 else np.array([0, 1.0, 0])
+    u = np.cross(axis, ref); u /= np.linalg.norm(u)
+    v = np.cross(axis, u)
+    pos, norm, idx = [], [], []
+    for end, c in enumerate((a, b)):
+        for i in range(seg):
+            t = 2 * np.pi * i / seg
+            d = np.cos(t) * u + np.sin(t) * v
+            pos.append(c + r * d); norm.append(d)
+    for i in range(seg):
+        j = (i + 1) % seg
+        idx.append((i, seg + i, j)); idx.append((j, seg + i, seg + j))
+    return np.array(pos), np.array(norm), np.array(idx)
+
+
+def _merge_geo(geos):
+    pos, norm, idx, off = [], [], [], 0
+    for p, n, i in geos:
+        pos.append(p); norm.append(n); idx.append(i + off); off += len(p)
+    return np.vstack(pos), np.vstack(norm), np.vstack(idx)
+
+
+def _lathe_x(profile, seg=72):
+    """Lathe (x, r) profile around the X axis -> (pos, norm, idx)."""
+    pos, norm, idx = [], [], []
+    prof = np.array(profile, float)
+    tang = np.gradient(prof, axis=0)
+    n2 = np.stack([tang[:, 1], -tang[:, 0]], axis=1)
+    n2 /= np.maximum(np.linalg.norm(n2, axis=1, keepdims=True), 1e-9)
+    for i in range(seg + 1):
+        a = 2 * np.pi * i / seg
+        ca, sa = np.cos(a), np.sin(a)
+        for (x, r), (nx, nr) in zip(prof, n2):
+            pos.append((x, r * ca, r * sa)); norm.append((nx, nr * ca, nr * sa))
+    P = len(prof)
+    for i in range(seg):
+        for j in range(P - 1):
+            a0, b0 = i * P + j, (i + 1) * P + j
+            idx.append((a0, b0, a0 + 1)); idx.append((b0, b0 + 1, a0 + 1))
+    return np.array(pos), np.array(norm), np.array(idx)
+
+
+def _mk2_rim_part(name, cx, cz):
+    """Period BBS-style mesh wheel, 15 inch (lip r=0.193), silver,
+    plain centre cap (no logo). The source model ships no wheels at
+    all. Cross-laced spokes: 20 outer points joined to two offset
+    inner rings, giving the diamond mesh read. Baked in car space,
+    mirrored by the sign of cx; outer lip 12 mm inside the tire's
+    outer sidewall face (195/50R15 half-width 0.0975)."""
+    geos = []
+    # Barrel + polished lip (lathe, x from inner barrel to outer lip)
+    geos.append(_lathe_x([
+        (-0.075, 0.178), (-0.070, 0.186), (0.030, 0.186),
+        (0.055, 0.188), (0.075, 0.193), (0.0855, 0.193),
+        (0.0855, 0.186), (0.060, 0.182), (0.040, 0.178),
+        (-0.060, 0.174), (-0.075, 0.170),
+    ]))
+    # Centre hub + plain cap
+    geos.append(_lathe_x([
+        (0.010, 0.030), (0.010, 0.058), (0.045, 0.058),
+        (0.058, 0.048), (0.062, 0.034), (0.064, 0.0),
+    ], seg=48))
+    # Mesh spokes
+    n_out = 20
+    for i in range(n_out):
+        a = 2 * np.pi * i / n_out
+        outer = (0.052, 0.176 * np.cos(a), 0.176 * np.sin(a))
+        for da in (0.5, -0.5):
+            b = a + da * 2 * np.pi / n_out
+            inner = (0.052, 0.058 * np.cos(b), 0.058 * np.sin(b))
+            geos.append(_tube_between(inner, outer, 0.0072, seg=6))
+        # Second lace layer, recessed, for mesh depth
+        a2 = a + np.pi / n_out
+        outer2 = (0.030, 0.176 * np.cos(a2), 0.176 * np.sin(a2))
+        inner2 = (0.040, 0.058 * np.cos(a), 0.058 * np.sin(a))
+        geos.append(_tube_between(inner2, outer2, 0.0062, seg=6))
+    pos, norm, idx = _merge_geo(geos)
+    if cx < 0:
+        pos[:, 0] *= -1; norm[:, 0] *= -1; idx = idx[:, ::-1].copy()
+    pos[:, 0] += cx; pos[:, 1] += 0.288; pos[:, 2] += cz
+    return Part(name, 'mk2_rim', pos, norm, None, idx, name)
+
+
+def _mk2_grille_stripe_part():
+    """GTI red surround stripe: tube along a rounded rectangle on
+    the fascia front face (x +-0.665, y 0.520..0.725, z 1.970),
+    framing grille + the 4 round lamps like the real car."""
+    hx, y0, y1, cr, z = 0.665, 0.520, 0.725, 0.035, 1.970
+    path = []
+    for cxr, cyr, a0 in ((hx - cr, y1 - cr, 0), (-hx + cr, y1 - cr, 90),
+                         (-hx + cr, y0 + cr, 180), (hx - cr, y0 + cr, 270)):
+        for k in range(7):
+            a = np.radians(a0 + k * 15)
+            path.append((cxr + cr * np.cos(a), cyr + cr * np.sin(a), z))
+    geos = [_tube_between(path[i], path[(i + 1) % len(path)], 0.0075, seg=8)
+            for i in range(len(path))]
+    pos, norm, idx = _merge_geo(geos)
+    return Part('mk2_grille_stripe', 'mk2_redstripe', pos, norm, None,
+                idx, 'mk2_fascia')
+
+
+def _mk2_plain_disc_part():
+    """Plain black disc closing the grille centre where the source
+    roundel was removed (no logo, no hole)."""
+    pos, norm, idx = _lathe_x([(1.940, 0.0), (1.940, 0.060),
+                               (1.952, 0.062), (1.956, 0.0)], seg=40)
+    # lathe is around X; rotate to face +Z and place at grille centre
+    pos = np.stack([pos[:, 1], pos[:, 2] + 0.627, pos[:, 0]], axis=1)
+    norm = np.stack([norm[:, 1], norm[:, 2], norm[:, 0]], axis=1)
+    return Part('mk2_grille_centre', 'mk2_black', pos, norm, None,
+                idx, 'mk2_fascia')
+
+
+def _mk2_needle_part(name, px, py, pz):
+    """Regenerated cluster needle: the source needles are modelled
+    along Z (depth) and cannot sweep the dial. Tapered needle in the
+    dial plane pointing up at rest (loader rotates it around the
+    dial normal, rest angle from originalNeedleAngleRad), with a
+    short tail and hub cap. Dial centres measured on the source
+    golf25_gauges faces: tacho x=0.248, speedo x=0.401, y=0.892."""
+    L, tail, w, t = 0.040, 0.011, 0.0022, 0.0012
+    # (x, y) outline, extruded in z
+    outline = [(-w, -tail), (w, -tail), (w * 0.45, L * 0.75),
+               (0.0, L), (-w * 0.45, L * 0.75)]
+    pos, norm, idx = [], [], []
+    for zz, nz in ((pz - t, -1.0), (pz + t, 1.0)):
+        for x, y in outline:
+            pos.append((px + x, py + y, zz)); norm.append((0, 0, nz))
+    n = len(outline)
+    for i in range(1, n - 1):
+        idx.append((0, i + 1, i)); idx.append((n, n + i, n + i + 1))
+    for i in range(n):
+        j = (i + 1) % n
+        idx.append((i, j, n + j)); idx.append((i, n + j, n + i))
+    hub_pos, hub_norm, hub_idx = _lathe_x(
+        [(pz - 0.003, 0.0), (pz - 0.003, 0.006), (pz + 0.002, 0.006),
+         (pz + 0.002, 0.0)], seg=24)
+    hub_pos = np.stack([hub_pos[:, 1] + px, hub_pos[:, 2] + py,
+                        hub_pos[:, 0]], axis=1)
+    hub_norm = np.stack([hub_norm[:, 1], hub_norm[:, 2], hub_norm[:, 0]],
+                        axis=1)
+    pos, norm, idx = _merge_geo([(np.array(pos), np.array(norm),
+                                  np.array(idx)),
+                                 (hub_pos, hub_norm, hub_idx)])
+    return Part(name, 'mk2_needle', pos, norm, None, idx, name)
+
+
+# Source group -> delivered group (GTI variant parts only; the zip
+# stacks base/square/GTI fascias, 3 engines, turbo/VR6 extras and
+# duplicate shells -- all non-GTI variants are dropped).
+MK2_GROUPS = {
+    'golf25_body': 'mk2_body', 'golf25_chassis': 'mk2_chassis',
+    'golf25_hood': 'mk2_hood', 'golf25_tailgate': 'mk2_tailgate',
+    'boot_ok.001': 'mk2_spoiler', 'golf25_tailgateglass': 'mk2_tailgateglass',
+    'golf25_door_L': 'mk2_door_l', 'golf25_door_R': 'mk2_door_r',
+    'golf25_door_RL': 'mk2_door_rl', 'golf25_door_RR': 'mk2_door_rr',
+    'golf25_doorglass_L': 'mk2_doorglass_l',
+    'golf25_doorglass_R': 'mk2_doorglass_r',
+    'golf25_doorglass_RL': 'mk2_doorglass_rl',
+    'golf25_doorglass_RR': 'mk2_doorglass_rr',
+    'golf25_fender_L': 'mk2_fender_l', 'golf25_fender_R': 'mk2_fender_r',
+    'golf25_mirror_L': 'mk2_mirror_l', 'golf25_mirror_R': 'mk2_mirror_r',
+    'golf25_windshield': 'mk2_windshield', 'golf25_sunroof': 'mk2_sunroof',
+    'golf25_roofcover': 'mk2_roof',
+    'golf25_fascia_gti': 'mk2_fascia',
+    'golf25_headlight_L_gti': 'mk2_headlight_l',
+    'golf25_headlight_R_gti': 'mk2_headlight_r',
+    'golf25_headlightglass_L_gti': 'mk2_headlightglass_l',
+    'golf25_headlightglass_R_gti': 'mk2_headlightglass_r',
+    'golf25_bumper_F_gti': 'mk2_bumper_f',
+    'golf25_bumper_R_gti': 'mk2_bumper_r',
+    'golf25_bumpersignal_L_gti': 'mk2_bumpersignal_l',
+    'golf25_bumpersignal_R_gti': 'mk2_bumpersignal_r',
+    'golf25_lip_F': 'mk2_lip_f', 'golf25_bodykit_gti': 'mk2_bodykit',
+    'golf25_taillight_L': 'mk2_taillight_l',
+    'golf25_taillight_R': 'mk2_taillight_r',
+    'golf25_taillightframe_L': 'mk2_taillightframe_l',
+    'golf25_taillightframe_R': 'mk2_taillightframe_r',
+    'golf25_extra2': 'mk2_rear_panel',
+    'golf25_dash': 'mk2_dash', 'golf25_seat_FL': 'mk2_seat_fl',
+    'golf25_seat_FR': 'mk2_seat_fr', 'golf25_seats_R': 'mk2_seats_r',
+    'golf25_steer': 'mk2_steer',
+    'golf25_engine_dohc': 'mk2_engine', 'golf25_header': 'mk2_header',
+    'golf25_transmission': 'mk2_transmission',
+    'golf25_radiator': 'mk2_radiator', 'golf25_radhose': 'mk2_radhose',
+    'golf25_engbaycrap': 'mk2_engbay', 'golf25_exhaust': 'mk2_exhaust',
+    'golf25_exhausttip': 'mk2_exhausttip',
+    'golf25_coilover_F': 'mk2_coilover_f',
+    'golf25_coilover_R': 'mk2_coilover_r',
+    'golf25_hub_FL': 'mk2_hub_fl', 'golf25_hub_FR': 'mk2_hub_fr',
+    'golf25_hub_R': 'mk2_hub_r',
+    'golf25_lowerarm_F': 'mk2_lowerarm_f',
+    'golf25_lowerarm_R': 'mk2_lowerarm_r',
+    'golf25_upperarm_F': 'mk2_upperarm_f',
+    'golf25_upperarm_R': 'mk2_upperarm_r',
+    'golf25_subframe_F': 'mk2_subframe_f',
+    'golf25_subframe_R': 'mk2_subframe_r',
+    'golf25_swaybar_F': 'mk2_swaybar_f', 'golf25_swaybar_R': 'mk2_swaybar_r',
+    'golf25_halfshaft_L': 'mk2_halfshaft_l',
+    'golf25_halfshaft_R': 'mk2_halfshaft_r',
+    'golf25_steeringrack': 'mk2_steeringrack',
+    'golf25_tierod': 'mk2_tierod', 'golf25_strut_bar': 'mk2_strut_bar',
+}
+
+MK2_MATS = {
+    'golf25': 'mk2_paint', 'etk800': 'mk2_black', 'hatch': 'mk2_mech',
+    'coupe_engine': 'mk2_engine_mat', 'midsize_interior': 'mk2_interior',
+    'golf25_interior': 'mk2_interior', 'golf25_interior_lod0': 'mk2_interior',
+    'golf25_gauges': 'mk2_dial', 'hatch_gauges': 'mk2_gauge_detail',
+    'hatch_glass': 'mk2_glass', 'glass': 'mk2_glass',
+    'mirror': 'mk2_mirror_mat', 'golf25_headlight': 'mk2_headlight_optic',
+    'golf25_highbeam': 'mk2_headlight_optic',
+    'golf25_foglight': 'mk2_fog', 'golf25_signal_L': 'mk2_signal',
+    'golf25_signal_R': 'mk2_signal', 'golf25_signal_R.001': 'mk2_signal',
+    'golf25_taillight': 'mk2_tail', 'golf25_brakelight': 'mk2_tail',
+    'golf25_reverselight': 'mk2_reverse',
+    'golf2_lightglass': 'mk2_lightglass', 'golf2_extras': 'mk2_black',
+}
+
+
+def prepare_mk2gti(parts):
+    """Apex Classic Hatch (Golf Mk2 GTI 16V, CC-BY-4.0): BeamNG-style
+    named parts, flat placeholder materials, no textures at all
+    (loader re-materialises by the mk2_* names above). Measured
+    source: nose +Z, length 3.961 m (bumper z -1.912..2.049), width
+    1.686 over GTI arch extensions (mirrors 1.754), height 1.431.
+    The 'grand white plane' is the distinct comet.dff ColMesh node
+    (10 tris, bbox 1.65 x 1.32 x 5.75 m through the whole car) --
+    dropped with every non-GTI variant. GTI extra parts are real:
+    fascia_gti grille, headlight_*_gti with inner high-beam lamps
+    (the 4 round lamps), bumper_*_gti, bodykit_gti arch extensions,
+    lip_F, rear panel (extra2). No wheels in the source: generated
+    195/50R15 tires + BBS mesh rims on arch-lip circle fits
+    (front centre z=1.250, rear z=-1.220, lip radius 0.365 both,
+    wheelbase 2.470 m; tire centre y = radius 0.288, outer sidewall
+    ~15 mm inside the 0.834/0.842 arch lips). Debadge: GTI grille
+    lettering prim, grille-centre roundel components, rear GT
+    badge node, rear-panel badge components, steering hub logo
+    prim; plain disc closes the grille centre."""
+    out, dropped = [], []
+    for p in parts:
+        group = MK2_GROUPS.get(p.group)
+        if group is None:
+            dropped.append((p.group, p.mat, p.tris)); continue
+        if p.mat in ('golf2_gti', 'golf25_vwlogo'):
+            dropped.append((group + ':badge', p.mat, p.tris)); continue
+        mat = MK2_MATS.get(p.mat, 'mk2_interior')
+        if group == 'mk2_roof':
+            mat = 'mk2_paint'  # roof in body colour, not black trim
+        if group in ('mk2_headlight_l', 'mk2_headlight_r') and \
+                p.mat == 'mirror':
+            mat = 'mk2_reflector'
+        q = Part(f'{group}_{mat}', mat, p.pos, p.norm, p.uv, p.idx, group)
+        if group == 'mk2_fascia':
+            # Grille-centre roundel + backing (components at |x|<0.07)
+            q = _drop_components(
+                q, lambda c, s: abs(c[0]) < 0.07 and s[0] < 0.16,
+                dropped, group + ':grille-roundel')
+            if q is None:
+                continue
+            # GTI lettering moulded into the fascia front face
+            # (visible in capture, x 0.24..0.48, protruding z>1.942;
+            # grille slats sit behind at z~1.93 and survive).
+            q2 = drop_tris(q, lambda c: ~((np.abs(c[:, 0]) > 0.12) & (np.abs(c[:, 0]) < 0.48)
+                           & (c[:, 1] > 0.54) & (c[:, 1] < 0.68)
+                           & (c[:, 2] > 1.935)))
+            dropped.append((group + ':gti-letters', p.mat,
+                            q.tris - (q2.tris if q2 else 0)))
+            q = q2
+            if q is None:
+                continue
+        if group == 'mk2_rear_panel':
+            # Keep only the main panel; small components are badges
+            comps = components(q)
+            main = max(comps, key=len)
+            dropped.append((group + ':badge-comps', p.mat,
+                            q.tris - len(main)))
+            q = q.clone(q.name, main)
+        if group == 'mk2_door_rr' and p.mat == 'golf25':
+            # Stray triangles crossing the car to x=+0.515
+            q2 = drop_tris(q, lambda c: c[:, 0] < -0.35)
+            dropped.append((group + ':stray', p.mat,
+                            q.tris - (q2.tris if q2 else 0)))
+            if q2 is None:
+                continue
+            q = q2
+        if group in ('mk2_fender_l', 'mk2_fender_r') and p.mat == 'etk800':
+            sign = 1 if group.endswith('_l') else -1
+            q2 = drop_tris(q, lambda c: c[:, 0] * sign > 0)
+            dropped.append((group + ':stray', p.mat,
+                            q.tris - (q2.tris if q2 else 0)))
+            if q2 is None:
+                continue
+            q = q2
+        if group == 'mk2_dash' and mat in ('mk2_black', 'mk2_gauge_detail'):
+            # 19k tris of tiny switch/label geometry: cluster-decimate
+            q = decimate(q, 0.0035)
+        out.append(q)
+
+    out.append(_mk2_grille_stripe_part())
+    out.append(_mk2_plain_disc_part())
+    out.append(_mk2_needle_part('mk2_needle_speedo', 0.401, 0.892, 0.662))
+    out.append(_mk2_needle_part('mk2_needle_tacho', 0.248, 0.892, 0.662))
+    # Wheels on the arch-lip circle fits (see docstring)
+    for suffix, cx, cz in (('fl', 0.722, 1.250), ('fr', -0.722, 1.250),
+                           ('rl', 0.728, -1.220), ('rr', -0.728, -1.220)):
+        out.append(_w203_tire_part(f'mk2_tire_{suffix}', 0.0975, cx, cz,
+                                   R=0.288, bead=0.188, mat='mk2_tire'))
+        out.append(_mk2_rim_part(f'mk2_rim_{suffix}', cx, cz))
+    return out, dropped
+
+
 # ---------------------------------------------------------------- output
 TEXTURE_PLAN = {
     # src image basename -> (out name, max dim, jpeg quality or None=png, generator)
@@ -874,6 +1200,8 @@ TEXTURE_PLAN = {
         'midsize_interior_specularGlossiness.png': None,
         'midsize_lettering_specularGlossiness.png': None,
     },
+    # Mk2 GTI ships no textures at all; materials re-created by name.
+    'mk2gti': {},
 }
 
 MAT_RENAME = {
@@ -1114,10 +1442,11 @@ def pack_parts(outdir, max_part_bytes=3_350_000):
 def main():
     kind, zpath, outdir = sys.argv[1], sys.argv[2], sys.argv[3]
     z, g, base, parts = load_parts(
-        zpath, 'named' if kind == 'w203' else 'root')
+        zpath, 'named' if kind in ('w203', 'mk2gti') else 'root')
     print(f'{kind}: source parts={len(parts)} tris={sum(p.tris for p in parts)}')
     fn = {'lux': prepare_lux, 'muscle': prepare_muscle,
-          'hyper': prepare_hyper, 'w203': prepare_w203}[kind]
+          'hyper': prepare_hyper, 'w203': prepare_w203,
+          'mk2gti': prepare_mk2gti}[kind]
     parts, dropped = fn(parts)
     agg = {}
     for name, mat, tris in dropped:
@@ -1126,7 +1455,7 @@ def main():
         print(f'  drop {name} [{mat}] {tris}t')
     print(f'  dropped tris={sum(t for _, _, t in dropped)}')
     write_car(kind, z, g, base, parts, outdir)
-    if kind == 'w203':
+    if kind in ('w203', 'mk2gti'):
         pack_parts(outdir)
 
 

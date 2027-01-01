@@ -137,7 +137,6 @@ test('physics wiring: forest mode spawn/reset/ground, other modes clear it', () 
   const phys = new SoftBodyCarPhysics();
   phys.setForestMapMode(true, 'mist');
   assert.equal(phys.forestMapMode, true);
-  assert.equal(phys.lagoMapMode, false);
   phys.startFreeDrive();
   const spawn = forestSpawnFor('mist');
   assert.ok(Math.abs(phys.cabinCenterX - spawn.x) < 0.01);
@@ -151,10 +150,9 @@ test('physics wiring: forest mode spawn/reset/ground, other modes clear it', () 
   // Repair (reset) returns to the same spawn, not the grid origin.
   phys.reset();
   assert.ok(Math.abs(phys.cabinCenterX - spawn.x) < 0.01);
-  phys.setLagoMapMode(true);
+  phys.setForestMapMode(false);
   assert.equal(phys.forestMapMode, false);
   phys.setForestMapMode(true, 'golden');
-  assert.equal(phys.lagoMapMode, false);
   assert.equal(phys.forestVariant, 'golden');
 });
 
@@ -234,6 +232,11 @@ test('builder headless: both variants, object/triangle budget, rig contract', ()
     let triangles = 0;
     rig.group.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
+      // Hugo 2026-12-31: low-poly procedural pines never visible;
+      // only duplicated source fir/pine trees may show.
+      if (/LowPoly/.test(obj.name)) {
+        assert.equal(obj.visible, false, `${variant} ${obj.name} hidden`);
+      }
       meshes++;
       const geo = obj.geometry as THREE.BufferGeometry;
       const index = geo.getIndex();

@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { buildTruckTrailer } from './buildTruckTrailer';
 import {
+  buildOffsetLowTrolley,
+  buildOffsetLowWall,
+  buildSideLowTrolley,
+  type OffsetLowTrolleyVisual,
+  type OffsetLowWallVisual,
+  type SideLowTrolleyVisual,
+} from './buildOffsetLowTrolley';
+import {
   chunkInstancedMeshes,
   mergeStaticMeshes,
   registerStaticMeshes,
@@ -15,6 +23,7 @@ import {
   GRID_MAP_SPEC,
   ImpactType,
   PERMANENT_OBSTACLE_LANES,
+  SIDE_IMPACT_LOW,
   SUSPENSION_LANES_SPEC,
   SUSPENSION_ZONE,
   StudioId,
@@ -25,6 +34,8 @@ import {
   BARRIER_SPEC,
   MdbTrolleyState,
   OBSTACLE_SPEC,
+  OffsetLowTrolleyState,
+  OffsetLowWallState,
   sampleDoubleWedgeHeight,
   sampleHalfRampHeight,
   sampleMegaRampHeight,
@@ -114,6 +125,9 @@ export interface StudioRig {
     yawRad?: number
   ) => void;
   updateMdbTrolley: (mdb: MdbTrolleyState | null) => void;
+  updateOffsetLowTrolley: (trolley: OffsetLowTrolleyState | null) => void;
+  updateSideLowTrolley: (trolley: MdbTrolleyState | null) => void;
+  updateOffsetLowWall: (wall: OffsetLowWallState | null) => void;
   dispose: () => void;
 }
 
@@ -272,7 +286,7 @@ export function bakeSeamlessCloudTexture(
  * Generates a razor-sharp BeamNG.drive outdoor sky + sunlit cumulus cloud + dark-tarmac horizon HDR PMREM cubemap.
  * Samples the pre-baked 1024×1024 seamless cloud atlas so clearcoat car reflections match the live skybox 1:1!
  */
-export type EnvironmentVariant = 'grid' | 'lago';
+export type EnvironmentVariant = 'grid' | 'forest';
 
 export function createAutomotiveStudioEnvironment(
   renderer: THREE.WebGLRenderer,
@@ -288,7 +302,7 @@ export function createAutomotiveStudioEnvironment(
 
   const isDay = themeId === 'daylight';
   const isDark = themeId === 'dark';
-  const isLago = variant === 'lago';
+  const isForestEnv = variant === 'forest';
 
   const domeGeo = new THREE.SphereGeometry(28, 36, 24);
   const domeMat = new THREE.ShaderMaterial({
@@ -303,27 +317,27 @@ export function createAutomotiveStudioEnvironment(
       // no matter the exposure). Lago now matches its sky dome.
       uZenith: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#1f62ad' : '#2e5a80') : isDark ? '#070d18' : '#010205'
+          isDay ? (isForestEnv ? '#1f62ad' : '#2e5a80') : isDark ? '#070d18' : '#010205'
         ),
       },
       uMidSky: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#7db3dd' : '#6d97b5') : isDark ? '#142034' : '#02050c'
+          isDay ? (isForestEnv ? '#7db3dd' : '#6d97b5') : isDark ? '#142034' : '#02050c'
         ),
       },
       uHorizon: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#c4e0ee' : '#e6eef0') : isDark ? '#3a4658' : '#060c18'
+          isDay ? (isForestEnv ? '#c4e0ee' : '#e6eef0') : isDark ? '#3a4658' : '#060c18'
         ),
       },
       uCloudLit: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#ffffff' : '#eef4f2') : isDark ? '#6f829c' : '#121d30'
+          isDay ? (isForestEnv ? '#ffffff' : '#eef4f2') : isDark ? '#6f829c' : '#121d30'
         ),
       },
       uCloudShade: {
         value: new THREE.Color(
-          isDay ? (isLago ? '#9db4c4' : '#55708a') : isDark ? '#141e2c' : '#03050a'
+          isDay ? (isForestEnv ? '#9db4c4' : '#55708a') : isDark ? '#141e2c' : '#03050a'
         ),
       },
       uGroundNear: {
@@ -336,15 +350,15 @@ export function createAutomotiveStudioEnvironment(
       // never a light source sitting on the car (Hugo, 2026-12-23: the
       // Grid glare read as the source itself). Was cloud 2.65 / horizon
       // 1.48 / sun 18 on Grid, sun 12 on Lago.
-      uCloudBoost: { value: isDay ? (isLago ? 1.45 : 1.65) : isDark ? 0.40 : 0.16 },
-      uHorizonBoost: { value: isDay ? (isLago ? 1.0 : 1.15) : isDark ? 0.30 : 0.12 },
-      uSunBoost: { value: isDay ? (isLago ? 4.5 : 7.0) : isDark ? 0.15 : 0.05 }, // diffuse dusk: no hard sun blob, broad sky streak
+      uCloudBoost: { value: isDay ? (isForestEnv ? 1.45 : 1.65) : isDark ? 0.40 : 0.16 },
+      uHorizonBoost: { value: isDay ? (isForestEnv ? 1.0 : 1.15) : isDark ? 0.30 : 0.12 },
+      uSunBoost: { value: isDay ? (isForestEnv ? 4.5 : 7.0) : isDark ? 0.15 : 0.05 }, // diffuse dusk: no hard sun blob, broad sky streak
       uSunDir: {
-        value: isLago
+        value: isForestEnv
           ? new THREE.Vector3(-8, 68, 30).normalize() // = Lago sunOffset iter5, ~65 deg frank day
           : new THREE.Vector3(0.56, 0.44, -0.70).normalize(),
       },
-      uIsLago: { value: isLago ? 1.0 : 0.0 },
+      uIsForestEnv: { value: isForestEnv ? 1.0 : 0.0 },
     },
     vertexShader: `
       varying vec3 vDir;
@@ -366,7 +380,7 @@ export function createAutomotiveStudioEnvironment(
       uniform float uHorizonBoost;
       uniform float uSunBoost;
       uniform vec3 uSunDir;
-      uniform float uIsLago;
+      uniform float uIsForestEnv;
       varying vec3 vDir;
 
       void main() {
@@ -408,7 +422,7 @@ export function createAutomotiveStudioEnvironment(
           // dims toward the forest side and stays bright over the lake.
           float hBand = exp(-abs(y - 0.018) * 42.0);
           float hSide = 1.0;
-          if (uIsLago > 0.5) {
+          if (uIsForestEnv > 0.5) {
             vec2 hFlat = normalize(d.xz + vec2(1e-5));
             hSide = mix(0.32, 1.0, smoothstep(-0.25, 0.75, dot(hFlat, normalize(vec2(0.61, 0.79)))));
           }
@@ -417,7 +431,7 @@ export function createAutomotiveStudioEnvironment(
           // Compact high-energy HDR golden solar disc & warm Mie glow (lights up hood creases & arches!)
           col += vec3(1.0, 0.94, 0.82) * pow(sunDot, 320.0) * uSunBoost;
           col += vec3(1.0, 0.88, 0.72) * pow(sunDot, 22.0) * (uSunBoost * 0.11);
-        } else if (uIsLago > 0.5) {
+        } else if (uIsForestEnv > 0.5) {
           // Lago lower hemisphere: bright lake reflection sector toward the water
           // (+x/+z quadrant) against a dark forest sector opposite, so clearcoat
           // reflections read as lake-on-one-side / trees-on-the-other like the map.
@@ -447,7 +461,7 @@ export function createAutomotiveStudioEnvironment(
   // Soft sigma on both: real clearcoat reflections are broadened by orange
   // peel. Grid was 0.006 (razor mirror), which turned the env sun into a
   // hard white blob on the bodywork; 0.020 keeps a sun glint, not a lamp.
-  const rt = pmrem.fromScene(envScene, isLago ? 0.055 : 0.030); // blurred elongated sky streaks on clearcoat
+  const rt = pmrem.fromScene(envScene, isForestEnv ? 0.055 : 0.030); // blurred elongated sky streaks on clearcoat
 
   domeGeo.dispose();
   domeMat.dispose();
@@ -1372,6 +1386,9 @@ export function buildAutomotiveStudio(
   scene.add(group);
 
   const disposables: Array<{ dispose: () => void }> = [];
+  let offsetLowTrolleyVisual: OffsetLowTrolleyVisual | null = null;
+  let sideLowTrolleyVisual: SideLowTrolleyVisual | null = null;
+  let offsetLowWallVisual: OffsetLowWallVisual | null = null;
 
   // 1. Expansive 600m x 600m Photorealistic PBR Concrete Grid Map Floor (exact 10m/5m/1m squares!)
   const floorMat = new THREE.MeshStandardMaterial({
@@ -2051,6 +2068,8 @@ export function buildAutomotiveStudio(
 
     const laneLabels: Record<string, string> = {
       'deformable-offset': 'DEFORM 40%',
+      'offset40-low': '40% OFFSET LOW',
+      'offset40-low-wall': '40% OFFSET LOW WALL',
       'truck-underride': 'TRUCK',
       guardrail: 'GUARDRAIL',
       corner45: 'CORNER 45',
@@ -2065,7 +2084,19 @@ export function buildAutomotiveStudio(
       laneGroup.position.x = PERMANENT_OBSTACLE_LANES[type];
       const spec = CRASH_EXTENSION_SPEC[type];
 
-      if (type === 'truck-underride') {
+      if (type === 'offset40-low-wall') {
+        // Fixed concrete low wall (buildOffsetLowTrolley.ts), own
+        // builder like the trolley; group carries lane x + line z.
+        offsetLowWallVisual = buildOffsetLowWall(disposables);
+        group.add(offsetLowWallVisual.group);
+      } else if (type === 'offset40-low') {
+        // Hugo's reference obstacle: yellow wheeled MPDB-style
+        // trolley (buildOffsetLowTrolley.ts), dynamic so it can roll
+        // backward after impact. Its group already carries the lane
+        // x and obstacle-line z, so it is added to the root group.
+        offsetLowTrolleyVisual = buildOffsetLowTrolley(disposables);
+        group.add(offsetLowTrolleyVisual.group);
+      } else if (type === 'truck-underride') {
         // Detailed semi-trailer (buildTruckTrailer.ts) built to the
         // exact spec primitives; skip the generic box rendering.
         laneGroup.add(buildTruckTrailer(0, frontZ, disposables));
@@ -2161,7 +2192,9 @@ export function buildAutomotiveStudio(
       const markerGeo = new THREE.PlaneGeometry(7.5, 1.9);
       markerGeo.rotateX(-Math.PI / 2);
       const marker = new THREE.Mesh(markerGeo, markerMat);
-      marker.scale.x = -1;
+      // Rotate 180 deg in-plane so the name reads correctly for the
+      // driver approaching along +Z (scale.x=-1 mirrored it).
+      marker.rotation.y = Math.PI;
       marker.position.set(PERMANENT_OBSTACLE_LANES[type], 0.02, 6);
       marker.renderOrder = 2;
       group.add(marker);
@@ -2210,6 +2243,77 @@ export function buildAutomotiveStudio(
     zoneMarker.renderOrder = 2;
     group.add(zoneMarker);
     disposables.push(zoneTex, zoneMat, zoneGeo);
+  }
+
+  // 3B3. Low-obstacle trio organisation (Hugo 2027-01-01 21h15):
+  // fixed wall x=157 / wheeled offset trolley x=166 / Side Impact
+  // Low parked-car lane x=175, compact 9 m rhythm east of the crash
+  // row, suspension zone (border x=180.5) untouched. Painted trio
+  // border, side-lane name stencil, parked-car target box and the
+  // trolley charge guide line; the side trolley itself is the same
+  // yellow cage, parked at its spawn pose east of the lane.
+  {
+    const sideLaneX = PERMANENT_OBSTACLE_LANES['side-impact-low'];
+    const carZ = GRID_MAP_SPEC.wallFrontZ - SIDE_IMPACT_LOW.carCentreSouthM;
+    sideLowTrolleyVisual = buildSideLowTrolley(disposables);
+    group.add(sideLowTrolleyVisual.group);
+
+    const paintMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#ea580c'), roughness: 0.6, metalness: 0,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    });
+    const guideMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#f8fafc'), roughness: 0.7, metalness: 0,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    });
+    disposables.push(paintMat, guideMat);
+    const paintLine = (
+      material: THREE.Material, w: number, d: number, x: number, z: number
+    ) => {
+      const geo = new THREE.PlaneGeometry(w, d);
+      geo.rotateX(-Math.PI / 2);
+      disposables.push(geo);
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.position.set(x, 0.016, z);
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    };
+    // Trio border (west edge clear of the narrow-gate blocks).
+    const trioXMin = PERMANENT_OBSTACLE_LANES['offset40-low-wall'] - 4.5;
+    const trioXMax = CRASH_ZONE.xMax;
+    paintLine(paintMat, 0.22, CRASH_ZONE.zMax - CRASH_ZONE.zMin,
+      trioXMin, (CRASH_ZONE.zMin + CRASH_ZONE.zMax) / 2);
+    paintLine(paintMat, 0.22, CRASH_ZONE.zMax - CRASH_ZONE.zMin,
+      trioXMax, (CRASH_ZONE.zMin + CRASH_ZONE.zMax) / 2);
+    paintLine(paintMat, trioXMax - trioXMin, 0.22,
+      (trioXMin + trioXMax) / 2, CRASH_ZONE.zMin);
+    paintLine(paintMat, trioXMax - trioXMin, 0.22,
+      (trioXMin + trioXMax) / 2, CRASH_ZONE.zMax);
+    // Parked-car target box in the side lane.
+    paintLine(guideMat, 0.16, 6.2, sideLaneX - 1.7, carZ);
+    paintLine(guideMat, 0.16, 6.2, sideLaneX + 1.7, carZ);
+    paintLine(guideMat, 3.56, 0.16, sideLaneX, carZ - 3.1);
+    paintLine(guideMat, 3.56, 0.16, sideLaneX, carZ + 3.1);
+    // Trolley charge guide: dashed centreline from spawn to flank.
+    const guideZ = carZ + SIDE_IMPACT_LOW.faceCentreForwardM;
+    for (let gx = sideLaneX + 2.2; gx < sideLaneX + 19; gx += 2.4) {
+      paintLine(guideMat, 1.4, 0.18, gx, guideZ);
+    }
+    // Lane name stencil, same style as the extension lanes.
+    const tex = createLaneMarkerTexture('SIDE IMPACT LOW', maxAnisotropy, true);
+    const markerMat = new THREE.MeshStandardMaterial({
+      map: tex, roughness: 0.92, metalness: 0, envMapIntensity: 0.04,
+      transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    });
+    const markerGeo = new THREE.PlaneGeometry(7.5, 1.9);
+    markerGeo.rotateX(-Math.PI / 2);
+    const marker = new THREE.Mesh(markerGeo, markerMat);
+    marker.rotation.y = Math.PI;
+    marker.position.set(sideLaneX, 0.02, 6);
+    marker.renderOrder = 2;
+    group.add(marker);
+    disposables.push(tex, markerMat, markerGeo);
   }
 
   // 3C. BeamNG suspension test lanes (spec in carConfig, analytic
@@ -3125,6 +3229,9 @@ export function buildAutomotiveStudio(
     carShadowGroup,
     secondCarShadowGroup,
     mdbTrolley,
+    ...(offsetLowTrolleyVisual ? [offsetLowTrolleyVisual.group] : []),
+    ...(sideLowTrolleyVisual ? [sideLowTrolleyVisual.group] : []),
+    ...(offsetLowWallVisual ? [offsetLowWallVisual.group] : []),
     ...extraCarShadowGroups,
   ]);
   const isUnderDynamicRoot = (obj: THREE.Object3D): boolean => {
@@ -3689,6 +3796,15 @@ export function buildAutomotiveStudio(
       for (let i = 0; i < mdbWheels.length; i++) {
         mdbWheels[i].rotation.z = mdb.wheelSpinRad;
       }
+    },
+    updateOffsetLowTrolley(trolley: OffsetLowTrolleyState | null) {
+      offsetLowTrolleyVisual?.update(trolley);
+    },
+    updateSideLowTrolley(trolley: MdbTrolleyState | null) {
+      sideLowTrolleyVisual?.update(trolley);
+    },
+    updateOffsetLowWall(wall: OffsetLowWallState | null) {
+      offsetLowWallVisual?.update(wall);
     },
     dispose() {
       for (const pl of lampPointLights) scene.remove(pl);

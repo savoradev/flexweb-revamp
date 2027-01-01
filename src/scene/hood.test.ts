@@ -218,3 +218,41 @@ test('Hood: raised panel keeps length and crown (rigid blend, Hugo 2026-12-26)',
   assert.ok(r160.maxAngle <= 0.82, `full 160 max angle ${(r160.maxAngle * 57.3).toFixed(0)}deg bounded`);
   assert.ok(r160.chord >= 1.0, `full 160 raised chord ${r160.chord.toFixed(2)}m`);
 });
+
+test('Hood dynamics: latch pop, strut rise with settle, gravity close, wind lift', async () => {
+  const { stepHoodDynamics, HOOD_WINDSHIELD_STOP_RAD } = await import('./hoodPanel');
+  // Parked open: pops, rises in ~0.7 s, slight overshoot, settles open.
+  const open = { angleRad: 0, angVel: 0.35 };
+  let maxOpen = 0;
+  let t90 = -1;
+  for (let i = 0; i < 60 * 4; i++) {
+    stepHoodDynamics(open, 1 / 60, 0.92, 0, i / 60);
+    maxOpen = Math.max(maxOpen, open.angleRad);
+    if (t90 < 0 && open.angleRad > 0.83) t90 = i / 60;
+  }
+  assert.ok(t90 > 0.3 && t90 < 1.2, `rise time ${t90.toFixed(2)}s`);
+  assert.ok(maxOpen > 0.92 && maxOpen < HOOD_WINDSHIELD_STOP_RAD, `overshoot ${maxOpen.toFixed(2)}`);
+  assert.ok(Math.abs(open.angleRad - 0.92) < 0.03, `settles open ${open.angleRad.toFixed(2)}`);
+  // Close: gravity pulls it shut and it seats at exactly 0.
+  const close = { angleRad: 0.92, angVel: 0 };
+  for (let i = 0; i < 60 * 4; i++) stepHoodDynamics(close, 1 / 60, 0, 0, i / 60);
+  assert.equal(close.angleRad, 0);
+  // Closed at speed: latch holds, zero parasitic lift.
+  const shut = { angleRad: 0, angVel: 0 };
+  for (let i = 0; i < 60 * 3; i++) stepHoodDynamics(shut, 1 / 60, 0, 40, i / 60);
+  assert.equal(shut.angleRad, 0, 'closed hood never lifts by itself');
+  // Open at 100 km/h: airflow pushes it up toward the windshield
+  // stop, never through it, with visible flutter.
+  const windy = { angleRad: 0.92, angVel: 0 };
+  let wMax = 0;
+  let wMin = 9;
+  for (let i = 0; i < 60 * 4; i++) {
+    stepHoodDynamics(windy, 1 / 60, 0.92, 27.8, i / 60);
+    if (i > 120) {
+      wMax = Math.max(wMax, windy.angleRad);
+      wMin = Math.min(wMin, windy.angleRad);
+    }
+  }
+  assert.ok(wMax <= HOOD_WINDSHIELD_STOP_RAD + 1e-9, 'never through windshield');
+  assert.ok(wMin > 0.92, `wind holds it above strut pose (${wMin.toFixed(2)})`);
+});

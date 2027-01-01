@@ -119,3 +119,62 @@ export function hoodOpenDisplacement(
   out[2] = cageDz + (targetDz - cageDz) * blend;
   return out;
 }
+
+/**
+ * Hood hinge dynamics (Hugo 2026-12-31: "le capot monte mais c'est
+ * toujours pas assez réaliste"). The manual hood used to be a plain
+ * exponential damp toward the open angle: no latch pop, no weight,
+ * no overshoot, no wind. This is a small torque model about the
+ * rear hinge line:
+ *  - gas-strut spring toward the target (open or closed),
+ *  - gravity torque from the panel CG ahead of the hinges (the hood
+ *    wants to fall shut, faster as it closes),
+ *  - aerodynamic lift while driving: airflow under a raised hood
+ *    pushes it up toward the windshield and makes it flutter,
+ *    amplitude growing with speed^2,
+ *  - latch/seat bounce when it slams shut, windshield stop bounce
+ *    at the top (never through the glass).
+ */
+export interface HoodDynamicsState {
+  angleRad: number;
+  angVel: number;
+}
+
+export const HOOD_WINDSHIELD_STOP_RAD = 1.05;
+
+export function stepHoodDynamics(
+  state: HoodDynamicsState,
+  dt: number,
+  targetRad: number,
+  speedMs: number,
+  timeSec: number
+): HoodDynamicsState {
+  const h = Math.min(0.05, Math.max(0, dt));
+  if (h <= 0) return state;
+  const opening = targetRad > 0.1;
+  // Struts are strong once past the latch, weak at the very start so
+  // the initial pop is the latch spring, then the struts take over.
+  const kSpring = opening ? 8 : 5;
+  const cDamp = opening ? 3.7 : 1.7;
+  const gravity = -2.6 * Math.sin(state.angleRad + 0.12);
+  const aero =
+    state.angleRad > 0.03
+      ? Math.min(14, 0.006 * speedMs * speedMs) *
+        Math.sin(Math.min(1.2, state.angleRad)) *
+        (1 + 0.35 * Math.sin(timeSec * (7 + Math.min(9, speedMs * 0.22))))
+      : 0;
+  const strutPreload = opening ? 2.2 : 0;
+  const acc =
+    kSpring * (targetRad - state.angleRad) - cDamp * state.angVel + gravity + aero + strutPreload;
+  state.angVel += acc * h;
+  state.angleRad += state.angVel * h;
+  if (state.angleRad <= 0) {
+    state.angleRad = 0;
+    // Slam onto the latch: small bounce, then seat.
+    state.angVel = state.angVel < -0.45 ? -state.angVel * 0.16 : 0;
+  } else if (state.angleRad >= HOOD_WINDSHIELD_STOP_RAD) {
+    state.angleRad = HOOD_WINDSHIELD_STOP_RAD;
+    state.angVel = state.angVel > 0.3 ? -state.angVel * 0.22 : Math.min(0, state.angVel);
+  }
+  return state;
+}

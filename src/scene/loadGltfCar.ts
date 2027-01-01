@@ -84,7 +84,7 @@ export function sanitizeGeometryNormals(geom: THREE.BufferGeometry): number {
   return bad.length;
 }
 
-export type GltfCarVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper' | 'w203';
+export type GltfCarVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper' | 'w203' | 'mk2gti' | 'offroad';
 
 export type PanelKind =
   | 'hood'
@@ -220,6 +220,8 @@ export interface AdaptedCarRig {
   hoodHinge: { y: number; z: number } | null;
   /** Measured trunk hinge line (front edge of lid), null when no trunk panel. */
   trunkHinge: { y: number; z: number } | null;
+  /** 'tailgate' = pickup bed gate: low hinge, opens to horizontal. */
+  trunkHingeMode: 'lid' | 'tailgate';
   airbags: AirbagRig;
   hazardLights: HazardLightRig;
   dashboard: LiveDashboardCluster;
@@ -580,6 +582,8 @@ function isTireNode(name: string, variant: GltfCarVariant): boolean {
   if (variant === 'muscle') return /^mus_tire_/.test(name);
   if (variant === 'hyper') return /^hyp_tire_/.test(name);
   if (variant === 'w203') return /^w203_tire_/.test(name);
+  if (variant === 'mk2gti') return /^mk2_tire_/.test(name);
+  if (variant === 'offroad') return /^rap_tire_/.test(name);
   return /^M4_2024_tire_pzero/.test(name);
 }
 
@@ -601,6 +605,13 @@ function isBodyMeasureNode(name: string, variant: GltfCarVariant): boolean {
   }
   if (variant === 'w203') {
     return /^w203_(body|bumper_f|bumper_r|fender_l|fender_r|hood|trunk)$/.test(name);
+  }
+  if (variant === 'mk2gti') {
+    return /^mk2_(body|bodykit|bumper_f|bumper_r|fender_l|fender_r|hood|tailgate)$/.test(name);
+  }
+  if (variant === 'offroad') {
+    // Antenna, tow hitch and door mirrors excluded from the measure.
+    return /^rap_(bodyshell|bumper_f|tailgate)$/.test(name);
   }
   return /^M4_2024_(body|bumper_F|bumper_R|fender_|hood|roof_carbon)/.test(name);
 }
@@ -734,6 +745,51 @@ function classifyPanel(nodeName: string, variant: GltfCarVariant, centerX = 0): 
     return 'interior';
   }
 
+  if (variant === 'mk2gti') {
+    if (/^mk2_hood$/.test(nodeName)) return 'hood';
+    if (/^mk2_fender_l$/.test(nodeName)) return 'fenderL';
+    if (/^mk2_fender_r$/.test(nodeName)) return 'fenderR';
+    if (/^mk2_(bumper_f|lip_f|bumpersignal_[lr])$/.test(nodeName)) return 'bumperF';
+    if (/^mk2_fascia$/.test(nodeName)) return 'grilleF';
+    if (/^mk2_(engine|header|transmission|radiator|radhose|engbay|subframe_f|coilover_f|hub_f[lr]|halfshaft_[lr]|steeringrack|tierod|strut_bar|lowerarm_f|upperarm_f|swaybar_f)$/.test(nodeName)) return 'engine';
+    if (/^mk2_(headlight_l|headlightglass_l)$/.test(nodeName)) return 'headlightL';
+    if (/^mk2_(headlight_r|headlightglass_r)$/.test(nodeName)) return 'headlightR';
+    if (/^mk2_mirror_l$/.test(nodeName)) return 'mirrorL';
+    if (/^mk2_mirror_r$/.test(nodeName)) return 'mirrorR';
+    if (/^mk2_doorglass_l$/.test(nodeName)) return 'doorGlassL';
+    if (/^mk2_doorglass_r$/.test(nodeName)) return 'doorGlassR';
+    if (/^mk2_door_l$/.test(nodeName)) return 'doorL';
+    if (/^mk2_door_r$/.test(nodeName)) return 'doorR';
+    if (/^mk2_(door_rl|doorglass_rl)$/.test(nodeName)) return 'doorRL';
+    if (/^mk2_(door_rr|doorglass_rr)$/.test(nodeName)) return 'doorRR';
+    if (/^mk2_windshield$/.test(nodeName)) return 'windshield';
+    if (/^mk2_tailgateglass$/.test(nodeName)) return 'rearGlass';
+    if (/^mk2_(roof|sunroof)$/.test(nodeName)) return 'roof';
+    if (/^mk2_(tailgate|spoiler)$/.test(nodeName)) return 'trunk';
+    if (/^mk2_bumper_r$/.test(nodeName)) return 'bumperR';
+    if (/^mk2_(body|bodykit|chassis)$/.test(nodeName)) return 'body';
+    if (/^mk2_(taillight|taillightframe|rear_panel|exhaust|exhausttip|coilover_r|hub_r|lowerarm_r|upperarm_r|subframe_r|swaybar_r)/.test(nodeName)) return 'rear';
+    return 'interior';
+  }
+
+  if (variant === 'offroad') {
+    if (/^rap_hood$/.test(nodeName)) return 'hood';
+    if (/^rap_bumper_f$/.test(nodeName)) return 'bumperF';
+    if (/^rap_(headlight_l|indicator_lf)$/.test(nodeName)) return 'headlightL';
+    if (/^rap_(headlight_r|indicator_rf)$/.test(nodeName)) return 'headlightR';
+    if (/^rap_door_fl$/.test(nodeName)) return 'doorL';
+    if (/^rap_door_fr$/.test(nodeName)) return 'doorR';
+    if (/^rap_door_rl$/.test(nodeName)) return 'doorRL';
+    if (/^rap_door_rr$/.test(nodeName)) return 'doorRR';
+    if (/^rap_windshield$/.test(nodeName)) return 'windshield';
+    if (/^rap_rear_glass$/.test(nodeName)) return 'rearGlass';
+    if (/^rap_tailgate$/.test(nodeName)) return 'trunk';
+    if (/^rap_grille/.test(nodeName)) return 'grilleF';
+    if (/^rap_(taillight|indicator_l[fr]|indicator_r[fr]|brakelight|reversinglight|exhaust)/.test(nodeName)) return 'rear';
+    if (/^rap_(bodyshell|body_misc|running_boards|tow_hitch|antenna|suspension|chassis|skid_plate|spare)$/.test(nodeName)) return 'body';
+    return 'interior';
+  }
+
   if (variant === 'muscle') {
     if (/^mus_hood$/.test(nodeName)) return 'hood';
     if (/^mus_bumper_F/.test(nodeName)) return 'bumperF';
@@ -845,6 +901,24 @@ function classifyAttachmentRole(nodeName: string, variant: GltfCarVariant): Atta
     if (/^w203_(door_rl|doorglass_rl)$/.test(nodeName)) return 'doorRL';
     if (/^w203_(door_rr|doorglass_rr)$/.test(nodeName)) return 'doorRR';
     if (/^w203_steer$/.test(nodeName)) return 'steer';
+    return 'body';
+  }
+  if (variant === 'mk2gti') {
+    if (/^mk2_(tire|rim)_/.test(nodeName)) return 'wheelSpin';
+    if (/^mk2_(door_l|doorglass_l)$/.test(nodeName)) return 'doorL';
+    if (/^mk2_(door_r|doorglass_r)$/.test(nodeName)) return 'doorR';
+    if (/^mk2_(door_rl|doorglass_rl)$/.test(nodeName)) return 'doorRL';
+    if (/^mk2_(door_rr|doorglass_rr)$/.test(nodeName)) return 'doorRR';
+    if (/^mk2_steer$/.test(nodeName)) return 'steer';
+    return 'body';
+  }
+  if (variant === 'offroad') {
+    if (/^rap_(tire|rim)_/.test(nodeName)) return 'wheelSpin';
+    if (/^rap_door_fl$/.test(nodeName)) return 'doorL';
+    if (/^rap_door_fr$/.test(nodeName)) return 'doorR';
+    if (/^rap_door_rl$/.test(nodeName)) return 'doorRL';
+    if (/^rap_door_rr$/.test(nodeName)) return 'doorRR';
+    if (/^rap_steer$/.test(nodeName)) return 'steer';
     return 'body';
   }
   if (variant === 'muscle') {
@@ -1128,11 +1202,11 @@ function upgradeGltfMaterial(
       return;
     }
     if (matName === 'etkc_screen' || /etkc_screen/i.test(mesh.name)) {
-      // Hugo 2026-12-27: the original needle cluster behind the wheel
-      // stays (no added speedometer); this original centre screen is
-      // the ONE live infotainment display in the middle.
-      mesh.material = centerScreenMat;
-      dashboardMeshes.add(mesh);
+      // Hugo 2026-12-31 (evening): no speedometer/screen in any car
+      // except the Demon. This original centre screen mesh stays in
+      // place (no hole in the dash) but is switched OFF: dark trim
+      // material, no live infotainment texture.
+      mesh.material = materials.interiorTrim;
       return;
     }
     // 1. Forged bi-color wheels & sculpted Michelin tires (NEVER bind wheel ARm4_main to body paint!)
@@ -1402,15 +1476,11 @@ function upgradeGltfMaterial(
       mesh.material = materials.mirrorGlass;
       return;
     }
-    if (nodeName === 'w206_gauges_screen') {
-      // Needle cluster behind the wheel (live), centre screen separate.
-      mesh.material = dashboardMat;
-      dashboardMeshes.add(mesh);
-      return;
-    }
-    if (nodeName === 'w206_screen') {
-      mesh.material = centerScreenMat;
-      dashboardMeshes.add(mesh);
+    if (nodeName === 'w206_gauges_screen' || nodeName === 'w206_screen') {
+      // Hugo 2026-12-31 (evening): no speedometer/screen except the
+      // Demon. The model's own gauge/centre screen meshes stay in
+      // place (no dash hole) but switched OFF (dark trim material).
+      mesh.material = materials.interiorTrim;
       return;
     }
     if (role === 'wheelSpin') {
@@ -1618,6 +1688,301 @@ function upgradeGltfMaterial(
     }
     mesh.material = materials.interiorTrim;
     return;
+  } else if (variant === 'mk2gti') {
+    // Classic Hatch (BeamNG-style named parts, pre-debadged offline;
+    // flat placeholder materials, no textures). GTI face: 4 round
+    // lamps (outer headlight + inner high-beam optics behind clear
+    // lens glass), black grille with red surround stripe, amber
+    // bumper signals, red/amber rear clusters.
+    if (role === 'wheelSpin') {
+      mesh.material = matName === 'mk2_tire' ? sharedTireMat : sharedAlumMat;
+      return;
+    }
+    if (matName === 'mk2_paint') {
+      mesh.material = materials.paint;
+      return;
+    }
+    if (matName === 'mk2_redstripe') {
+      const stripeMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#c8101e'),
+        roughness: 0.35,
+        metalness: 0.05,
+        envMapIntensity: 0.9,
+      });
+      ownedMaterials.push(stripeMat);
+      mesh.material = stripeMat;
+      return;
+    }
+    if (matName === 'mk2_signal') {
+      mesh.material = materials.turnSignalAmber;
+      return;
+    }
+    if (nodeName === 'mk2_windshield') {
+      applyPlanarWindshieldUVs(mesh);
+      mesh.material = materials.windshieldGlass;
+      return;
+    }
+    if (/^mk2_headlightglass/.test(nodeName)) {
+      mesh.material = materials.headlightLens;
+      return;
+    }
+    if (matName === 'mk2_glass') {
+      mesh.material = sharedSideGlassMat;
+      return;
+    }
+    if (matName === 'mk2_headlight_optic' || matName === 'mk2_fog') {
+      mesh.material = materials.headlightOpticSoft;
+      return;
+    }
+    if (matName === 'mk2_reflector') {
+      mesh.material = materials.chrome;
+      return;
+    }
+    if (matName === 'mk2_mirror_mat') {
+      mesh.material = materials.mirrorGlass;
+      return;
+    }
+    if (matName === 'mk2_tail') {
+      mesh.material = materials.taillightBladeSoft;
+      return;
+    }
+    if (matName === 'mk2_reverse') {
+      mesh.material = materials.reverseLight;
+      return;
+    }
+    if (matName === 'mk2_lightglass') {
+      mesh.material = /taillightframe/.test(nodeName)
+        ? materials.taillightLens
+        : materials.headlightLens;
+      return;
+    }
+    if (matName === 'mk2_needle') {
+      const needleMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#ff7a1a'),
+        emissive: new THREE.Color('#cc4400'),
+        emissiveIntensity: 0.55,
+        roughness: 0.4,
+        metalness: 0.0,
+      });
+      ownedMaterials.push(needleMat);
+      mesh.material = needleMat;
+      return;
+    }
+    if (matName === 'mk2_dial') {
+      // Original dial faces (no added speedometer): dark faces kept
+      // readable, regenerated needles sweep them live.
+      const dialMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#14181f'),
+        emissive: new THREE.Color('#232b36'),
+        emissiveIntensity: 0.5,
+        roughness: 0.42,
+        metalness: 0.05,
+      });
+      ownedMaterials.push(dialMat);
+      mesh.material = dialMat;
+      return;
+    }
+    if (nodeName === 'mk2_sunroof') {
+      // Source sunroof is modelled tilted open (roof-box look in
+      // captures); the painted roof cover stays, glass panel hidden.
+      mesh.visible = false;
+      return;
+    }
+    if (matName === 'mk2_black') {
+      // Grille-centre plain disc must read matte black, not a chrome
+      // medallion/logo (capture 2026-12-31).
+      mesh.material =
+        nodeName === 'mk2_dash' || /grille_centre/.test(mesh.name)
+          ? materials.interiorTrim
+          : materials.glossBlackTrim;
+      return;
+    }
+    if (matName === 'mk2_mech') {
+      mesh.material =
+        materials.panelGapDark; // sooty tip, not a chrome blob
+      return;
+    }
+    if (matName === 'mk2_engine_mat') {
+      mesh.material = materials.blackChrome;
+      return;
+    }
+    if (matName === 'mk2_interior') {
+      mesh.material = materials.interiorDark;
+      return;
+    }
+    mesh.material = materials.interiorTrim;
+    return;
+  } else if (variant === 'offroad') {
+    // Off-Road Pickup (rap_* groups/materials, pre-debadged offline;
+    // source interior factors are near-black, so re-materialise to
+    // readable interior tones; textured details keep their maps).
+    if (role === 'wheelSpin') {
+      // Generated clean 37" wheels (quality pass): dark satin rim
+      // with beadlock ring, plain tire, no sidewall lettering.
+      mesh.material =
+        matName === 'rap_tire'
+          ? sharedTireMat
+          : matName === 'rap_rim'
+            ? materials.alloyForgedDark
+            : materials.satinBlackTrim;
+      return;
+    }
+    if (/^rap_spare/.test(nodeName)) {
+      // Generated spare wheel lying flat in the bed.
+      mesh.material =
+        matName === 'rap_tire'
+          ? sharedTireMat
+          : matName === 'rap_rim'
+            ? materials.alloyForgedDark
+            : materials.satinBlackTrim;
+      return;
+    }
+    if (matName === 'rap_paint') {
+      mesh.material = materials.paint;
+      return;
+    }
+    if (matName === 'rap_mirror_glass') {
+      mesh.material = materials.mirrorGlass;
+      return;
+    }
+    if (matName === 'rap_mirror_cap') {
+      mesh.material = materials.satinBlackTrim;
+      return;
+    }
+    if (nodeName === 'rap_windshield' && matName === 'rap_glass') {
+      applyPlanarWindshieldUVs(mesh);
+      mesh.material = materials.windshieldGlass;
+      return;
+    }
+    if (matName === 'rap_glass') {
+      mesh.material = nodeName === 'rap_body_misc' ? materials.headlightLens : sharedSideGlassMat;
+      return;
+    }
+    // Generated LED elements inside the source housings: only the
+    // strip itself blinks amber / glows red; housings stay smoked
+    // trim so the whole lamp no longer flashes as one shard blob.
+    if (matName === 'rap_signal') {
+      // Rear indicators ship inboard of the taillight housing
+      // (x 0.83-0.85 vs housing 0.87-0.96) and 5 cm ahead of its rear
+      // face, so they read as a floating orange T in the tailgate gap.
+      // Seat them flush in the housing rear face like the real lamp.
+      if (/^rap_indicator_(lr|rr)$/.test(nodeName)) {
+        const side = nodeName.endsWith('lr') ? 1 : -1;
+        mesh.geometry.translate(side * 0.045, 0, -0.025);
+      }
+      mesh.material = materials.turnSignalAmber;
+      return;
+    }
+    if (matName === 'rap_led') {
+      mesh.material = materials.headlightOpticSoft;
+      return;
+    }
+    if (matName === 'rap_projector') {
+      mesh.material = materials.headlightLens;
+      return;
+    }
+    if (matName === 'rap_led_red') {
+      // Same seating as the rear indicators: the red blade ships
+      // inboard/recessed of the housing; flush it into the rear face.
+      if (/^rap_taillight_[lr]$/.test(nodeName)) {
+        const side = nodeName.endsWith('_l') ? 1 : -1;
+        mesh.geometry.translate(side * 0.045, 0, -0.025);
+      }
+      mesh.material = materials.taillightBladeSoft;
+      return;
+    }
+    if (/^rap_indicator_/.test(nodeName)) {
+      mesh.material = materials.glossBlackTrim;
+      return;
+    }
+    if (/^rap_headlight_/.test(nodeName) || (nodeName === 'rap_bodyshell' && matName === 'rap_lights')) {
+      // Source housing internals only (generated LED/projector are
+      // handled above): smoked housing, not white optic squares.
+      mesh.material = materials.glossBlackTrim;
+      return;
+    }
+    if (/^rap_(taillight|brakelight)/.test(nodeName) || matName === 'rap_taillight') {
+      // Opaque smoked housing, NOT the transparent taillightLens
+      // (opacity 0.14): the lens material made the whole housing
+      // see-through and exposed the recessed LED blade as an orange T.
+      mesh.material = materials.glossBlackTrim;
+      return;
+    }
+    if (/^rap_reversinglight/.test(nodeName)) {
+      mesh.material = materials.reverseLight;
+      return;
+    }
+    if (matName === 'rap_lights2') {
+      mesh.material = materials.glossBlackTrim;
+      return;
+    }
+    if (matName === 'rap_lights3') {
+      mesh.material = materials.taillightLens;
+      return;
+    }
+    // Original dials + centre screen stay in place switched OFF
+    // (Hugo 2026-12-31 evening: no added speedometer/screen).
+    if (nodeName === 'rap_dials') {
+      mesh.material = materials.interiorDark;
+      return;
+    }
+    if (matName === 'rap_brakedisk') {
+      mesh.material = materials.brakeRotor;
+      return;
+    }
+    if (matName === 'rap_hub') {
+      mesh.material = materials.satinBlackTrim;
+      return;
+    }
+    if (/rap_exhaust_tip/.test(mesh.name)) {
+      // Generated tips ship low (y 0.33) and recessed (rear z -2.77 vs
+      // tailgate -2.90), reading as loose tubes on the ground behind
+      // the truck. Seat them up under the bumper, flush at the rear.
+      mesh.geometry.translate(0, 0.18, -0.1);
+      mesh.material = materials.satinBlackTrim;
+      return;
+    }
+    if (/rap_exhaust_mouth/.test(mesh.name)) {
+      mesh.geometry.translate(0, 0.18, -0.1);
+      mesh.material = materials.exhaustSoot;
+      return;
+    }
+    if (matName === 'rap_underbody' || matName === 'rap_plate_blank') {
+      // Flat underbody slabs ship at y 0.32-0.38 and read as a plank
+      // sticking out under both bumpers; tuck them up into the body.
+      if (mesh.name === 'rap_skid_plate') mesh.geometry.translate(0, 0.12, 0);
+      mesh.material = materials.panelGapDark;
+      return;
+    }
+    if (matName === 'rap_boards' || matName === 'rap_grey_trim' || matName === 'rap_grey_trim2') {
+      mesh.material = materials.satinBlackTrim;
+      return;
+    }
+    if (matName === 'rap_leather' || matName === 'rap_carpet') {
+      mesh.material = materials.interiorDark;
+      return;
+    }
+    if (
+      matName === 'rap_leather2' ||
+      matName === 'rap_trim' ||
+      matName === 'rap_dash_top' ||
+      matName === 'rap_carbon'
+    ) {
+      mesh.material = materials.interiorDark;
+      return;
+    }
+    if (/^rap_(black|black2|black3|chrome_dark)$/.test(matName)) {
+      const interiorNode = /^rap_(chassis|console|steer|dials)$/.test(nodeName);
+      mesh.material = interiorNode ? materials.interiorDark : materials.satinBlackTrim;
+      return;
+    }
+    // Textured details (symbols, stitching, speaker, vents, pedals,
+    // red accents) keep their neutralised source textures.
+    if (/^rap_(symbols|stitch|speaker|vent|pedals|keyhole|rivet|screw|red_accent)$/.test(matName)) {
+      return;
+    }
+    mesh.material = materials.interiorDark;
+    return;
   } else if (variant === 'muscle') {
     // Muscle Demon (material-merged shells renamed offline).
     if (nodeName === 'mus_windshield') {
@@ -1812,10 +2177,10 @@ function upgradeGltfMaterial(
         mesh.visible = false;
         return;
       }
-      // Wide curved surface: needle cluster driver-side + one centre
-      // screen (Hugo 2026-12-25), not a digital cluster over the dials.
-      mesh.material = combinedDashMat;
-      dashboardMeshes.add(mesh);
+      // Hugo 2026-12-31 (evening): no speedometer/screen except the
+      // Demon. The model's curved dash surface stays (no hole) but
+      // switched OFF: dark trim instead of the live cluster texture.
+      mesh.material = materials.interiorTrim;
       return;
     }
     if (nodeName === 'M4_2024_speedUI' || matName === 'M4_2024_speedo') {
@@ -2013,7 +2378,7 @@ export async function loadAdaptedGltfBMW(
   // because the full data-URI glTF exceeds the GitHub push body limit.
   // Reassemble the exact original text, then parse it in place.
   const gltf = await (async (): Promise<{ scene: THREE.Group }> => {
-    if (variant === 'lux' || variant === 'muscle' || variant === 'hyper' || variant === 'w203') {
+    if (variant === 'lux' || variant === 'muscle' || variant === 'hyper' || variant === 'w203' || variant === 'mk2gti' || variant === 'offroad') {
       const manifestRes = await fetch(`${url}.parts.json`);
       if (!manifestRes.ok) throw new Error(`Missing parts manifest for ${url}`);
       const manifest = (await manifestRes.json()) as { parts: string[] };
@@ -2118,7 +2483,11 @@ export async function loadAdaptedGltfBMW(
               ? 4.54
               : variant === 'w203'
                 ? 4.53
-                : BMW_DIMS.length;
+                : variant === 'mk2gti'
+                  ? 3.99
+                  : variant === 'offroad'
+                    ? 5.91
+                    : BMW_DIMS.length;
   const rawLenZ = Math.max(0.1, bodyBox.max.z - bodyBox.min.z);
   const uniformScale = targetLengthM / rawLenZ;
   const rawCenterX = (bodyBox.min.x + bodyBox.max.x) * 0.5;
@@ -2157,7 +2526,7 @@ export async function loadAdaptedGltfBMW(
     if (/headlight/i.test(child.name)) frontLightBox.union(tmpBox);
     if (
       /^(M4_2024_taillight|ARm4_taillight|inmx7m60i_[lr]taillight)/i.test(child.name) ||
-      /^(w206_taillight|mus_taillight|hyp_taillight|w203_taillight)/i.test(child.name)
+      /^(w206_taillight|mus_taillight|hyp_taillight|w203_taillight|mk2_taillight|rap_taillight)/i.test(child.name)
     ) {
       rearLightBox.union(tmpBox);
     }
@@ -2173,7 +2542,7 @@ export async function loadAdaptedGltfBMW(
           sy: Math.min(1.0, BMW_DIMS.height / normH),
           sz: Math.min(1.0, BMW_DIMS.length / normL),
         }
-      : variant === 'lux' || variant === 'muscle' || variant === 'hyper' || variant === 'w203'
+      : variant === 'lux' || variant === 'muscle' || variant === 'hyper' || variant === 'w203' || variant === 'mk2gti' || variant === 'offroad'
         ? {
             // Map the shared JBeam cage onto each car's real footprint
             // (wider/longer/taller than the coupe cage compresses in).
@@ -2271,7 +2640,11 @@ export async function loadAdaptedGltfBMW(
             ? { x: 1.02, y: 0.94, z: 0.66 }
             : variant === 'w203'
               ? { x: 0.92, y: 0.92, z: 0.78 }
-              : { x: 0.94, y: 0.96, z: 0.56 };
+              : variant === 'mk2gti'
+                ? { x: 0.82, y: 1.0, z: 0.95 }
+                : variant === 'offroad'
+                  ? { x: 1.11, y: 1.5, z: 0.53 }
+                  : { x: 0.94, y: 0.96, z: 0.56 };
   const anchorML = makeCornerAnchor('mirrorL', mirrorAnchor.x, mirrorAnchor.y, mirrorAnchor.z);
   const anchorMR = makeCornerAnchor('mirrorR', -mirrorAnchor.x, mirrorAnchor.y, mirrorAnchor.z);
 
@@ -2310,7 +2683,8 @@ export async function loadAdaptedGltfBMW(
     const size = tmpBox.getSize(new THREE.Vector3());
     const isFront = center.z > 0;
     const side: 1 | -1 = center.x >= 0 ? 1 : -1;
-    const radius = Math.max(0.30, Math.min(0.45, size.y * 0.5));
+    // 0.48 cap: the pickup's 37-inch tire radius is 0.465 m normalised.
+    const radius = Math.max(0.27, Math.min(0.48, size.y * 0.5));
     const pivot = new THREE.Group();
     pivot.name = `GLTF_WheelPivot_${isFront ? 'F' : 'R'}${side > 0 ? 'L' : 'R'}`;
     pivot.position.set(center.x, center.y, center.z);
@@ -2474,6 +2848,19 @@ export async function loadAdaptedGltfBMW(
 
   root.updateMatrixWorld(true);
   const parts = [...rootNode.children];
+  // Off-Road Pickup winding repair (Hugo zoom pass 2027-01-01): the
+  // prepared asset ships doubleSided materials, but several generated /
+  // decimated meshes have inverted triangle winding (signed volume < 0:
+  // tires, rim faces, grille bar + backing, front bumper honeycomb).
+  // The loader replaces asset materials with FrontSide shared materials,
+  // so those faces were backface-culled in game: transparent grille,
+  // tire sidewall missing (rim barrel read as a protruding drum).
+  // Scope: pickup only, clone non-dynamic materials to DoubleSide.
+  // Paint / lights / glass stay shared (Customize + emissive updates);
+  // the tire + alloy shader materials cannot be cloned (onBeforeCompile
+  // is lost on clone), so they are switched to DoubleSide in place --
+  // closed wheels on the other cars only pay the extra fragment side.
+  const offroadDoubleSideCache = new Map<THREE.Material, THREE.Material>();
 
   for (const part of parts) {
     const name = part.name;
@@ -2483,7 +2870,7 @@ export async function loadAdaptedGltfBMW(
     const role = classifyAttachmentRole(name, variant);
 
     if (
-      /^(M4_2024_dash|inmx7m60i_dash|ARm4_interior|w206_dash|mus_dash_top|hyp_dash)$/i.test(name) &&
+      /^(M4_2024_dash|inmx7m60i_dash|ARm4_interior|w206_dash|mus_dash_top|hyp_dash|mk2_dash|rap_dials)$/i.test(name) &&
       !tmpBox.isEmpty()
     ) {
       measuredDashPos = partCenter.clone();
@@ -2578,8 +2965,118 @@ export async function loadAdaptedGltfBMW(
           sharedStitchMat,
           sharedLaserBlueMat
         );
+        if (variant === 'offroad') {
+          const m = o.material as THREE.Material | undefined;
+          if (m && m.side !== THREE.DoubleSide) {
+            if (m === sharedTireMat || m === materials.alloyForgedDark) {
+              m.side = THREE.DoubleSide;
+            } else if (
+              m !== materials.paint &&
+              m !== materials.turnSignalAmber &&
+              m !== materials.taillightBladeSoft &&
+              m !== materials.headlightOpticSoft &&
+              m !== materials.headlightLens &&
+              m !== materials.reverseLight &&
+              m !== materials.windshieldGlass &&
+              m !== materials.mirrorGlass &&
+              m !== sharedSideGlassMat &&
+              m !== dashboard.material &&
+              m !== dashboard.centerMaterial &&
+              m !== dashboard.combinedMaterial
+            ) {
+              let ds = offroadDoubleSideCache.get(m);
+              if (!ds) {
+                ds = m.clone();
+                ds.side = THREE.DoubleSide;
+                offroadDoubleSideCache.set(m, ds);
+                ownedMaterials.push(ds);
+              }
+              o.material = ds;
+            }
+          }
+        }
       }
     });
+
+    // Off-Road Pickup winding flip: tires, rim faces and the grille
+    // bar/backing ship with inverted triangle winding (signed volume
+    // < 0 measured in the asset). DoubleSide alone left the grille bar
+    // grey (backface normal flip); flipping the index order makes the
+    // authored outward normals the front faces again.
+    if (variant === 'offroad') {
+      part.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        if (!/^(rap_grille_bar|rap_grille_backing|rap_tire_|rap_rim_(fl|fr|rl|rr)$)/.test(o.name)) return;
+        const idx = o.geometry.getIndex();
+        if (!idx) return;
+        const arr = idx.array as Uint16Array | Uint32Array;
+        for (let t = 0; t + 2 < arr.length; t += 3) {
+          const tmp = arr[t + 1];
+          arr[t + 1] = arr[t + 2];
+          arr[t + 2] = tmp;
+        }
+        idx.needsUpdate = true;
+      });
+    }
+
+    // Off-Road Pickup exhaust balls: source muffler/frame end caps
+    // merged into the bodyshell/chassis/body-misc shells (measured
+    // components x 0.71-0.84, y 0.49-0.62, rear z -2.67) read as blue
+    // balls under the bumper corners, duplicating the generated
+    // exhaust tips. Cut the low rear corner region out of the merged
+    // non-paint shells (bumper paint and tow hooks are untouched).
+    if (
+      variant === 'offroad' &&
+      /^(rap_bodyshell|rap_chassis|rap_body_misc)$/.test(name)
+    ) {
+      const partMeshes: THREE.Mesh[] = [];
+      part.traverse((o) => {
+        if (o instanceof THREE.Mesh && o.visible && !/_rap_paint$/.test(o.name))
+          partMeshes.push(o);
+      });
+      for (const m of partMeshes) {
+        const { kept, extracted, extractedTris } = splitGeometryByRegion(
+          m.geometry,
+          (cx, cy, cz) => Math.abs(cx) > 0.66 && cy < 0.68 && cz < -2.25
+        );
+        if (extractedTris === 0) {
+          kept.dispose();
+          extracted.dispose();
+          continue;
+        }
+        m.geometry = kept;
+        ownedGeometries.push(kept);
+        extracted.dispose();
+        if (kept.getAttribute('position').count === 0) m.visible = false;
+      }
+    }
+
+    // Off-Road Pickup tailgate fin: the source tailgate shells stick
+    // out to |x| 0.827 low on the right, past the rebuilt tailgate face
+    // (|x| 0.795), reading as a sheet-metal fin at the lower corner.
+    // Trim low tailgate triangles outside the face width.
+    if (variant === 'offroad' && name === 'rap_tailgate') {
+      const partMeshes: THREE.Mesh[] = [];
+      part.traverse((o) => {
+        if (o instanceof THREE.Mesh && o.visible && o.name !== 'rap_tailgate_face')
+          partMeshes.push(o);
+      });
+      for (const m of partMeshes) {
+        const { kept, extracted, extractedTris } = splitGeometryByRegion(
+          m.geometry,
+          (cx, cy, cz) => Math.abs(cx) > 0.55 && cy < 1.2 && cz < -2.72
+        );
+        if (extractedTris === 0) {
+          kept.dispose();
+          extracted.dispose();
+          continue;
+        }
+        m.geometry = kept;
+        ownedGeometries.push(kept);
+        extracted.dispose();
+        if (kept.getAttribute('position').count === 0) m.visible = false;
+      }
+    }
 
     // Hyper GT active wing (Hugo 2026-12-27): the blade is merged into
     // hyp_body_shell, its chrome stanchions into hyp_exhaust and
@@ -2628,7 +3125,25 @@ export async function loadAdaptedGltfBMW(
       }
     }
 
-    if (variant === 'w203' && name === 'w203_needle_speedo') {
+    if (variant === 'mk2gti' && /^mk2_needle_(speedo|tacho)$/.test(name)) {
+      // Original dial faces stay; regenerated needles (source ones
+      // were modelled along Z) sweep them from the measured dial
+      // pivots in normalised coords (speedo x=0.404, tacho x=0.250,
+      // y=0.899, z=1.000), resting pointing up like the F82.
+      const needlePivot = new THREE.Group();
+      needlePivot.name = `${name}_pivot`;
+      needlePivot.position.set(
+        name === 'mk2_needle_speedo' ? 0.404 : 0.250,
+        0.899 - 0.65,
+        1.0
+      );
+      cabinGroup.add(needlePivot);
+      cabinGroup.updateMatrixWorld(true);
+      needlePivot.updateMatrixWorld(true);
+      needlePivot.attach(part);
+      if (name === 'mk2_needle_speedo') originalNeedles.speedo = needlePivot;
+      else originalNeedles.tacho = needlePivot;
+    } else if (variant === 'w203' && name === 'w203_needle_speedo') {
       // Original speedo needle (Hugo: no added speedometer where the
       // model has one). Prepared geometry is baked in car space; the
       // measured dial pivot (normalised coords) is x=0.365, y=0.842,
@@ -2781,7 +3296,15 @@ export async function loadAdaptedGltfBMW(
         }
       });
 
-      const rotorR = Math.max(0.165, cc.radius * (cc.isFront ? 0.56 : 0.52));
+      // Off-Road Pickup: 37" tire but 17" rim — radius-scaled rotor
+      // (0.263) was wider than the rim and read as a silver disc.
+      // Real Raptor disc ~350 mm dia.
+      const rotorR =
+        variant === 'offroad'
+          ? cc.isFront
+            ? 0.175
+            : 0.165
+          : Math.max(0.165, cc.radius * (cc.isFront ? 0.56 : 0.52));
       const rotorKey = rotorR.toFixed(3);
       let rotorGeo = rotorGeoCache.get(rotorKey);
       if (!rotorGeo) {
@@ -2811,9 +3334,14 @@ export async function loadAdaptedGltfBMW(
           Math.cos(calAngle) * calDist
         );
         calGroup.rotation.x = cc.isFront ? -0.35 : 0.35;
-        const calMain = new THREE.Mesh(caliperBodyGeo, materials.brakeCaliper);
+        // Classic cars: small period calipers in dull grey, not the
+        // huge red wedge of the modern cars (Golf capture).
+        const classicCaliper = variant === 'mk2gti' || variant === 'w203' || variant === 'offroad';
+        if (classicCaliper) calGroup.scale.setScalar(0.58);
+        const calMat = classicCaliper ? materials.panelGapDark : materials.brakeCaliper;
+        const calMain = new THREE.Mesh(caliperBodyGeo, calMat);
         calMain.frustumCulled = false;
-        const calBridge = new THREE.Mesh(caliperBridgeGeo, materials.brakeCaliper);
+        const calBridge = new THREE.Mesh(caliperBridgeGeo, calMat);
         calBridge.position.set(cc.side * 0.012, 0, 0);
         calBridge.frustumCulled = false;
         calGroup.add(calMain, calBridge);
@@ -3058,48 +3586,9 @@ export async function loadAdaptedGltfBMW(
 
   }
 
-  // X7: the original dashscreen cluster stays visible driver-side
-  // (Hugo 2026-12-27, no added speedometer over it); its centre span
-  // is occluded by the dash brow trim, so the ONE centre infotainment
-  // screen is a separate unit at the dash centre, clear of the
-  // original cluster.
-  if (variant === 'x7' && measuredSteerPos) {
-    const screenW = 0.34;
-    const screenH = 0.13;
-    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.12, Math.PI, 0));
-    const centerPos = new THREE.Vector3(
-      measuredSteerPos.x - 0.38,
-      measuredSteerPos.y + 0.10,
-      measuredSteerPos.z + 0.24
-    );
-    const frameGeo = new THREE.BoxGeometry(screenW + 0.016, screenH + 0.014, 0.014);
-    frameGeo.applyMatrix4(
-      new THREE.Matrix4().compose(
-        centerPos.clone().add(new THREE.Vector3(0, 0, 0.008)),
-        q,
-        new THREE.Vector3(1, 1, 1)
-      )
-    );
-    frameGeo.computeBoundingSphere();
-    ownedGeometries.push(frameGeo);
-    const frameMesh = new THREE.Mesh(frameGeo, materials.interiorTrim);
-    frameMesh.name = 'inmx7m60i_center_screen_bezel';
-    frameMesh.frustumCulled = false;
-    deformableGroup.add(frameMesh);
-    deformableMeshes.push({ mesh: frameMesh, panel: 'interior' });
-
-    const screenGeo = new THREE.PlaneGeometry(screenW, screenH, 4, 2);
-    screenGeo.applyMatrix4(new THREE.Matrix4().compose(centerPos, q, new THREE.Vector3(1, 1, 1)));
-    screenGeo.computeBoundingSphere();
-    ownedGeometries.push(screenGeo);
-    const screenMesh = new THREE.Mesh(screenGeo, dashboard.centerMaterial);
-    screenMesh.name = 'inmx7m60i_center_screen';
-    screenMesh.frustumCulled = false;
-    applyDriverFacingDashboardUVs(screenMesh);
-    deformableGroup.add(screenMesh);
-    deformableMeshes.push({ mesh: screenMesh, panel: 'interior' });
-  }
-
+  // Hugo 2026-12-31 (evening): the added X7 centre screen unit is
+  // removed (no speedometer/screen in any car except the Demon); the
+  // model's own dashscreen stays in place, switched off below.
 
   // New-car cockpit completion (2026-12-27): none of these models has
   // an exploitable original cluster (Muscle: no dash/seats/wheel at
@@ -3110,10 +3599,11 @@ export async function loadAdaptedGltfBMW(
   // console, seats and a steering wheel on the rigid cabin anchor.
   // Classic Sedan keeps its original dial strip + speedo needle, so
   // only the ONE centre screen is added there.
-  if (variant === 'lux' || variant === 'muscle' || variant === 'hyper' || variant === 'w203') {
+  if (variant === 'lux' || variant === 'muscle' || variant === 'hyper' || variant === 'w203' || variant === 'mk2gti') {
     const isMuscle = variant === 'muscle';
     const isLux = variant === 'lux';
     const isW203 = variant === 'w203';
+    const isMk2 = variant === 'mk2gti';
     const steerPos = isMuscle
       ? new THREE.Vector3(0.38, 0.86, 0.52)
       : isLux
@@ -3184,7 +3674,7 @@ export async function loadAdaptedGltfBMW(
         ? new THREE.Vector3(steerPos.x, steerPos.y + 0.09, steerPos.z + 0.05)
         : new THREE.Vector3(steerPos.x, steerPos.y + 0.04, steerPos.z + 0.15);
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.14, Math.PI, 0));
-    if (!isW203) {
+    if (isMuscle) {
     const clusterGeo = new THREE.PlaneGeometry(clusterW, clusterH, 4, 2);
     clusterGeo.applyMatrix4(
       new THREE.Matrix4().compose(clusterPos, q, new THREE.Vector3(1, 1, 1))
@@ -3201,14 +3691,18 @@ export async function loadAdaptedGltfBMW(
       clusterPos.x, clusterPos.y, clusterPos.z + 0.01, materials.interiorTrim, -0.14);
     }
 
-    if (!isLux) {
+    // Hugo 2026-12-31 (evening): no added speedometer/screen in any
+    // car except the Demon; the Hatch keeps only its original dials.
+    if (isMuscle) {
     const centerPos = isMuscle
       ? new THREE.Vector3(0, 1.0, 0.6)
       : isW203
         ? new THREE.Vector3(0, 0.88, 0.72)
-        : new THREE.Vector3(0.02, 0.84, 0.92);
-    const centerW = isW203 ? 0.24 : 0.3;
-    const centerH = isW203 ? 0.12 : 0.15;
+        : isMk2
+          ? new THREE.Vector3(0, 0.9, 0.92)
+          : new THREE.Vector3(0.02, 0.84, 0.92);
+    const centerW = isW203 ? 0.24 : isMk2 ? 0.22 : 0.3;
+    const centerH = isW203 ? 0.12 : isMk2 ? 0.11 : 0.15;
     const centerGeo = new THREE.PlaneGeometry(centerW, centerH, 4, 2);
     centerGeo.applyMatrix4(
       new THREE.Matrix4().compose(centerPos, q, new THREE.Vector3(1, 1, 1))
@@ -3216,7 +3710,7 @@ export async function loadAdaptedGltfBMW(
     centerGeo.computeBoundingSphere();
     ownedGeometries.push(centerGeo);
     const centerMesh = new THREE.Mesh(centerGeo, dashboard.centerMaterial);
-    centerMesh.name = isMuscle ? 'mus_center_screen' : isW203 ? 'w203_center_screen' : 'hyp_center_screen';
+    centerMesh.name = isMuscle ? 'mus_center_screen' : isW203 ? 'w203_center_screen' : isMk2 ? 'mk2_center_screen' : 'hyp_center_screen';
     centerMesh.frustumCulled = false;
     applyDriverFacingDashboardUVs(centerMesh);
     deformableGroup.add(centerMesh);
@@ -3226,98 +3720,45 @@ export async function loadAdaptedGltfBMW(
     }
   }
 
-  // Original-cluster live animation (Hugo 2026-12-27: no added
-  // speedometer where the model already has one).
-  //  - F82: rotate the model's own speedo/tacho needle pivots.
-  //  - X7: composite the live centre speed digit onto the model's
-  //    own dashscreen texture (artwork unchanged otherwise; the
-  //    side bar gauges are baked in the texture and stay static).
-  // Other variants keep the added/rebuilt cluster drawn by
-  // dashboard.update as before.
-  if (variant === 'f82' || variant === 'x7' || variant === 'w203') {
-    let drawOriginalX7Speed: ((speedKmh: number) => void) | null = null;
-    if (variant === 'x7' && typeof document !== 'undefined') {
+  // Hugo 2026-12-31 (evening): no speedometer/screen in any car
+  // except the Demon (muscle). Original clusters integrated in the
+  // models (F82/W203/Mk2 needle dials, X7 dashscreen) are NOT torn
+  // out (that would leave holes in the dashboards): they stay in
+  // place switched OFF -- needles parked at rest, X7 texture dimmed
+  // with its baked "0", no live digit composited.
+  if (variant === 'f82' || variant === 'x7' || variant === 'w203' || variant === 'mk2gti' || variant === 'offroad') {
+    if (variant === 'x7') {
       const dashEntry = deformableMeshes.find((d) => /dashscreen/i.test(d.mesh.name));
       const srcMat = dashEntry?.mesh.material as THREE.MeshStandardMaterial | undefined;
-      const srcImage = srcMat?.map?.image as CanvasImageSource | undefined;
-      if (dashEntry && srcMat && srcMat.map && !srcImage) {
-        // Composite unavailable: still light the original digital
-        // texture itself (no added analog cluster over it).
+      if (dashEntry && srcMat && srcMat.map) {
         srcMat.emissive = new THREE.Color('#ffffff');
         srcMat.emissiveMap = srcMat.map;
-        srcMat.emissiveIntensity = 0.95;
-        srcMat.roughness = 0.25;
+        srcMat.emissiveIntensity = 0.28;
+        srcMat.roughness = 0.35;
         srcMat.metalness = 0;
         srcMat.needsUpdate = true;
         ownedMaterials.push(srcMat);
-      }
-      if (dashEntry && srcMat && srcImage) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 1024;
-        canvas.height = 1024;
-        const ctx = canvas.getContext('2d');
-        const tex = new THREE.CanvasTexture(canvas);
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.anisotropy = Math.min(4, maxAniso);
-        tex.flipY = false; // match the GLTF texture orientation
-        tex.minFilter = THREE.LinearFilter;
-        tex.magFilter = THREE.LinearFilter;
-        tex.generateMipmaps = false;
-        srcMat.map = tex;
-        srcMat.emissive = new THREE.Color('#ffffff');
-        srcMat.emissiveMap = tex;
-        srcMat.emissiveIntensity = 0.95;
-        srcMat.roughness = 0.25;
-        srcMat.metalness = 0;
-        srcMat.needsUpdate = true;
-        ownedMaterials.push(srcMat);
-        ownedTextures.push(tex);
-        let lastShown = -1;
-        drawOriginalX7Speed = (speedKmh: number) => {
-          const shown = Math.max(0, Math.min(399, Math.round(speedKmh)));
-          if (!ctx || shown === lastShown) return;
-          lastShown = shown;
-          ctx.drawImage(srcImage, 0, 0, 1024, 1024);
-          // Erase the baked centre "0" (measured digit bbox in the
-          // 1024px model texture: x 506-539, y 495-565) and draw the
-          // live value in its place, drawn normally: verified in
-          // cockpit captures that it reads correctly on screen.
-          ctx.fillStyle = '#000000';
-          ctx.fillRect(448, 488, 150, 84);
-          ctx.font = '300 68px Inter, system-ui, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = '#f8fafc';
-          ctx.fillText(String(shown), 523, 532);
-          tex.needsUpdate = true;
-        };
-        drawOriginalX7Speed(0);
       }
     }
-    const baseDashboardUpdate = dashboard.update;
-    // Dial-face plane measured from the model interior geometry
-    // (z ~= 0.01x + 0.223y + 0.207 at the cluster): rotate the
-    // needles around its driver-facing normal so the tip stays in
-    // front of the raked dial face through the whole sweep.
     const needleAxis = new THREE.Vector3(0.01, 0.223, -1).normalize();
-    dashboard.update = (speedKmh, rpm, gear, nowMs, force) => {
-      baseDashboardUpdate(speedKmh, rpm, gear, nowMs, force);
+    const parkNeedles = () => {
       if (originalNeedles.speedo) {
         originalNeedles.speedo.quaternion.setFromAxisAngle(
           needleAxis,
-          originalNeedleAngleRad(speedKmh / (variant === 'w203' ? 260 : 280))
+          originalNeedleAngleRad(0)
         );
       }
       if (originalNeedles.tacho) {
         originalNeedles.tacho.quaternion.setFromAxisAngle(
           needleAxis,
-          originalNeedleAngleRad(rpm / 8000)
+          originalNeedleAngleRad(0)
         );
       }
-      drawOriginalX7Speed?.(speedKmh);
     };
-    // Park the original needles / digit at rest immediately.
-    dashboard.update(0, 820, 'N', 0, true);
+    parkNeedles();
+    dashboard.update = () => {
+      parkNeedles();
+    };
   }
 
   // Procedural windshield wipers (no wiper meshes in any GLTF model):
@@ -3360,8 +3801,12 @@ export async function loadAdaptedGltfBMW(
     const bladeLens: [number, number] =
       variant === 'x7'
         ? [0.65, 0.5]
-        : variant === 'f82' || variant === 'lux' || variant === 'w203'
-          ? [0.6, 0.475]
+        : variant === 'offroad'
+          ? [0.6, 0.5]
+          : variant === 'mk2gti'
+            ? [0.53, 0.45]
+          : variant === 'f82' || variant === 'lux' || variant === 'w203'
+            ? [0.6, 0.475]
           : variant === 'muscle'
             ? [0.56, 0.56]
             : variant === 'hyper'
@@ -3612,7 +4057,11 @@ export async function loadAdaptedGltfBMW(
       : { y: hoodBox.max.y - 0.03, z: hoodBox.min.z + 0.04 },
     trunkHinge: trunkBox.isEmpty()
       ? null
-      : { y: trunkBox.max.y - 0.03, z: trunkBox.max.z - 0.04 },
+      : variant === 'offroad'
+        ? // Tailgate: hinge at the BOTTOM rear edge of the bed gate.
+          { y: trunkBox.min.y + 0.03, z: trunkBox.min.z + 0.04 }
+        : { y: trunkBox.max.y - 0.03, z: trunkBox.max.z - 0.04 },
+    trunkHingeMode: variant === 'offroad' ? 'tailgate' : 'lid',
     airbags,
     hazardLights,
     dashboard,

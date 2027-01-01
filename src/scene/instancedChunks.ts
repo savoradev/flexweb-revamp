@@ -55,6 +55,9 @@ export function chunkInstancedMeshes(
     if (
       inst.isInstancedMesh &&
       inst.count >= minCount &&
+      // Never resurrect a hidden mesh as visible chunks (Forest
+      // low-poly fallback pines, Hugo 2026-12-31).
+      inst.visible &&
       !inst.userData.perfKeep &&
       inst.parent
     ) {
@@ -85,6 +88,7 @@ export function chunkInstancedMeshes(
         indices.length
       );
       chunk.name = inst.name;
+      chunk.visible = inst.visible;
       chunk.castShadow = inst.castShadow;
       chunk.receiveShadow = inst.receiveShadow;
       chunk.frustumCulled = inst.frustumCulled;

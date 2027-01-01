@@ -13,7 +13,7 @@ export interface LiveDashboardCluster {
   dispose: () => void;
 }
 
-export type DashboardVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper' | 'w203';
+export type DashboardVariant = 'g82' | 'f82' | 'x7' | 'lux' | 'muscle' | 'hyper' | 'w203' | 'mk2gti' | 'offroad';
 
 /**
  * Oval-dial correction (Hugo, 2026-12-26): the canvas is bbox-mapped
@@ -56,6 +56,12 @@ export const DIAL_CORRECTION: Record<DashboardVariant, number> = {
   // Classic Sedan: original dial faces + needle stay (no added
   // cluster); entry only sizes the added centre screen artwork.
   w203: dialOvalCorrection(0.24, 0.12, 0, 640, 320),
+  // Classic Hatch: original dial faces + needles stay; no added
+  // cluster or centre screen (Hugo 2026-12-31 evening).
+  mk2gti: dialOvalCorrection(0.22, 0.11, 0, 640, 320),
+  // Off-Road Pickup: original dials/screen stay switched OFF (Hugo
+  // 2026-12-31 evening rule); entry is a dummy for the exhaustive Record.
+  offroad: dialOvalCorrection(0.35, 0.12, 0, 640, 320),
 };
 
 /**
@@ -72,6 +78,8 @@ export const CENTER_SCREEN_CORRECTION: Record<DashboardVariant, number> = {
   muscle: DIAL_CORRECTION.muscle,
   hyper: DIAL_CORRECTION.hyper,
   w203: DIAL_CORRECTION.w203,
+  mk2gti: DIAL_CORRECTION.mk2gti,
+  offroad: DIAL_CORRECTION.offroad,
 };
 
 export interface AirbagTextileTextures {
